@@ -20,6 +20,7 @@ import { listBrigadeSupervisorsByDepartment } from '../../controllers/timesheet-
 import {
   buildMembershipWindowMap,
   isWithinMembershipWindow,
+  listEmployeeMembershipsForDepartmentPeriod,
   listEmployeeMembershipsForDepartmentsPeriod,
 } from '../timesheet-department-assignments.service.js';
 import { lockTimesheetMonthsOnClient } from '../timesheet-lock.service.js';
@@ -139,9 +140,12 @@ const loadSalariedDates = async (
   const result = new Map<string, Map<number, string[]>>(departmentIds.map(id => [id, new Map()]));
   if (departmentIds.length === 0) return result;
   const { start, end } = monthBounds(monthStart.slice(0, 7));
-  const memberships = await listEmployeeMembershipsForDepartmentsPeriod(
-    departmentIds, start, end, { firedInDismissalMonth: true },
-  );
+  // Одна бригада (фиксация под замком, вкладка) — тем же соединением транзакции; пакет («Свод», «Расчёты») — пакетом.
+  const memberships = departmentIds.length === 1
+    ? new Map([[departmentIds[0], await listEmployeeMembershipsForDepartmentPeriod(
+      departmentIds[0], start, end, exec, { firedInDismissalMonth: true },
+    )]])
+    : await listEmployeeMembershipsForDepartmentsPeriod(departmentIds, start, end, { firedInDismissalMonth: true });
   const memberIds = [...new Set([...memberships.values()].flat().map(row => Number(row.employee_id)))];
   if (memberIds.length === 0) return result;
   const terms = await rows<ITermsDbRow>(

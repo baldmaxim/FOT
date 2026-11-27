@@ -84,6 +84,9 @@ describe.skipIf(!PG_URL)('перевод в бригаду закрывает о
       DROP TABLE IF EXISTS payroll_terms_brigade_closures, payroll_compensation_terms, employee_assignments, employees,
         org_departments, user_profiles, audit_logs CASCADE;
       CREATE EXTENSION IF NOT EXISTS btree_gist;
+      CREATE SCHEMA IF NOT EXISTS app_auth;
+      DROP TABLE IF EXISTS app_auth.users CASCADE;
+      CREATE TABLE app_auth.users (id uuid PRIMARY KEY);
       CREATE TABLE user_profiles (id uuid PRIMARY KEY);
       CREATE TABLE org_departments (id uuid PRIMARY KEY, name text, kind text);
       CREATE TABLE employees (
@@ -107,6 +110,7 @@ describe.skipIf(!PG_URL)('перевод в бригаду закрывает о
     `);
     await q(MIGRATION);
     await q(MIGRATION);
+    await q('INSERT INTO app_auth.users (id) VALUES ($1)', [PROFILE]);
     await q('INSERT INTO user_profiles (id) VALUES ($1)', [PROFILE]);
     await q(
       `INSERT INTO org_departments (id, name, kind) VALUES

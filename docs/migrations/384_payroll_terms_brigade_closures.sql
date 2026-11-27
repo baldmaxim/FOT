@@ -9,7 +9,8 @@
 -- ещё closed_to) и возврат не пересечёт другие условия. Возвращённые строки отсюда удаляются.
 --
 -- assignment_id — назначение в бригаду (employee_assignments), которое закрыло условия; удаление назначения или
--- строки условий удаляет и след (CASCADE). created_by — авторская колонка с NULL: ON DELETE SET NULL без DEFAULT
+-- строки условий удаляет и след (CASCADE). created_by — учётка, сделавшая перевод (app_auth.users, как
+-- employee_assignments.created_by: перевод пишет тот же id), авторская колонка с NULL: ON DELETE SET NULL без DEFAULT
 -- (политика 284/285, стережёт npm run audit:user-fk).
 --
 -- Применять ДО деплоя бэкенда. Идемпотентно.
@@ -23,7 +24,7 @@ CREATE TABLE IF NOT EXISTS public.payroll_terms_brigade_closures (
   terms_id bigint NOT NULL REFERENCES public.payroll_compensation_terms(id) ON DELETE CASCADE,
   closed_to date NOT NULL,
   previous_to date,
-  created_by uuid REFERENCES public.user_profiles(id) ON DELETE SET NULL,
+  created_by uuid REFERENCES app_auth.users(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT payroll_terms_brigade_closures_uniq UNIQUE (assignment_id, terms_id)
 );
