@@ -8,6 +8,7 @@ import {
   type IFioSearch,
   type IFioTextMatcher,
 } from '../utils/fio-search.utils.js';
+import { reapplyBrigadeTransferTx, undoBrigadeTransferClosuresTx } from './payroll/payroll-terms-brigade-transfer.js';
 
 export interface ITransferRow {
   assignment_new_id: string;
@@ -287,6 +288,7 @@ async function ensureDepartmentExists(deptId: string): Promise<void> {
 export async function updateTransfer(
   assignmentNewId: string,
   input: IUpdateTransferInput,
+  userId: string | null = null,
 ): Promise<IUpdateTransferResult> {
   const newA = await loadAssignmentById(assignmentNewId);
   if (!newA) throw new Error('Назначение не найдено');
@@ -399,6 +401,10 @@ export async function updateTransfer(
         [nextToDept, nowIso, newA.employee_id],
       );
     }
+
+    // Перевод «отдел → бригада» закрывает оклад (миграция 384): правка перевода возвращает закрытое прежним и
+    // применяет правило по новой дате и отделам.
+    await reapplyBrigadeTransferTx(client, newA.id, userId);
   });
 
   return {
@@ -446,7 +452,10 @@ function wrapPgError(err: unknown, fallback: string): Error {
  * Поэтому сначала выправляем инвариант (old.effective_to = new.effective_from − 1),
  * затем удаляем new, и только потом переоткрываем old.
  */
-export async function tryDeleteTransfer(assignmentNewId: string): Promise<IDeleteTransferResult | null> {
+export async function tryDeleteTransfer(
+  assignmentNewId: string,
+  userId: string | null = null,
+): Promise<IDeleteTransferResult | null> {
   // Полная копия new — нужна, чтобы восстановить через INSERT, если переоткрытие old свалится.
   let fullNew: Record<string, unknown> | null;
   try {
@@ -478,6 +487,10 @@ export async function tryDeleteTransfer(assignmentNewId: string): Promise<IDelet
 
   try {
     await withTransaction(async (client) => {
+      // Шаг 0: перевод «отдел → бригада» закрыл оклад (миграция 384) — отмена перевода его возвращает. До удаления new:
+      // CASCADE стёр бы след закрытия.
+      await undoBrigadeTransferClosuresTx(client, newA.id, userId);
+
       // Шаг 1: выправить инвариант на old (закрытое не пересекается с открытым new).
       await client.query(
         `UPDATE employee_assignments
@@ -520,8 +533,11 @@ export async function tryDeleteTransfer(assignmentNewId: string): Promise<IDelet
   };
 }
 
-export async function deleteTransfer(assignmentNewId: string): Promise<IDeleteTransferResult> {
-  const result = await tryDeleteTransfer(assignmentNewId);
+export async function deleteTransfer(
+  assignmentNewId: string,
+  userId: string | null = null,
+): Promise<IDeleteTransferResult> {
+  const result = await tryDeleteTransfer(assignmentNewId, userId);
   if (!result) throw new Error('Парное предыдущее назначение не найдено — отмена невозможна');
   return result;
 }

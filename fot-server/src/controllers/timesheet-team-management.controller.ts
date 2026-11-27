@@ -602,7 +602,7 @@ export const timesheetTeamManagementController = {
         to_department_id: parsed.to_department_id,
         from_department_id: parsed.from_department_id,
         assignment_old_id: parsed.assignment_old_id,
-      });
+      }, req.user.id);
       employeeCache.invalidate(result.employee_id);
 
       const auditFullName = await loadEmployeeFullNameForAudit(result.employee_id);
@@ -653,7 +653,7 @@ export const timesheetTeamManagementController = {
         if (lock) return failClosedPeriod(res, lock, req.user);
       }
 
-      const result = await deleteTransfer(assignmentId);
+      const result = await deleteTransfer(assignmentId, req.user.id);
       employeeCache.invalidate(result.employee_id);
 
       const auditFullName = await loadEmployeeFullNameForAudit(result.employee_id);

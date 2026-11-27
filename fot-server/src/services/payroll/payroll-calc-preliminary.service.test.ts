@@ -320,8 +320,29 @@ describe('бригада: незакрытый месяц', () => {
     expect(pg.query.mock.calls.some(([sql]) => String(sql).includes('brigade_salary_results'))).toBe(false);
   });
 
+  it('оклад в бригаде (27.11.2026): весь месяц в бригаде без выработки — живой табель грузится, оклад по нему', async () => {
+    membership.list.mockResolvedValue([member(7), member(9)]);
+    const september = Array.from({ length: 30 }, (_, i) => `2026-09-${String(i + 1).padStart(2, '0')}`);
+    inputs.loadBrigadeSalaryInputs.mockResolvedValue({
+      outputs: new Map(), brigadeOutput: null, ktu: new Map(), salariedDates: new Map([[9, september]]),
+    });
+    live.fetchTimesheetDataForEmployees.mockResolvedValue(liveData({ 9: weekdays('2026-09') }));
+
+    const calcs = await getPreliminaryPayoutForEmployees([7, 9], '2026-09', req);
+
+    expect(calcs.get(9)).toMatchObject({ state: 'preliminary', net: '110000.00', missing: [] });
+    expect(calcs.get(9)?.state === 'preliminary' && calcs.get(9)!.lines).toMatchObject([
+      { code: 'contract', amount: '110000.00', days: { worked: 22, norm: 22 } },
+    ]);
+    // Живой табель — только окладнику; бригадник без оклада — по-прежнему доля без суммы.
+    expect(live.fetchTimesheetDataForEmployees.mock.calls[0][1]).toEqual([9]);
+    expect(calcs.get(7)).toMatchObject({ state: 'preliminary', net: null, missing: ['brigade_output'] });
+  });
+
   it('перевод отдел → бригада 16-го: дни до перевода — оклад, после — доля бригады', async () => {
     membership.list.mockResolvedValue([member(9, { joined_date: '2026-09-16', joined_via_transfer: true })]);
+    // Перевод в бригаду закрыл оклад 15-м (миграция 384): дальше — выработка.
+    terms.getTermsForPeriod.mockResolvedValue(new Map([[9, [{ ...salary('110000.00')[0], effective_to: '2026-09-15' }]]]));
     live.fetchTimesheetDataForEmployees.mockResolvedValue(liveData({ 9: weekdays('2026-09') }));
 
     const calc = (await getPreliminaryPayoutForEmployees([9], '2026-09', req)).get(9);

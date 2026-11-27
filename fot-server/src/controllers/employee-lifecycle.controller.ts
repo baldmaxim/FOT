@@ -1262,7 +1262,7 @@ export async function updateHistoryEvent(req: AuthenticatedRequest, res: Respons
         org_department_id: req.body.org_department_id,
         effective_from: req.body.effective_date,
         change_reason: req.body.change_reason,
-      });
+      }, req.user.id);
     }
 
     res.json({ success: true });
@@ -1301,7 +1301,7 @@ export async function deleteHistoryEvent(req: AuthenticatedRequest, res: Respons
       }
       await employeeChangesService.deleteSalaryHistory(historyId, employeeId);
     } else {
-      const { reverted } = await employeeChangesService.deleteAssignment(eventId, employeeId);
+      const { reverted } = await employeeChangesService.deleteAssignment(eventId, employeeId, req.user.id);
       if (reverted) {
         const auditFullName = await loadEmployeeFullName(reverted.employee_id);
         await auditService.logFromRequest(req, req.user.id, 'REVERT_TRANSFER_LOCAL_ONLY', {

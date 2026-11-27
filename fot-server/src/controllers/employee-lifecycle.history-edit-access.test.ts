@@ -108,7 +108,7 @@ describe('история сотрудника: «Перевод/Должност
 
     expect(h.canManageAsHrAdmin).toHaveBeenCalledWith(expect.anything(), '/staff-control/department');
     expect(res.statusCode).toBe(200);
-    expect(h.deleteAssignment).toHaveBeenCalledWith('assign-uuid', 2245);
+    expect(h.deleteAssignment).toHaveBeenCalledWith('assign-uuid', 2245, 'hr-admin-1');
     expect(h.logFromRequest).toHaveBeenCalledWith(
       expect.anything(), 'hr-admin-1', 'REVERT_TRANSFER_LOCAL_ONLY', expect.objectContaining({ entityId: '2245' }),
     );

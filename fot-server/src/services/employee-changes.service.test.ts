@@ -40,6 +40,18 @@ vi.mock('./timesheet-transfers.service.js', () => ({
   tryDeleteTransfer: vi.fn().mockResolvedValue({ deleted: false }),
 }));
 
+const { mockCloseTerms, mockReapply, mockUndo } = vi.hoisted(() => ({
+  mockCloseTerms: vi.fn().mockResolvedValue(0),
+  mockReapply: vi.fn().mockResolvedValue(0),
+  mockUndo: vi.fn().mockResolvedValue(0),
+}));
+
+vi.mock('./payroll/payroll-terms-brigade-transfer.js', () => ({
+  closeTermsOnBrigadeTransferTx: mockCloseTerms,
+  reapplyBrigadeTransferTx: mockReapply,
+  undoBrigadeTransferClosuresTx: mockUndo,
+}));
+
 import { employeeChangesService } from './employee-changes.service.js';
 import { formatDateShift } from './timesheet-department-assignments.service.js';
 

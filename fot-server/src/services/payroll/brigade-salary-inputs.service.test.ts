@@ -78,3 +78,22 @@ describe('отпечаток ввода и вписанные доли (355)', (
     expect(brigadeSalaryInputsHash(one)).not.toBe(brigadeSalaryInputsHash(withoutZero));
   });
 });
+
+describe('отпечаток ввода и окладники (27.11.2026)', () => {
+  it('без окладников (нет поля или пусто) — отпечаток прежний, байт-в-байт', () => {
+    expect(brigadeSalaryInputsHash(inputs({ salariedDates: new Map() }))).toBe(legacyHash([['wave', '100000.50']], [[1951, 15]]));
+    expect(brigadeSalaryInputsHash(inputs({ salariedDates: new Map([[7, []]]) })))
+      .toBe(legacyHash([['wave', '100000.50']], [[1951, 15]]));
+  });
+
+  it('дали, сдвинули или закрыли оклад — отпечаток меняется; порядок не важен', () => {
+    const base = brigadeSalaryInputsHash(inputs());
+    const salaried = inputs({ salariedDates: new Map([[7, ['2026-11-02', '2026-11-01']], [5, ['2026-11-01']]]) });
+    const sameReordered = inputs({ salariedDates: new Map([[5, ['2026-11-01']], [7, ['2026-11-01', '2026-11-02']]]) });
+    const shifted = inputs({ salariedDates: new Map([[5, ['2026-11-01']], [7, ['2026-11-02']]]) });
+
+    expect(brigadeSalaryInputsHash(salaried)).not.toBe(base);
+    expect(brigadeSalaryInputsHash(salaried)).toBe(brigadeSalaryInputsHash(sameReordered));
+    expect(brigadeSalaryInputsHash(shifted)).not.toBe(brigadeSalaryInputsHash(salaried));
+  });
+});

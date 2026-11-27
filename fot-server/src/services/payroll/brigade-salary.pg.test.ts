@@ -266,7 +266,8 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
     await q(`
       DROP TABLE IF EXISTS brigade_salary_fixed_shares, brigade_salary_brigade_outputs, brigade_salary_object_outputs, brigade_salary_results,
         brigade_salary_ktu, brigade_salary_outputs, timesheet_version_objects, timesheet_versions, timesheet_approvals,
-        employees, employee_assignments, employee_dismissal_events, org_departments, user_profiles, skud_objects CASCADE;
+        employees, employee_assignments, employee_dismissal_events, org_departments, user_profiles, skud_objects,
+        payroll_compensation_terms CASCADE;
       CREATE TABLE user_profiles (id uuid PRIMARY KEY);
       CREATE TABLE org_departments (id uuid PRIMARY KEY, name text, kind text, is_active boolean DEFAULT true);
       CREATE TABLE employees (
@@ -277,6 +278,9 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
       CREATE TABLE employee_dismissal_events (
         employee_id bigint, from_department_id uuid, dismissal_date date, cancelled boolean NOT NULL DEFAULT false);
       CREATE TABLE skud_objects (id uuid PRIMARY KEY, name text, alt_name text);
+      CREATE TABLE payroll_compensation_terms (
+        id bigserial PRIMARY KEY, employee_id bigint NOT NULL, calc_type text NOT NULL DEFAULT 'salary',
+        monthly_salary numeric(12,2), effective_from date NOT NULL, effective_to date);
       CREATE TABLE timesheet_approvals (
         id bigserial PRIMARY KEY, department_id uuid, manager_employee_id bigint, status text,
         start_date date, end_date date, unlocked_at timestamptz);
@@ -307,7 +311,8 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
 
   beforeEach(async () => {
     await q(`TRUNCATE brigade_salary_fixed_shares, brigade_salary_brigade_outputs, brigade_salary_object_outputs, brigade_salary_results,
-      brigade_salary_ktu, brigade_salary_outputs, timesheet_version_objects, timesheet_versions, timesheet_approvals`);
+      brigade_salary_ktu, brigade_salary_outputs, timesheet_version_objects, timesheet_versions, timesheet_approvals,
+      payroll_compensation_terms`);
     fx.members = [
       { employee_id: A, transferred_out_date: null, joined_date: null },
       { employee_id: B, transferred_out_date: null, joined_date: null },
@@ -861,6 +866,79 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
     expect((await q<{ format: number }>('SELECT format FROM brigade_salary_results'))[0].format).toBe(2);
     // Суммы не поменялись (выработки нет ни раньше, ни сейчас) — пустой пересчёт в аудит не идёт.
     expect(audit.calls).toEqual([]);
+  });
+
+  // Оклад в бригаде (27.11.2026): даты, покрытые окладом, — не в делёж; без дней — участника нет в строках.
+  const addSalary = (employeeId: number, from: string, to: string | null = null, calcType = 'salary') => q(
+    `INSERT INTO payroll_compensation_terms (employee_id, calc_type, monthly_salary, effective_from, effective_to)
+     VALUES ($1, $2, CASE WHEN $2 = 'salary' THEN 140000 END, $3, $4)`,
+    [employeeId, calcType, from, to],
+  );
+  const total = (rows: Array<{ amount: string | null }>) => (
+    (rows.reduce((sum, row) => sum + Number(moneyToCents(row.amount ?? '0')), 0) / 100).toFixed(2)
+  );
+
+  it('оклад на весь месяц: окладника нет в делёже, вся выработка — остальным; почасовая ставка — как раньше', async () => {
+    await closeSeptemberInHalves();
+    await enterBoth();
+    await addSalary(A, '2026-09-01');
+
+    const result = await getBrigadeSalary(req, BRIGADE, '2026-09');
+
+    expect(result.rows.some(row => row.employee_id === A)).toBe(false);
+    expect(total(result.rows)).toBe('312000.00');
+    expect(objectShares(result.rows)[B]['ЖК Stories']).toBe('84000.00');
+
+    await q('TRUNCATE payroll_compensation_terms');
+    await addSalary(A, '2026-09-01', null, 'hourly');
+    const hourly = await getBrigadeSalary(req, BRIGADE, '2026-09');
+    expect(amounts(hourly.rows)).toEqual({ [A]: '120000.00', [B]: '132000.00', [F]: '60000.00' });
+  });
+
+  it('оклад с 16-го: дни до него — в делёже, с него — нет', async () => {
+    await closeSeptemberInHalves();
+    await enterBoth();
+    await addSalary(A, '2026-09-16');
+
+    const result = await getBrigadeSalary(req, BRIGADE, '2026-09');
+    const a = result.rows.find(row => row.employee_id === A)!;
+
+    // 1-го — Wave, 12 ч: в делёже; 16-го — Stories: оклад, вся Stories — Б.
+    expect(a.objects.map(part => part.object_key)).toEqual([WAVE]);
+    expect(objectShares(result.rows)[B]['ЖК Stories']).toBe('84000.00');
+    expect(total(result.rows)).toBe('312000.00');
+  });
+
+  it('отпечаток: дали оклад — закрытый месяц пересчитан; закрыли — снова прежние доли; начальник участка с окладом — не в счёт', async () => {
+    await closeSeptemberInHalves();
+    await enterBoth();
+    const before = await getBrigadeSalary(req, BRIGADE, '2026-09');
+    const hashBefore = (await q<{ inputs_hash: string }>('SELECT inputs_hash FROM brigade_salary_results'))[0].inputs_hash;
+
+    // Начальник участка в составе и с окладом — отпечаток прежний.
+    fx.members = [...fx.members, { employee_id: S, transferred_out_date: null, joined_date: null }];
+    await addSalary(S, '2026-09-01');
+    expect((await loadBrigadeSalaryInputs(BRIGADE, '2026-09-01')).salariedDates).toBeUndefined();
+    expect((await getBrigadeSalary(req, BRIGADE, '2026-09')).computed_at).toBe(before.computed_at);
+
+    await addSalary(A, '2026-09-01');
+    const salaried = await getBrigadeSalary(req, BRIGADE, '2026-09');
+    expect(salaried.rows.some(row => row.employee_id === A)).toBe(false);
+    expect((await q<{ inputs_hash: string }>('SELECT inputs_hash FROM brigade_salary_results'))[0].inputs_hash).not.toBe(hashBefore);
+
+    // Закрыли оклад до начала месяца — отпечаток и доли прежние.
+    await q(`UPDATE payroll_compensation_terms SET effective_to = '2026-08-31', effective_from = '2026-08-01' WHERE employee_id = $1`, [A]);
+    const back = await getBrigadeSalary(req, BRIGADE, '2026-09');
+    expect(amounts(back.rows)).toEqual(amounts(before.rows));
+    expect((await q<{ inputs_hash: string }>('SELECT inputs_hash FROM brigade_salary_results'))[0].inputs_hash).toBe(hashBefore);
+  });
+
+  it('пакетный ввод = одиночный и с окладниками', async () => {
+    await addSalary(A, '2026-09-10', '2026-09-12');
+    const one = await loadBrigadeSalaryInputs(BRIGADE, '2026-09-01');
+    const many = await loadBrigadeSalaryInputsMany([BRIGADE, KHODZHAKULOV], '2026-09-01', pg.pool!);
+    expect(one.salariedDates).toEqual(new Map([[A, ['2026-09-10', '2026-09-11', '2026-09-12']]]));
+    expect(many.get(BRIGADE)).toEqual(one);
   });
 
   it('повторное чтение с теми же входами — без пересчёта и без аудита', async () => {

@@ -266,6 +266,10 @@ export const AUDIT_ACTIONS = {
   PAYROLL_TERMS_BULK_ASSIGNED: 'PAYROLL_TERMS_BULK_ASSIGNED',
   // Блок «Пересчёт» (миграция 348): нажали «Доплачено» — закрытые записи и сумма, посчитанная сервером.
   PAYROLL_TERMS_RECALC_SETTLED: 'PAYROLL_TERMS_RECALC_SETTLED',
+  // Перевод «отдел → бригада» закрыл оклад днём перед переводом (миграция 384): строки условий, срок было → стало.
+  PAYROLL_TERMS_CLOSED_ON_BRIGADE_TRANSFER: 'PAYROLL_TERMS_CLOSED_ON_BRIGADE_TRANSFER',
+  // Правка или отмена такого перевода вернула оклад (restored) или не смогла — строку правили руками (skipped).
+  PAYROLL_TERMS_REOPENED_ON_TRANSFER_UNDO: 'PAYROLL_TERMS_REOPENED_ON_TRANSFER_UNDO',
   // Справочник видов удержаний (миграция 299): добавленный, переименованный (было → стало), удалённый вид.
   PAYROLL_DEDUCTION_KIND_ADDED: 'PAYROLL_DEDUCTION_KIND_ADDED',
   PAYROLL_DEDUCTION_KIND_RENAMED: 'PAYROLL_DEDUCTION_KIND_RENAMED',

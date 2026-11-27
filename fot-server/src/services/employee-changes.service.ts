@@ -1,6 +1,11 @@
 import { execute, queryOne, withTransaction } from '../config/postgres.js';
 import type { PoolClient } from 'pg';
 import { employeeCache } from './employee-cache.service.js';
+import {
+  closeTermsOnBrigadeTransferTx,
+  reapplyBrigadeTransferTx,
+  undoBrigadeTransferClosuresTx,
+} from './payroll/payroll-terms-brigade-transfer.js';
 import { settingsService } from './settings.service.js';
 import {
   formatDateShift,
@@ -71,7 +76,7 @@ const applyFrozenAssignmentTx = async (
   employeeId: number,
   patch: { org_department_id?: string | null; position_id?: string | null },
   reason: string,
-): Promise<void> => {
+): Promise<{ assignmentId: string | null; previousDepartmentId: string | null }> => {
   const empResult = await client.query<{
     org_department_id: string | null;
     position_id: string | null;
@@ -100,6 +105,7 @@ const applyFrozenAssignmentTx = async (
   const open = openRows[0] || null;
   const nowIso = new Date().toISOString();
 
+  const previousDepartmentId = emp?.org_department_id ?? null;
   if (open) {
     await client.query(
       `UPDATE employee_assignments
@@ -122,6 +128,7 @@ const applyFrozenAssignmentTx = async (
         [open.effective_from, nowIso, extraIds, employeeId],
       );
     }
+    return { assignmentId: open.id, previousDepartmentId };
   } else {
     // Открытых нет — у уволенного сотрудника все строки закрыты.
     // Слепой INSERT с hire_date перекрыл бы все закрытые периоды и
@@ -150,16 +157,18 @@ const applyFrozenAssignmentTx = async (
           WHERE id = $5 AND employee_id = $6`,
         [nextDeptId, nextPositionId, reason, nowIso, latest.id, employeeId],
       );
-    } else {
-      const effectiveFrom = emp?.hire_date || today();
-      await client.query(
-        `INSERT INTO employee_assignments
-           (employee_id, org_department_id, position_id, effective_from,
-            is_primary, assignment_type, change_reason)
-         VALUES ($1, $2, $3, $4, true, 'main', $5)`,
-        [employeeId, nextDeptId, nextPositionId, effectiveFrom, reason],
-      );
+      return { assignmentId: latest.id, previousDepartmentId };
     }
+    const effectiveFrom = emp?.hire_date || today();
+    const inserted = await client.query<{ id: string }>(
+      `INSERT INTO employee_assignments
+         (employee_id, org_department_id, position_id, effective_from,
+          is_primary, assignment_type, change_reason)
+       VALUES ($1, $2, $3, $4, true, 'main', $5)
+       RETURNING id`,
+      [employeeId, nextDeptId, nextPositionId, effectiveFrom, reason],
+    );
+    return { assignmentId: inserted.rows[0]?.id ?? null, previousDepartmentId };
   }
 };
 
@@ -401,12 +410,23 @@ export const employeeChangesService = {
 
     if (effectiveFreeze) {
       await withTransaction(async (client) => {
-        await applyFrozenAssignmentTx(
+        const frozen = await applyFrozenAssignmentTx(
           client,
           employeeId,
           { org_department_id: departmentId },
           opts.reason || 'Заморозка истории переводов',
         );
+        // Перевод «отдел → бригада» закрывает оклад (миграция 384); без истории дат — с сегодняшнего дня.
+        if (frozen.assignmentId) {
+          await closeTermsOnBrigadeTransferTx(client, {
+            employeeId,
+            assignmentId: frozen.assignmentId,
+            fromDepartmentId: frozen.previousDepartmentId,
+            toDepartmentId: departmentId,
+            date: today(),
+            userId: opts.createdBy ?? null,
+          });
+        }
 
         const updateData: Record<string, unknown> = {
           org_department_id: departmentId,
@@ -469,6 +489,16 @@ export const employeeChangesService = {
         assignment.effective_to,
         date,
       )) || null;
+      // Отдел до перевода — накануне даты (перевод «отдел → бригада» закрывает оклад, миграция 384); истории нет —
+      // отдел из карточки.
+      const dayBeforeAssignment = assignments.find(assignment => isAssignmentActiveOnDateInclusive(
+        assignment.effective_from,
+        assignment.effective_to,
+        previousDay,
+      )) || null;
+      const fromDepartmentId = dayBeforeAssignment
+        ? dayBeforeAssignment.org_department_id
+        : (assignments.length === 0 ? emp?.org_department_id ?? null : null);
 
       if (activeAssignment && activeAssignment.id !== sameDayAssignment?.id) {
         await client.query(
@@ -480,6 +510,7 @@ export const employeeChangesService = {
       }
 
       const nextEffectiveTo = nextAssignment ? formatDateShift(nextAssignment.effective_from, -1) : null;
+      let targetAssignmentId: string | null;
 
       // Snapshot-only перевод: истории назначений нет, значит прежний отдел (snapshot) не
       // записан строкой. Синтезируем закрытый период прежнего отдела [hire_date .. date-1],
@@ -534,12 +565,14 @@ export const employeeChangesService = {
             employeeId,
           ],
         );
+        targetAssignmentId = sameDayAssignment.id;
       } else {
-        await client.query(
+        const inserted = await client.query<{ id: string }>(
           `INSERT INTO employee_assignments
              (employee_id, org_department_id, position_id, effective_from,
               effective_to, is_primary, assignment_type, change_reason, created_by)
-           VALUES ($1, $2, $3, $4, $5, true, 'main', $6, $7)`,
+           VALUES ($1, $2, $3, $4, $5, true, 'main', $6, $7)
+           RETURNING id`,
           [
             employeeId,
             departmentId,
@@ -550,6 +583,19 @@ export const employeeChangesService = {
             opts.createdBy || null,
           ],
         );
+        targetAssignmentId = inserted.rows[0]?.id ?? null;
+      }
+
+      // Перевод «отдел → бригада» закрывает оклад днём перед переводом (миграция 384).
+      if (targetAssignmentId) {
+        await closeTermsOnBrigadeTransferTx(client, {
+          employeeId,
+          assignmentId: targetAssignmentId,
+          fromDepartmentId,
+          toDepartmentId: departmentId,
+          date,
+          userId: opts.createdBy ?? null,
+        });
       }
 
       // Бэкдейт-перевод заполняет только период до следующего существующего
@@ -737,6 +783,7 @@ export const employeeChangesService = {
     assignmentId: string,
     employeeId: number,
     updates: { position_id?: string; org_department_id?: string; effective_from?: string; change_reason?: string },
+    userId: string | null = null,
   ): Promise<void> {
     const updateData: Record<string, unknown> = { updated_at: new Date().toISOString() };
     if (updates.position_id !== undefined) updateData.position_id = updates.position_id;
@@ -758,6 +805,11 @@ export const employeeChangesService = {
       );
       if (updResult.rows.length === 0) {
         throw new DomainValidationError('Assignment record not found');
+      }
+
+      // Сменили отдел или дату начала — правило «перевод в бригаду закрывает оклад» (384) заново.
+      if (updates.org_department_id !== undefined || updates.effective_from !== undefined) {
+        await reapplyBrigadeTransferTx(client, assignmentId, userId);
       }
 
       await syncEmployeeAssignmentSnapshotTx(client, employeeId);
@@ -782,6 +834,7 @@ export const employeeChangesService = {
   async deleteAssignment(
     assignmentId: string,
     employeeId: number,
+    userId: string | null = null,
   ): Promise<{ reverted: IDeleteTransferResult | null }> {
     const target = await queryOne<{ id: string; effective_to: string | null }>(
       `SELECT id, effective_to
@@ -807,7 +860,7 @@ export const employeeChangesService = {
         );
         const count = Number(cntRow?.cnt ?? 0);
         if (count <= 1) {
-          const reverted = await tryDeleteTransfer(assignmentId);
+          const reverted = await tryDeleteTransfer(assignmentId, userId);
           if (!reverted) {
             throw new DomainValidationError(
               'Нельзя удалить единственное открытое назначение у активного сотрудника. '
@@ -822,6 +875,8 @@ export const employeeChangesService = {
     }
 
     await withTransaction(async (client) => {
+      // Назначение закрыло оклад переводом в бригаду (384) — удаление его возвращает (до DELETE: CASCADE стёр бы след).
+      await undoBrigadeTransferClosuresTx(client, assignmentId, userId);
       const delResult = await client.query<{ id: string }>(
         `DELETE FROM employee_assignments
           WHERE id = $1 AND employee_id = $2

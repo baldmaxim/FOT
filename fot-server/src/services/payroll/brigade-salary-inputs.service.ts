@@ -6,6 +6,9 @@
  *
  * Вписанная доля снимается выбором КТУ сотрудника и вместе со стёртой выработкой своего ключа — в той же транзакции и
  * аудите, под замком бригады: «ожить» при повторном вводе выработки ей нечему.
+ *
+ * Окладники (27.11.2026): даты участника в бригаде, покрытые его условиями оплаты, оплачивает оклад, а не доля
+ * (payroll-terms-coverage) — они тоже вход делёжа: назначили, закрыли или сдвинули оклад — меняется и отпечаток.
  */
 import crypto from 'node:crypto';
 
@@ -13,9 +16,16 @@ import type { PoolClient } from 'pg';
 
 import type { DbExecutor } from '../../config/postgres.js';
 import { query, withTransaction } from '../../config/postgres.js';
+import { listBrigadeSupervisorsByDepartment } from '../../controllers/timesheet-assigned-export.controller.js';
+import {
+  buildMembershipWindowMap,
+  isWithinMembershipWindow,
+  listEmployeeMembershipsForDepartmentsPeriod,
+} from '../timesheet-department-assignments.service.js';
 import { lockTimesheetMonthsOnClient } from '../timesheet-lock.service.js';
 import { centsToMoney, moneyToCents } from './brigade-salary.calc.js';
-import { loadBrigadeMonthApprovals, resolveBrigadeMonthClosure } from './brigade-salary-source.service.js';
+import { loadBrigadeMonthApprovals, monthBounds, resolveBrigadeMonthClosure } from './brigade-salary-source.service.js';
+import { isCoveredByTerms, type ITermsPeriod } from './payroll-terms-coverage.js';
 
 export const DEFAULT_KTU_TENTHS = 10;
 
@@ -41,6 +51,11 @@ export interface IBrigadeSalaryInputs {
    * Нет поля — не вписано ни одной (так у ввода без долей и у старых данных).
    */
   fixedShares?: Map<string, Map<number, string>>;
+  /**
+   * Окладники бригады (27.11.2026): участник (не начальник участка) → даты месяца в окне его членства в бригаде,
+   * покрытые окладом (условия calc_type = 'salary'; почасовая ставка — нет), по возрастанию. Эти даты в делёж не идут. Нет поля или пусто — окладников нет.
+   */
+  salariedDates?: Map<number, string[]>;
 }
 
 /** Σ внесённых выработок по объектам строкой; ничего не внесено — null. */
@@ -109,6 +124,65 @@ export const fixedSharesInCents = (
   [...(inputs.fixedShares?.get(key) ?? [])].map(([employeeId, amount]) => [employeeId, moneyToCents(amount)]),
 );
 
+interface ITermsDbRow extends ITermsPeriod { employee_id: string | number }
+
+/**
+ * Окладники бригад месяца (salariedDates): состав и окна членства — как у делёжа (уволенный виден в месяце увольнения,
+ * нижняя граница — только при настоящем переводе), условия — одним запросом; начальники участка не входят (они и так
+ * вне делёжа). Ключ — ровно переданный id бригады; у бригады без окладников — пустая карта.
+ */
+const loadSalariedDates = async (
+  departmentIds: readonly string[],
+  monthStart: string,
+  exec?: DbExecutor,
+): Promise<Map<string, Map<number, string[]>>> => {
+  const result = new Map<string, Map<number, string[]>>(departmentIds.map(id => [id, new Map()]));
+  if (departmentIds.length === 0) return result;
+  const { start, end } = monthBounds(monthStart.slice(0, 7));
+  const memberships = await listEmployeeMembershipsForDepartmentsPeriod(
+    departmentIds, start, end, { firedInDismissalMonth: true },
+  );
+  const memberIds = [...new Set([...memberships.values()].flat().map(row => Number(row.employee_id)))];
+  if (memberIds.length === 0) return result;
+  const terms = await rows<ITermsDbRow>(
+    exec,
+    `SELECT employee_id, effective_from::text AS effective_from, effective_to::text AS effective_to
+       FROM payroll_compensation_terms
+      WHERE employee_id = ANY($1::int[])
+        AND calc_type = 'salary'
+        AND effective_from <= $3::date
+        AND (effective_to IS NULL OR effective_to >= $2::date)`,
+    [memberIds, start, end],
+  );
+  if (terms.length === 0) return result;
+  const termsBy = new Map<number, ITermsPeriod[]>();
+  for (const row of terms) {
+    const id = Number(row.employee_id);
+    termsBy.set(id, [...(termsBy.get(id) ?? []), { effective_from: row.effective_from, effective_to: row.effective_to }]);
+  }
+  const supervisors = await listBrigadeSupervisorsByDepartment(departmentIds, exec);
+  const dates: string[] = [];
+  for (let day = 1; day <= Number(end.slice(8, 10)); day += 1) dates.push(`${start.slice(0, 8)}${String(day).padStart(2, '0')}`);
+  for (const departmentId of departmentIds) {
+    const windows = buildMembershipWindowMap(memberships.get(departmentId) ?? []);
+    const byEmployee = result.get(departmentId)!;
+    for (const [employeeId, window] of windows) {
+      const list = termsBy.get(employeeId);
+      if (!list || supervisors.get(departmentId)?.has(employeeId)) continue;
+      const covered = dates.filter(date => (
+        isWithinMembershipWindow(window, date, 'viaTransferOnly') && isCoveredByTerms(list, date)
+      ));
+      if (covered.length > 0) byEmployee.set(employeeId, covered);
+    }
+  }
+  return result;
+};
+
+/** Окладники в ввод: только непустые — у бригад без окладников ввод (и отпечаток) прежний. */
+const withSalaried = (inputs: IBrigadeSalaryInputs, salaried: Map<number, string[]> | undefined): IBrigadeSalaryInputs => (
+  salaried && salaried.size > 0 ? { ...inputs, salariedDates: salaried } : inputs
+);
+
 /**
  * Строки ввода бригад месяца; выработка по объектам — по бригаде в порядке object_key. department_id — ровно та строка,
  * что передана (не текст uuid из БД): по ней ищет вызывающий.
@@ -162,7 +236,8 @@ export async function loadBrigadeSalaryInputs(
   exec?: DbExecutor,
 ): Promise<IBrigadeSalaryInputs> {
   const { outputRows, ktuRows, brigadeRows, shareRows } = await loadInputRows([departmentId], monthStart, exec);
-  return buildBrigadeSalaryInputs(outputRows, ktuRows, brigadeRows, shareRows);
+  const salaried = await loadSalariedDates([departmentId], monthStart, exec);
+  return withSalaried(buildBrigadeSalaryInputs(outputRows, ktuRows, brigadeRows, shareRows), salaried.get(departmentId));
 }
 
 /**
@@ -177,12 +252,16 @@ export async function loadBrigadeSalaryInputsMany(
   const ids = [...new Set(departmentIds)];
   if (ids.length === 0) return new Map();
   const { outputRows, ktuRows, brigadeRows, shareRows } = await loadInputRows(ids, monthStart, exec);
+  const salaried = await loadSalariedDates(ids, monthStart, exec);
   const of = <T extends { department_id: string }>(list: readonly T[], id: string): T[] => (
     list.filter(row => row.department_id === id)
   );
   return new Map(ids.map(id => [
     id,
-    buildBrigadeSalaryInputs(of(outputRows, id), of(ktuRows, id), of(brigadeRows, id), of(shareRows, id)),
+    withSalaried(
+      buildBrigadeSalaryInputs(of(outputRows, id), of(ktuRows, id), of(brigadeRows, id), of(shareRows, id)),
+      salaried.get(id),
+    ),
   ]));
 }
 
@@ -191,9 +270,9 @@ export const BRIGADE_INPUTS_HASH_PREFIX = 'v2:';
 
 /**
  * Отпечаток ввода: меняется только от реальной смены выработки, КТУ или вписанной доли. Порядок строк SQL и Map не
- * важен — пары сортируются; имя объекта не входит (переименование расчёт не меняет). Сумма бригаде (341) и вписанные
- * доли (355) входят, только когда они есть: у расчётов без них отпечаток байт-в-байт прежний, и закрытые месяцы не
- * пересчитываются.
+ * важен — пары сортируются; имя объекта не входит (переименование расчёт не меняет). Сумма бригаде (341), вписанные
+ * доли (355) и окладники (27.11.2026) входят, только когда они есть: у расчётов без них отпечаток байт-в-байт прежний,
+ * и закрытые месяцы не пересчитываются.
  */
 export const brigadeSalaryInputsHash = (inputs: IBrigadeSalaryInputs): string => {
   const outputs = [...inputs.outputs]
@@ -210,6 +289,11 @@ export const brigadeSalaryInputsHash = (inputs: IBrigadeSalaryInputs): string =>
   const payload: Record<string, unknown> = { outputs, ktu };
   if (inputs.brigadeOutput !== null) payload.brigade = centsToMoney(moneyToCents(inputs.brigadeOutput));
   if (shares.length > 0) payload.shares = shares;
+  const salaried = [...(inputs.salariedDates ?? [])]
+    .filter(([, dates]) => dates.length > 0)
+    .sort(([a], [b]) => a - b)
+    .map(([employeeId, dates]) => [employeeId, [...dates].sort()]);
+  if (salaried.length > 0) payload.salaried = salaried;
   return `${BRIGADE_INPUTS_HASH_PREFIX}${crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex')}`;
 };
 

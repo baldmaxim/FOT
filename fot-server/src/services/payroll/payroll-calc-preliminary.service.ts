@@ -9,7 +9,8 @@
  * Бригада — дни в окнах членства (как считает доля: loadLiveDays) оплачивает доля «Выработки», не оклад. Открытая
  * бригада без выработки — часы не считаются, участникам технические доли без суммы: расчёт помечается
  * brigade_output; с выработкой — живой расчёт доли (сохранённый stale не берётся). Сотрудника, у которого весь
- * период по asOf в бригаде, общий живой табель не грузит: дни нужны только расчёту доли.
+ * период по asOf в бригаде, общий живой табель не грузит: дни нужны только расчёту доли. Кроме тех, у кого есть
+ * условия оплаты: дни бригады, покрытые окладом, оплачивает оклад по часам табеля (payroll-terms-coverage).
  */
 import { getPool, query } from '../../config/postgres.js';
 import { listBrigadeSupervisorsByDepartment } from '../../controllers/timesheet-assigned-export.controller.js';
@@ -122,12 +123,21 @@ export const resolveOpenBrigadeShares = async (
 ): Promise<IBrigadeShares> => {
   const inputs = prefetched ?? await loadBrigadeSalaryInputs(context.departmentId, `${month}-01`);
   if (inputs.outputs.size === 0 && inputs.brigadeOutput === null) {
+    // Окладник, у которого все дни окна по asOf покрыты условиями, в делёже не участвует (как в distribute).
+    const salariedAll = (employeeId: number): boolean => {
+      const covered = inputs.salariedDates?.get(employeeId);
+      if (!covered) return false;
+      const set = new Set(covered);
+      return datesBetween(`${month}-01`, asOf)
+        .filter(date => isWithinMembershipWindow(context.windows.get(employeeId), date, 'viaTransferOnly'))
+        .every(date => set.has(date));
+    };
     return {
       state: 'open',
       mode: 'objects',
       distribution: 'no_output',
       output_amount: null,
-      rows: context.memberIds.map(employeeId => ({
+      rows: context.memberIds.filter(employeeId => !salariedAll(employeeId)).map(employeeId => ({
         employee_id: employeeId,
         ktu: ((inputs.ktu.get(employeeId) ?? DEFAULT_KTU_TENTHS) / 10).toFixed(1),
         counted_minutes: 0,
@@ -173,7 +183,8 @@ export interface ILiveMonthBases {
 
 /**
  * Основы месяца из живого табеля по asOf. periods — период сотрудника в месяце (с приёма по отсечку увольнения),
- * начало не позже asOf; contexts — бригады месяца (дни в их окнах — дни бригады).
+ * начало не позже asOf; contexts — бригады месяца (дни в их окнах — дни бригады); withTerms — у кого в периоде есть
+ * условия оплаты: им живой табель грузится и при всём периоде в бригаде (оклад в бригаде — по часам табеля).
  */
 export const loadLiveMonthBases = async (
   employeeIds: readonly number[],
@@ -181,6 +192,7 @@ export const loadLiveMonthBases = async (
   month: string,
   asOf: string,
   contexts: readonly IBrigadeContext[],
+  withTerms: ReadonlySet<number> = new Set(),
 ): Promise<ILiveMonthBases> => {
   const monthStart = `${month}-01`;
   const bases = new Map<number, ICalcMonthBasis>();
@@ -194,8 +206,8 @@ export const loadLiveMonthBases = async (
     const period = periods.get(employeeId)!;
     const dates = datesBetween(period.from, period.to < asOf ? period.to : asOf);
     const brigadeIds = dates.map(date => brigadeOf(employeeId, date));
-    if (dates.length > 0 && brigadeIds.every(id => id !== null)) {
-      // Весь период в бригаде: дни оплачивает доля, окладной основы нет.
+    if (dates.length > 0 && brigadeIds.every(id => id !== null) && !withTerms.has(employeeId)) {
+      // Весь период в бригаде и условий нет: дни оплачивает доля, окладной основы нет.
       bases.set(employeeId, {
         normDays: null,
         normMinutes: null,

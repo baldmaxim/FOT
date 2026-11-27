@@ -217,10 +217,37 @@ async function supervisorIds(departmentId: string, exec?: DbExecutor): Promise<S
   return listBrigadeSupervisorEmployeeIdsForDepartments([departmentId], exec);
 }
 
+type MemberDays = { days: ReadonlyMap<string, IBrigadeDayValue>; source: 'version' | 'live' };
+
+/**
+ * Окладники (27.11.2026, inputs.salariedDates): даты, покрытые условиями оплаты, из делёжа убираются — их оплачивает
+ * оклад по табелю (payroll-calc.service); у кого дней не осталось — того нет в строках, как начальника участка.
+ */
+const withoutSalaried = (
+  memberIds: readonly number[],
+  daysFor: (employeeId: number) => MemberDays,
+  salaried: ReadonlyMap<number, readonly string[]> | undefined,
+): { memberIds: number[]; daysFor: (employeeId: number) => MemberDays } => {
+  if (!salaried || salaried.size === 0) return { memberIds: [...memberIds], daysFor };
+  const kept = new Map<number, MemberDays>();
+  for (const employeeId of memberIds) {
+    const value = daysFor(employeeId);
+    const covered = salaried.get(employeeId);
+    if (!covered) {
+      kept.set(employeeId, value);
+      continue;
+    }
+    const skip = new Set(covered);
+    const days = new Map([...value.days].filter(([date]) => !skip.has(date)));
+    if (days.size > 0) kept.set(employeeId, { days, source: value.source });
+  }
+  return { memberIds: memberIds.filter(id => kept.has(id)), daysFor: employeeId => kept.get(employeeId)! };
+};
+
 /** Доли по дням сотрудников: общий шаг для «Предварительно» и для фиксации. */
 function distribute(
   memberIds: readonly number[],
-  daysFor: (employeeId: number) => { days: ReadonlyMap<string, IBrigadeDayValue>; source: 'version' | 'live' },
+  daysFor: (employeeId: number) => MemberDays,
   schedules: Map<number, Map<string, import('../../types/index.js').IResolvedSchedule>>,
   calendar: import('../../types/index.js').IProductionCalendarMonth | null,
   inputs: IBrigadeSalaryInputs,
@@ -353,25 +380,31 @@ async function computePreliminary(
   }
   if (asOf === null || memberIds.length === 0) {
     const empty = new Map<string, IBrigadeDayValue>();
+    const kept = withoutSalaried(memberIds, () => ({ days: empty, source: 'live' }), inputs.salariedDates);
     return {
-      computation: distribute(memberIds, () => ({ days: empty, source: 'live' }), new Map(), null, inputs, [], new Map()),
-      memberIds,
+      computation: distribute(kept.memberIds, kept.daysFor, new Map(), null, inputs, [], new Map()),
+      memberIds: kept.memberIds,
     };
   }
   const live = await loadLiveDays(departmentId, memberIds, month, asOf, undefined, members?.memberships);
   const empty = new Map<string, IBrigadeDayValue>();
-  const memberSet = new Set(memberIds);
+  const kept = withoutSalaried(
+    memberIds,
+    employeeId => ({ days: live.days.get(employeeId) ?? empty, source: 'live' }),
+    inputs.salariedDates,
+  );
+  const memberSet = new Set(kept.memberIds);
   return {
     computation: distribute(
-      memberIds,
-      employeeId => ({ days: live.days.get(employeeId) ?? empty, source: 'live' }),
+      kept.memberIds,
+      kept.daysFor,
       live.schedules,
       live.calendar,
       inputs,
       live.errors.filter(error => memberSet.has(error.employee_id)),
       live.objectNames,
     ),
-    memberIds,
+    memberIds: kept.memberIds,
   };
 }
 
@@ -425,14 +458,19 @@ async function computeClosed(
   const [year, mon] = month.split('-').map(Number);
   const calendar = await loadCalendarMonth(year, mon, client);
   const empty = new Map<string, IBrigadeDayValue>();
-  const memberSet = new Set(memberIds);
-  return distribute(
+  const kept = withoutSalaried(
     memberIds,
     employeeId => {
       const fromVersion = days.get(employeeId);
       if (fromVersion) return { days: fromVersion, source: 'version' };
       return { days: live?.days.get(employeeId) ?? empty, source: 'live' };
     },
+    inputs.salariedDates,
+  );
+  const memberSet = new Set(kept.memberIds);
+  return distribute(
+    kept.memberIds,
+    kept.daysFor,
     schedules,
     calendar,
     inputs,

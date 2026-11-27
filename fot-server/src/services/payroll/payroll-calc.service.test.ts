@@ -481,3 +481,84 @@ describe('листок: «Часы по дням» и норма по дням (
     expect(calc).not.toHaveProperty('hours_by_day');
   });
 });
+
+describe('оклад в бригаде (27.11.2026): дни бригады, покрытые окладом, — оклад по табелю, не доля', () => {
+  const salary = (from: string, to: string | null = null) => ({
+    effective_from: from, effective_to: to, calc_type: 'salary' as const, monthly_salary: '140000.00',
+    hourly_rate: null, bonus_amount: null, proration_rounding: 'ruble' as const,
+  });
+
+  beforeEach(() => {
+    brigade.getBrigadeShares.mockResolvedValue({
+      state: 'fixed', distribution: 'ok', output_amount: '500000.00', rows: [shareRow], objects: [waveObject],
+    });
+    basis.loadMonthBasisSources.mockResolvedValue(new Map([[7, [source({ overtimeMinutes: {} })]]]));
+  });
+
+  it('оклад на весь месяц: строка «По трудовому договору» 22/22, доли нет, хоть он и в строках делёжа', async () => {
+    terms.getTermsForPeriod.mockResolvedValue(new Map([[7, [salary('2026-09-01')]]]));
+
+    const calc = (await getPayoutForEmployees([7], '2026-09', req)).get(7);
+    const lines = calc?.state === 'closed' ? calc.lines : [];
+
+    expect(lines.map(line => line.code)).toEqual(['contract']);
+    expect(lines[0]).toMatchObject({ amount: '140000.00', days: { worked: 22, norm: 22 } });
+    expect(calc).toMatchObject({ missing: [], net: '136500.00' });
+  });
+
+  it('оклад с 16-го: дни бригады до него — доля, с него — оклад; двойной оплаты нет', async () => {
+    terms.getTermsForPeriod.mockResolvedValue(new Map([[7, [salary('2026-09-16')]]]));
+
+    const calc = (await getPayoutForEmployees([7], '2026-09', req)).get(7);
+    const lines = calc?.state === 'closed' ? calc.lines : [];
+
+    expect(lines.find(line => line.code === 'brigade')?.amount).toBe('141818.18');
+    // 16–30 сентября — 11 будней: 140 000 × 11 / 22.
+    expect(lines.find(line => line.code === 'contract')).toMatchObject({ amount: '70000.00', days: { worked: 11, norm: 22 } });
+  });
+
+  it('почасовая ставка дни бригады не забирает — как раньше', async () => {
+    terms.getTermsForPeriod.mockResolvedValue(new Map([[7, [{
+      ...salary('2026-09-01'), calc_type: 'hourly' as const, monthly_salary: null, hourly_rate: '730.0000',
+    }]]]));
+
+    const calc = (await getPayoutForEmployees([7], '2026-09', req)).get(7);
+
+    expect(calc?.state === 'closed' && calc.lines.map(line => line.code)).toEqual(['brigade']);
+  });
+
+  it('расчёт бригады не зафиксирован — окладника, у которого все дни бригады покрыты, это не держит', async () => {
+    brigade.getBrigadeShares.mockResolvedValue({ state: 'open', distribution: null, output_amount: null, rows: [], objects: [] });
+    terms.getTermsForPeriod.mockResolvedValue(new Map([[7, [salary('2026-09-01')]], [8, [salary('2026-09-16')]]]));
+    const noOvertime = source({ overtimeMinutes: {} });
+    basis.loadMonthBasisSources.mockResolvedValue(new Map([[7, [noOvertime]], [8, [noOvertime]]]));
+
+    const calcs = await getPayoutForEmployees([7, 8], '2026-09', req);
+
+    expect(calcs.get(7)).toMatchObject({ state: 'closed', net: '136500.00' });
+    // Покрыта только половина — доля нужна, бригада не зафиксирована: месяц не закрыт, как раньше.
+    expect(calcs.get(8)).toEqual({ state: 'not_closed', reason: 'brigade_open' });
+  });
+
+  it('доплата за общежитие окладнику — за дни работы в бригаде, как бригаднику; начальнику участка — нет', async () => {
+    terms.getTermsForPeriod.mockResolvedValue(new Map([[7, [salary('2026-09-01')]]]));
+    rateFacts.loadRateFacts.mockResolvedValue(new Map([[7, {
+      travelRate: null, travelStopped: false, dormitoryAllowanceRate: '160.00', dormitoryAllowanceFrom: '2026-09-01',
+      housing: [],
+    }]]));
+
+    const calc = (await getPayoutForEmployees([7], '2026-09', req)).get(7);
+    // 22 будних дня в бригаде × 160 = 3 520.
+    expect(calc?.state === 'closed' && calc.lines.find(line => line.code === 'housing')).toEqual({
+      code: 'housing', amount: '3520.00',
+      parts: [{ kind: 'housing', housing: 'dormitory', amount: '3520.00', rate: '160.00', days: 22 }],
+    });
+
+    const base = pg.query.getMockImplementation()!;
+    pg.query.mockImplementation(async (sql: string, params?: unknown[]) => (
+      sql.includes('employee_department_access') ? [{ department_id: BRIGADE, id: 7 }] : base(sql, params)
+    ));
+    const supervisor = (await getPayoutForEmployees([7], '2026-09', req)).get(7);
+    expect(supervisor?.state === 'closed' && supervisor.lines.map(line => line.code)).toEqual(['contract']);
+  });
+});

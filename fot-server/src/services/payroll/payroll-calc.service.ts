@@ -18,6 +18,7 @@
 import { performance } from 'node:perf_hooks';
 
 import { query } from '../../config/postgres.js';
+import { listBrigadeSupervisorsByDepartment } from '../../controllers/timesheet-assigned-export.controller.js';
 import type { AuthenticatedRequest } from '../../types/index.js';
 import { emptyAbsenceDays, type PayrollAbsenceDays, type PayrollBasisQuality } from './payroll-basis.service.js';
 import { resolvePreliminaryAsOf, type IBrigadeShares } from './brigade-salary.service.js';
@@ -64,6 +65,7 @@ import { loadRateFacts, type RateFactsRow } from './payroll-rate-facts.service.j
 import { resolveMonthStaffCategories } from './payroll-staff-category.js';
 import { PLANNED_SUPPLEMENT_PERIODS_SQL } from './payroll-supplements.service.js';
 import { getTermsForPeriod, type IPayrollTerms, type StaffCategory } from './payroll-terms.service.js';
+import { brigadePaidByTerms, isCoveredByTerms, salaryTerms, termsOverlap } from './payroll-terms-coverage.js';
 import { PAYOUT_LINE_MONTH_SQL } from './payroll-1c-payouts.parser.js';
 
 /** Расчёт месяца с суммой: строки и то, из чего они посчитаны. */
@@ -408,7 +410,15 @@ const computePayouts = async (
     if (!periods.has(id)) result.set(id, { state: 'not_closed', reason: 'no_period' });
   }
 
-  const sources = await loadMonthBasisSources([...periods.keys()], month);
+  // Условия — до живого табеля и проверки бригад: дни бригады, покрытые окладом, оплачивает оклад по табелю, а не доля
+  // (payroll-terms-coverage).
+  const [sources, termsByEmployee] = await Promise.all([
+    loadMonthBasisSources([...periods.keys()], month),
+    getTermsForPeriod([...periods.keys()], monthStart, monthEnd),
+  ]);
+  const termsOf = (employeeId: number): IPayrollTerms[] => termsByEmployee.get(employeeId) ?? [];
+  // Оклад — покрытие дней бригады (почасовая ставка их не забирает).
+  const salaryOf = (employeeId: number): IPayrollTerms[] => salaryTerms(termsOf(employeeId));
   const entries = new Map<number, ICalcEntry>();
   // Предварительно — по какой день живой табель; null — считать нечего (1-е число текущего месяца, будущий месяц).
   const asOf = preliminary ? resolvePreliminaryAsOf(month) : null;
@@ -436,7 +446,9 @@ const computePayouts = async (
   lap('brigadesMs');
 
   if (asOf !== null && liveIds.length > 0) {
-    const live = await loadLiveMonthBases(liveIds, periods, month, asOf, brigades.contexts);
+    // С окладом в периоде — живой табель целиком, даже если весь период в бригаде: окладу в бригаде нужны часы.
+    const withTerms = new Set(liveIds.filter(id => termsOverlap(salaryOf(id), periods.get(id)!.from, periods.get(id)!.to)));
+    const live = await loadLiveMonthBases(liveIds, periods, month, asOf, brigades.contexts, withTerms);
     for (const [employeeId, basis] of live.bases) entries.set(employeeId, { basis, closed: null });
     if (metrics) metrics.live += live.fetched;
   }
@@ -446,7 +458,8 @@ const computePayouts = async (
     brigades.shares.get(departmentId)?.state === 'fixed' || brigades.preliminary.has(departmentId)
   );
   for (const [employeeId, entry] of [...entries]) {
-    if (entry.basis.brigades.some(item => !counted(item.departmentId))) {
+    // Бригада, все дни которой у сотрудника оплачивает оклад, его расчёт не держит: доли там нет.
+    if (entry.basis.brigades.some(item => !counted(item.departmentId) && !brigadePaidByTerms(salaryOf(employeeId), item))) {
       entries.delete(employeeId);
       result.set(employeeId, { state: 'not_closed', reason: 'brigade_open' });
     }
@@ -456,8 +469,11 @@ const computePayouts = async (
 
   const closedEntries = ids.flatMap(id => (entries.get(id)!.closed ? [entries.get(id)!.closed!] : []));
   const closedIds = ids.filter(id => entries.get(id)!.closed !== null);
-  const [termsByEmployee, planned, extras, closedCategories, liveCategories] = await Promise.all([
-    getTermsForPeriod(ids, monthStart, monthEnd),
+  // Бригады, где у кого-то дни покрыты окладом: их начальники участка — без доплаты за общежитие по бригаде (как раньше).
+  const salariedBrigadeIds = [...new Set(ids.flatMap(id => entries.get(id)!.basis.brigades
+    .filter(item => [...item.workdayDates, ...item.dayoffDates].some(date => isCoveredByTerms(salaryOf(id), date)))
+    .map(item => item.departmentId)))];
+  const [planned, extras, closedCategories, liveCategories, supervisorsByBrigade] = await Promise.all([
     query<IPlannedSupplementPeriod & { employee_id: number }>(
       `SELECT p.employee_id, p.amount::text AS amount,
               to_char(p.date_from, 'YYYY-MM-DD') AS date_from, to_char(p.date_to, 'YYYY-MM-DD') AS date_to
@@ -470,6 +486,9 @@ const computePayouts = async (
     loadPayoutExtras(ids, month, periods),
     loadMonthCategories(month, closedIds, [...new Set(closedEntries.flatMap(basis => basis.versionIds))], employees),
     loadMonthCategories(month, ids.filter(id => entries.get(id)!.closed === null), undefined, employees),
+    salariedBrigadeIds.length > 0
+      ? listBrigadeSupervisorsByDepartment(salariedBrigadeIds)
+      : Promise.resolve(new Map<string, Set<number>>()),
   ]);
   lap('restMs');
   const plannedByEmployee = groupBy(planned);
@@ -486,17 +505,29 @@ const computePayouts = async (
   for (const employeeId of ids) {
     const { basis, closed } = entries.get(employeeId)!;
     const period = periods.get(employeeId)!;
-    const terms = termsByEmployee.get(employeeId) ?? [];
+    const terms = termsOf(employeeId);
+    const salary = salaryOf(employeeId);
     const facts = extras.rateFacts.get(employeeId);
     const worked = basis.workdayDates.length + basis.dayoffDates.length;
     // Дни бригад, где сотрудник делит выработку, оплачивает доля; начальник участка (его нет в строках) — оклад.
+    // Оклад в бригаде (27.11.2026): дни бригады, покрытые окладом, — оклад по табелю; доля — только за остальные.
     const shares: IBrigadeShareFact[] = [];
     const brigadeDates = new Set<string>();
+    const salariedBrigadeDates = new Set<string>();
+    // Доплата за общежитие — за дни работы в бригаде, и оплаченные окладом; начальнику участка — нет, как раньше.
+    const housingSalariedDates = new Set<string>();
     for (const brigade of basis.brigades) {
+      const dates = [...brigade.workdayDates, ...brigade.dayoffDates];
+      const covered = dates.filter(date => isCoveredByTerms(salary, date));
+      for (const date of covered) salariedBrigadeDates.add(date);
+      if (!supervisorsByBrigade.get(brigade.departmentId)?.has(employeeId)) {
+        for (const date of covered) housingSalariedDates.add(date);
+      }
+      if (brigadePaidByTerms(salary, brigade)) continue;
       const fact = brigadeFacts(brigade.departmentId).get(employeeId);
       if (!fact) continue;
       shares.push(fact);
-      for (const date of [...brigade.workdayDates, ...brigade.dayoffDates]) brigadeDates.add(date);
+      for (const date of dates) if (!salariedBrigadeDates.has(date)) brigadeDates.add(date);
     }
     const shareDates = shares.flatMap(share => share.workedDates);
     const rateAllowances = facts
@@ -505,7 +536,8 @@ const computePayouts = async (
         category: closedCategories.get(employeeId) ?? liveCategories.get(employeeId) ?? 'office',
         travelDays: { worked, norm: basis.normDays ?? 0 },
         housingDays: housingDaysOf(
-          period, month, [...basis.workdayDates, ...basis.dayoffDates, ...shareDates], basis.normDays, shareDates,
+          period, month, [...basis.workdayDates, ...basis.dayoffDates, ...shareDates], basis.normDays,
+          [...shareDates, ...housingSalariedDates],
         ),
       })
       : [];
@@ -553,7 +585,9 @@ const computePayouts = async (
       ...(options.withHoursByDay && salaryHours ? { norm_plan: basis.normPlan ?? null } : {}),
     };
     // Живой табель или предварительная доля бригады — предварительно; иначе — закрытый расчёт, как всегда.
-    const preliminaryAsOf = !closed || basis.brigades.some(item => brigades.preliminary.has(item.departmentId)) ? asOf : null;
+    const preliminaryAsOf = !closed || basis.brigades.some(item => (
+      brigades.preliminary.has(item.departmentId) && !brigadePaidByTerms(salary, item)
+    )) ? asOf : null;
     if (preliminaryAsOf !== null) {
       result.set(employeeId, { state: 'preliminary', as_of: preliminaryAsOf, ...details });
     } else if (closed) {
