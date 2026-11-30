@@ -381,4 +381,42 @@ describe.skipIf(!PG_URL)('staff-month-1c — снимок месяца на Post
     expect(month(1).timesheet_object).toEqual({ mode: 'skud', object: null });
     expect(rowOf(first, 2)!.timesheet_object).toEqual(month(2).timesheet_object);
   });
+
+  it('не в 1С: «не выгружать» — никогда, «Декрет» — только месяц и половина с отработанными днями (миграция 386)', async () => {
+    // Первые два сценария шли без колонки 386 — отметка читается через to_jsonb и не роняет снимок.
+    live.onFetch = null;
+    const DEC = 'de000000-0000-4000-8000-0000000000de';
+    const DEC_SUB = 'de100000-0000-4000-8000-0000000000d1';
+    await sql('ALTER TABLE employees ADD COLUMN excluded_from_1c boolean NOT NULL DEFAULT false');
+    await sql(`INSERT INTO org_departments VALUES ($1, NULL, 'Декрет', NULL), ($2, $1, 'Отпуск по уходу', NULL)`, [DEC, DEC_SUB]);
+    // 20 — в «Декрете», только отпуск; 21 — в подотделе «Декрета», работала 05.10, с 20.10 отпуск; 22 — служебная с работой.
+    await sql(`INSERT INTO employees (id, full_name, org_department_id, excluded_from_1c) VALUES
+                 (20, 'Сотрудник 20', $1, false), (21, 'Сотрудник 21', $2, false), (22, 'Сотрудник 22', $3, true)`, [DEC, DEC_SUB, D2]);
+    await version({
+      id: 500, approval: 50, status: 'approved', department: D2, createdAt: '2026-10-25T08:00:00Z',
+      employees: [
+        { id: 20, days: { '2026-10-03': { status: 'vacation', hours: 8 } } },
+        { id: 21, days: { '2026-10-05': { status: 'work', hours: 8 }, '2026-10-20': { status: 'vacation', hours: 8 } } },
+        { id: 22, days: { '2026-10-06': { status: 'work', hours: 8 } } },
+      ],
+      objects: [
+        objectsOf(20, [[OBJ_A, { '2026-10-03': 8 }]]),
+        objectsOf(21, [[OBJ_A, { '2026-10-05': 8, '2026-10-20': 8 }]]),
+        objectsOf(22, [[OBJ_B, { '2026-10-06': 8 }]]),
+      ],
+    });
+    const now = new Date('2026-11-19T10:00:00Z');
+    const snapshot = await withReadOnlySnapshot(client => buildStaffMonthSnapshot(client, monthBoundsOf('2026-10', now), now));
+    const ids = (rows: ReadonlyArray<{ employee_id: number }>) => rows.map(item => item.employee_id).filter(id => id >= 20);
+
+    expect(ids(snapshot.rows)).toEqual([21]);
+    expect(snapshot.rows.find(item => item.employee_id === 21)!.hours).toBe(8);
+    expect(ids(snapshot.halves[1].rows)).toEqual([21]);
+    expect(ids(snapshot.halves[2].rows)).toEqual([]);
+    expect(snapshot.halves[2].index.has(21)).toBe(false);
+    for (const view of [snapshot.halves[1], snapshot.halves[2]]) {
+      expect(view.index.has(20)).toBe(false);
+      expect(view.index.has(22)).toBe(false);
+    }
+  });
 });

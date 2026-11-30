@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { DbExecutor } from '../config/postgres.js';
 import { buildEmployeeEmploymentPeriods, classifyPlanDay, type IEmploymentAssignment, type SchedulePlanDayKind } from './employee-schedule-plan.service.js';
+import { decreeDepartmentIds, isInDecree } from './employees-1c-exclusion.js';
 import { attributeMonths, monthPairKey } from './payroll/payroll-month-attribution.service.js';
 import { pickMainObject, type ISummaryBreakdownRow } from './payroll/payroll-summary.attribution.js';
 import { resolveSummaryObjects, type SummaryObjectStep } from './payroll/payroll-summary-object.service.js';
@@ -192,7 +193,19 @@ export const buildStaffMonthSnapshot = async (
   const fingerprint = await loadClosedFingerprint(exec, bounds.start);
   const loaded = await loadMonthDays(exec, bounds, timing);
   timing?.mark('days');
-  const ids = [...loaded.days.keys()].filter(id => (loaded.days.get(id)?.size ?? 0) > 0).sort((a, b) => a - b);
+  // Не в 1С (employees-1c-exclusion.ts): отметка «не выгружать» — никогда; «Декрет» — только при отработанных днях
+  // в месяце, а половина без них отсекается в buildStaffMonthHalves.
+  const decree = new Set(decreeDepartmentIds(loaded.departments));
+  const workedOnlyIds = new Set<number>();
+  const ids = [...loaded.days.keys()].filter(id => {
+    const days = loaded.days.get(id);
+    if (!days || days.size === 0) return false;
+    const employee = loaded.employees.get(id);
+    if (employee?.excluded_from_1c) return false;
+    if (!isInDecree(employee, decree)) return true;
+    workedOnlyIds.add(id);
+    return [...days.values()].some(day => day.worked);
+  }).sort((a, b) => a - b);
   const departmentName = new Map(loaded.departments.map(row => [row.id, row.name]));
   // Бригада — отдел kind = 'brigade', как вкладка «Бригады» табеля (папка раздела бригадой не считается).
   const brigadeIds = loaded.departments.filter(row => row.kind === 'brigade').map(row => row.id)
@@ -388,6 +401,7 @@ export const buildStaffMonthSnapshot = async (
     brigadeIds,
     departmentName,
     apiObject,
+    workedOnlyIds,
   });
   timing?.mark('halves');
 

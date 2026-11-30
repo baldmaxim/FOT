@@ -14,6 +14,7 @@
  */
 import type { DbExecutor } from '../config/postgres.js';
 import { moscowTodayIso } from '../utils/date.utils.js';
+import { excludedFrom1cSql } from './employees-1c-exclusion.js';
 import { listSectionDepartmentIds, type IExportDepartmentRow } from './employees-export.service.js';
 import { loadSkudObjects, type ISkudObjectInfo } from './employee-timesheet-object.service.js';
 import { summaryObjectOf } from './payroll/payroll-summary.attribution.js';
@@ -75,6 +76,8 @@ export interface IEmployeeSqlRow {
   employment_status: string | null;
   hire_date: string | null;
   dismissal_date: string | null;
+  /** Отметка «не выгружать в 1С» (миграция 386, employees-1c-exclusion.ts). */
+  excluded_from_1c: boolean;
 }
 
 export interface ILoadedDays {
@@ -238,7 +241,7 @@ export const loadMonthDays = async (
   const contractorIds = listSectionDepartmentIds(departments, 'contractors');
   const employees = await rowsOf<IEmployeeSqlRow>(exec, `
     SELECT e.id, e.full_name, e.org_department_id::text AS org_department_id, e.employment_status,
-           e.hire_date::text AS hire_date, e.dismissal_date::text AS dismissal_date
+           e.hire_date::text AS hire_date, e.dismissal_date::text AS dismissal_date, ${excludedFrom1cSql('e')} AS excluded_from_1c
       FROM employees e
      WHERE e.id = ANY($1::int[])
         OR (e.is_archived = false

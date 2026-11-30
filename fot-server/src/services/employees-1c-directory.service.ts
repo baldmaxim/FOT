@@ -7,9 +7,11 @@
  * работающие и уволенные с STAFF_MONTH_FIRST, без подрядчиков. Подрядчик — отдел в разделе «Подрядные организации»:
  * у работающего — текущий отдел, у уволенного — отдел последнего неотменённого увольнения (уволенные сидят в
  * «Уволенных»; нет события — последний другой отдел из назначений). Организация — по тому же отделу: корень СУ-10 или
- * СМ (createDepartmentPlacer).
+ * СМ (createDepartmentPlacer). Без карточек «не выгружать в 1С» и без не уволенных в «Декрете»
+ * (employees-1c-exclusion.ts).
  */
 import { query } from '../config/postgres.js';
+import { decreeDepartmentIds, excludedFrom1cSql } from './employees-1c-exclusion.js';
 import { createDepartmentPlacer, listSectionDepartmentIds, type IExportDepartmentRow } from './employees-export.service.js';
 
 /** Первый месяц данных API для ЗУП3 — уволенные раньше в справочник не попадают. */
@@ -106,6 +108,8 @@ const DIRECTORY_SQL = `
      AND ($4::int IS NULL OR b.id = $4::int)
      AND ($5::text IS NULL OR ($5 = 'fired') = (b.employment_status = 'fired'))
      AND ($6::int IS NULL OR b.id > $6::int)
+     AND NOT ${excludedFrom1cSql('b')}
+     AND NOT (b.employment_status <> 'fired' AND COALESCE(b.org_department_id::text = ANY($8::text[]), false))
    ORDER BY b.id
    LIMIT $7`;
 
@@ -119,6 +123,7 @@ export const listDirectoryEmployees = async (filters: IDirectoryFilters): Promis
   const placer = createDepartmentPlacer(departments);
   const found = await query<IDirectorySqlRow>(DIRECTORY_SQL, [
     DIRECTORY_FIRED_SINCE, contractorIds, filters.idAll, filters.employeeId, filters.status, filters.afterId, filters.limit + 1,
+    decreeDepartmentIds(departments),
   ]);
   const page = found.slice(0, filters.limit);
   const rows = page.map((row): IDirectoryEmployee => {

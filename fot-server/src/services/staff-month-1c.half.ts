@@ -126,6 +126,8 @@ export interface IHalfBuildInput {
   brigadeIds: readonly string[];
   departmentName: ReadonlyMap<string, string>;
   apiObject: (key: string, name: string) => IApiObject;
+  /** Сотрудники «Декрета»: половина без отработанных дней не выгружается (employees-1c-exclusion.ts). */
+  workedOnlyIds?: ReadonlySet<number>;
 }
 
 /** Основной объект половины: часы половины → объект табелирования → объект месяца; ошибка режима — «Не определён». */
@@ -154,6 +156,7 @@ const buildHalf = (input: IHalfBuildInput, half: StaffMonthHalf): IStaffMonthHal
   for (const row of input.monthRows) {
     const records = [...(input.dayRecords.get(row.employee_id)?.values() ?? [])].filter(record => inHalf(record.date));
     if (records.length === 0) continue;
+    if (input.workedOnlyIds?.has(row.employee_id) && !records.some(record => record.worked)) continue;
     const fact = aggregateFact(records);
     const breakdown = input.breakdownOf(records);
     const { object, source } = halfObject(row, breakdown, input.apiObject);

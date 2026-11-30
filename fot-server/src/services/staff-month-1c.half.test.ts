@@ -43,7 +43,9 @@ const breakdownOf = (days: Iterable<IDayRecord>): ISummaryBreakdownRow[] => [...
   object_name: dict.get(part.key)?.name ?? null, object_address: null, hours: part.centi / 100,
 })));
 
-const build = (now: string, rows: Array<[IStaffMonthRow, IDayRecord[]]>): ReturnType<typeof buildStaffMonthHalves> => {
+const build = (
+  now: string, rows: Array<[IStaffMonthRow, IDayRecord[]]>, workedOnlyIds?: ReadonlySet<number>,
+): ReturnType<typeof buildStaffMonthHalves> => {
   const input: IHalfBuildInput = {
     bounds: monthBoundsOf(MONTH, new Date(now)),
     monthRows: rows.map(([row]) => row),
@@ -54,6 +56,7 @@ const build = (now: string, rows: Array<[IStaffMonthRow, IDayRecord[]]>): Return
     brigadeIds: [],
     departmentName: new Map([[D1, 'Отдел 1'], [D2, 'Отдел 2']]),
     apiObject: key => dict.get(key) ?? UNKNOWN_OBJECT,
+    workedOnlyIds,
   };
   return buildStaffMonthHalves(input);
 };
@@ -121,5 +124,16 @@ describe('staff-month-1c.half — половины месяца', () => {
     // Отбор по объекту — индекс половины.
     expect(halves[1].index.get(1)?.mainKey).toBe(B);
     expect(halves[2].index.get(1)?.mainKey).toBe(A);
+  });
+
+  it('«Декрет»: половина без отработанных дней не выгружается, с ними — выгружается; у остальных — как прежде', () => {
+    const vacation = (day: number) => record(day, { status: 'vacation', worked: false, parts: [] });
+    const halves = build('2026-12-05T10:00:00Z', [
+      [monthRow(1), [record(5), vacation(20)]],
+      [monthRow(2), [vacation(3), vacation(20)]],
+    ], new Set([1]));
+    expect(halves[1].rows.map(row => row.employee_id)).toEqual([1, 2]);
+    expect(halves[2].rows.map(row => row.employee_id)).toEqual([2]);
+    expect(halves[2].index.has(1)).toBe(false);
   });
 });
