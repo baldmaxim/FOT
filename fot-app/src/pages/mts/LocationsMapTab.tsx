@@ -1,5 +1,5 @@
-import { type FC, Fragment, useEffect, useMemo, useState } from 'react';
-import { MapContainer, TileLayer, Marker, Polyline, Popup, CircleMarker, useMap } from 'react-leaflet';
+import { type FC, type RefObject, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { MapContainer, TileLayer, Marker, Polyline, Polygon, Popup, CircleMarker, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
@@ -8,8 +8,14 @@ import {
   useMtsSubscribers,
   useMtsRecentTracks,
   useMtsConnectionSettings,
+  useMtsGeofences,
 } from '../../hooks/useMtsData';
+import { groupMtsLocations, locationGroupKey } from '../../utils/groupMtsLocations';
+import { countZoneStatuses, isZoneCheckUnavailable } from '../../utils/mtsZoneCheck';
+import { MtsLocationGroupMarker, type IMtsSubscriberLabel } from './MtsLocationGroupMarker';
+import { MtsMapEmployeeSearch, type IMapSearchOption } from './MtsMapEmployeeSearch';
 import pageStyles from './MtsPage.module.css';
+import mapStyles from './LocationsMap.module.css';
 
 const TILE_URL = (import.meta.env.VITE_MAP_TILE_URL as string | undefined)
   || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
@@ -18,15 +24,7 @@ const DEFAULT_CENTER: [number, number] = [55.7558, 37.6173];
 // Цвета для треков (циклически).
 const TRACK_COLORS = ['#2563eb', '#16a34a', '#dc2626', '#a855f7', '#f59e0b', '#0891b2'];
 
-// Простые HTML-маркеры (без зависимости от внешних иконок).
-const dotIcon = (color: string, size = 22): L.DivIcon =>
-  L.divIcon({
-    className: '',
-    html: `<div style="width:${size}px;height:${size}px;border-radius:50%;background:${color};border:2px solid #fff;box-shadow:0 0 0 1px rgba(0,0,0,0.4);"></div>`,
-    iconSize: [size, size],
-    iconAnchor: [size / 2, size / 2],
-  });
-
+// Простые HTML-маркеры треков (без зависимости от внешних иконок).
 const labelIcon = (text: string, color: string): L.DivIcon =>
   L.divIcon({
     className: '',
@@ -37,15 +35,56 @@ const labelIcon = (text: string, color: string): L.DivIcon =>
 
 interface IFitProps {
   points: Array<{ lat: number; lng: number }>;
+  /**
+   * Масштаб подгоняется один раз на ключ (режим, сотрудник и дни треков): обновление точек раз в 5 минут
+   * и поиск сотрудника масштаб не сбрасывают.
+   */
+  fitKey: string;
 }
 
-const FitBounds: FC<IFitProps> = ({ points }) => {
+const FitBounds: FC<IFitProps> = ({ points, fitKey }) => {
+  const map = useMap();
+  const fittedKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (fittedKey.current === fitKey || points.length === 0) return;
+    const bounds = L.latLngBounds(points.map(p => [p.lat, p.lng]) as L.LatLngTuple[]);
+    if (!bounds.isValid()) return;
+    map.fitBounds(bounds, { padding: [40, 40], maxZoom: 14 });
+    fittedKey.current = fitKey;
+  }, [map, points, fitKey]);
+  return null;
+};
+
+interface IFocusRequest {
+  key: string;
+  /** Повторный выбор того же сотрудника — новый запрос. */
+  seq: number;
+}
+
+/** Перейти к кружку найденного сотрудника и открыть его подсказку. */
+const FocusGroup: FC<{ request: IFocusRequest | null; markers: RefObject<Map<string, L.Marker>> }> = ({
+  request, markers,
+}) => {
   const map = useMap();
   useEffect(() => {
-    if (points.length === 0) return;
-    const bounds = L.latLngBounds(points.map(p => [p.lat, p.lng]) as L.LatLngTuple[]);
-    if (bounds.isValid()) map.fitBounds(bounds, { padding: [40, 40], maxZoom: 14 });
-  }, [map, points]);
+    if (!request) return undefined;
+    const marker = markers.current.get(request.key);
+    if (!marker) return undefined;
+    const target = marker.getLatLng();
+    const zoom = Math.max(map.getZoom(), 15);
+    const open = () => marker.openPopup();
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduceMotion || (map.getCenter().distanceTo(target) < 1 && map.getZoom() === zoom)) {
+      map.setView(target, zoom, { animate: false });
+      open();
+      return undefined;
+    }
+    map.once('moveend', open);
+    map.flyTo(target, zoom, { duration: 0.4 });
+    return () => {
+      map.off('moveend', open);
+    };
+  }, [map, request, markers]);
   return null;
 };
 
@@ -62,6 +101,9 @@ export const LocationsMapTab: FC = () => {
   const subsQuery = useMtsSubscribers(configured);
   const mapQuery = useMtsMappings(configured);
   const tracksQuery = useMtsRecentTracks(days, configured && mode === 'tracks');
+  const geofencesQuery = useMtsGeofences(configured && mode === 'last');
+  const [focusRequest, setFocusRequest] = useState<IFocusRequest | null>(null);
+  const markersRef = useRef(new Map<string, L.Marker>());
 
   const mapBySub = useMemo(() => {
     const m = new Map<number, NonNullable<typeof mapQuery.data>[number]>();
@@ -81,6 +123,45 @@ export const LocationsMapTab: FC = () => {
       .filter(l => l.latitude != null && l.longitude != null)
       .map(l => ({ lat: l.latitude as number, lng: l.longitude as number }));
   }, [lastQuery.data]);
+
+  /** Точки по месту: по одной вышке координаты совпадают — кружок с числом. */
+  const groups = useMemo(() => groupMtsLocations(lastQuery.data ?? []), [lastQuery.data]);
+  const zoneCheckUnavailable = isZoneCheckUnavailable(lastQuery.data);
+  const zoneCounts = useMemo(() => countZoneStatuses(lastQuery.data), [lastQuery.data]);
+  const activeZones = useMemo(
+    () => (geofencesQuery.data ?? []).filter(g => g.isActive && g.geometry.length >= 3),
+    [geofencesQuery.data],
+  );
+
+  const labelFor = useCallback((subscriberId: number): IMtsSubscriberLabel => {
+    const mapping = mapBySub.get(subscriberId);
+    const sub = subById.get(subscriberId);
+    return {
+      name: mapping?.employeeFullName || sub?.name || `#${subscriberId}`,
+      phone: mapping?.phone || sub?.phone || null,
+    };
+  }, [mapBySub, subById]);
+
+  const searchOptions = useMemo<IMapSearchOption[]>(() => (lastQuery.data ?? [])
+    .filter(l => l.latitude != null && l.longitude != null)
+    .map(l => ({ subscriberId: l.subscriberID, label: labelFor(l.subscriberID).name, phone: labelFor(l.subscriberID).phone }))
+    .sort((a, b) => a.label.localeCompare(b.label, 'ru')), [lastQuery.data, labelFor]);
+
+  const registerMarker = useCallback((key: string, marker: L.Marker | null) => {
+    if (marker) markersRef.current.set(key, marker);
+    else markersRef.current.delete(key);
+  }, []);
+
+  const focusSubscriber = (subscriberId: number) => {
+    const location = (lastQuery.data ?? []).find(l => l.subscriberID === subscriberId);
+    if (location?.latitude == null || location.longitude == null) return;
+    const key = locationGroupKey(location.latitude, location.longitude);
+    setFocusRequest(prev => ({ key, seq: (prev?.seq ?? 0) + 1 }));
+  };
+
+  const checkedAt = lastQuery.dataUpdatedAt
+    ? new Date(lastQuery.dataUpdatedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
+    : null;
 
   /** Треки выбранного сотрудника (или все, если фильтр не задан). */
   const filteredTracks = useMemo(() => {
@@ -129,6 +210,7 @@ export const LocationsMapTab: FC = () => {
             Треки сотрудника
           </button>
         </div>
+        {mode === 'last' && <MtsMapEmployeeSearch options={searchOptions} onSelect={focusSubscriber} />}
         {mode === 'tracks' && (
           <div className={pageStyles.actions}>
             <select
@@ -164,37 +246,46 @@ export const LocationsMapTab: FC = () => {
       {mode === 'last' && lastQuery.isError && <p className={pageStyles.err}>Не удалось загрузить позиции</p>}
       {mode === 'tracks' && tracksQuery.isError && <p className={pageStyles.err}>Не удалось загрузить треки</p>}
 
-      <div style={{ height: 'calc(100vh - 320px)', minHeight: 480, borderRadius: 12, overflow: 'hidden', border: '1px solid var(--border)' }}>
-        <MapContainer center={DEFAULT_CENTER} zoom={10} style={{ width: '100%', height: '100%' }} scrollWheelZoom attributionControl={false}>
-          <TileLayer url={TILE_URL} maxZoom={19} />
-          <FitBounds points={mode === 'last' ? lastPoints : trackPoints} />
+      {mode === 'last' && lastQuery.data && (
+        <div className={mapStyles.summary}>
+          {zoneCheckUnavailable ? (
+            <span className={mapStyles.summaryMuted}>Проверка «дальше 1 км» недоступна</span>
+          ) : (
+            <>
+              <span className={mapStyles.summaryFar}>Дальше 1 км: {zoneCounts.far}</span>
+              <span className={mapStyles.summaryUnsure}>неточно: {zoneCounts.unsure}</span>
+            </>
+          )}
+          {checkedAt && <span>проверено {checkedAt}</span>}
+        </div>
+      )}
 
-          {mode === 'last' && (lastQuery.data ?? []).map(l => {
-            if (l.latitude == null || l.longitude == null) return null;
-            const sub = subById.get(l.subscriberID);
-            const mapping = mapBySub.get(l.subscriberID);
-            const label = mapping?.employeeFullName || sub?.name || `#${l.subscriberID}`;
-            return (
-              <Marker
-                key={l.subscriberID}
-                position={[l.latitude, l.longitude]}
-                icon={dotIcon('#2563eb', 18)}
-              >
-                <Popup>
-                  <div style={{ fontSize: 13 }}>
-                    <div style={{ fontWeight: 600 }}>{label}</div>
-                    {l.locationDate && (
-                      <div style={{ color: '#6b7280' }}>{new Date(l.locationDate).toLocaleString('ru-RU')}</div>
-                    )}
-                    {l.address && <div style={{ marginTop: 4 }}>{l.address}</div>}
-                    <div style={{ marginTop: 4, color: '#6b7280' }}>
-                      {l.latitude.toFixed(5)}, {l.longitude.toFixed(5)}
-                    </div>
-                  </div>
-                </Popup>
-              </Marker>
-            );
-          })}
+      <div className={mapStyles.mapBox}>
+        <MapContainer center={DEFAULT_CENTER} zoom={10} scrollWheelZoom attributionControl={false}>
+          <TileLayer url={TILE_URL} maxZoom={19} />
+          <FitBounds
+            points={mode === 'last' ? lastPoints : trackPoints}
+            fitKey={mode === 'last' ? 'last' : `tracks:${selectedSubscriberId ?? 'all'}:${days}`}
+          />
+          <FocusGroup request={mode === 'last' ? focusRequest : null} markers={markersRef} />
+
+          {mode === 'last' && activeZones.map(zone => (
+            <Polygon
+              key={zone.id}
+              positions={zone.geometry.map(p => [p.lat, p.lng] as L.LatLngTuple)}
+              pathOptions={{ className: mapStyles.zoneOutline, fill: false, weight: 2, interactive: false }}
+            />
+          ))}
+
+          {mode === 'last' && groups.map(group => (
+            <MtsLocationGroupMarker
+              key={group.key}
+              group={group}
+              labelFor={labelFor}
+              zoneCheckUnavailable={zoneCheckUnavailable}
+              registerMarker={registerMarker}
+            />
+          ))}
 
           {mode === 'tracks' && filteredTracks.map((t, idx) => {
             if (t.startLat == null || t.startLon == null || t.finishLat == null || t.finishLon == null) return null;

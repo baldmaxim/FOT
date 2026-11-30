@@ -1,0 +1,82 @@
+import { type FC, useCallback, useMemo } from 'react';
+import { Marker, Popup } from 'react-leaflet';
+import L from 'leaflet';
+import type { IMtsLocationGroup } from '../../utils/groupMtsLocations';
+import { ZoneCheckBadge } from './ZoneCheckBadge';
+import styles from './LocationsMap.module.css';
+
+export interface IMtsSubscriberLabel {
+  name: string;
+  phone: string | null;
+}
+
+interface IMtsLocationGroupMarkerProps {
+  group: IMtsLocationGroup;
+  labelFor: (subscriberId: number) => IMtsSubscriberLabel;
+  /** Проверка «дальше 1 км» не удалась — кружки серые, в подсказке «проверка недоступна». */
+  zoneCheckUnavailable: boolean;
+  /** Маркер группы для поиска сотрудника: перейти к точке и открыть подсказку. */
+  registerMarker: (key: string, marker: L.Marker | null) => void;
+}
+
+const SINGLE_SIZE = 18;
+const GROUP_SIZE = 28;
+
+const formatTime = (value: string | null): string | null =>
+  value ? new Date(value).toLocaleString('ru-RU') : null;
+
+/**
+ * Кружок места: одна точка — точка, несколько (одна вышка) — кружок с числом. Цвет — по самому
+ * тревожному статусу группы; красные и оранжевые поверх остальных.
+ */
+export const MtsLocationGroupMarker: FC<IMtsLocationGroupMarkerProps> = ({
+  group, labelFor, zoneCheckUnavailable, registerMarker,
+}) => {
+  const count = group.items.length;
+  const status = zoneCheckUnavailable ? 'none' : group.worst;
+
+  const icon = useMemo(() => {
+    const size = count > 1 ? GROUP_SIZE : SINGLE_SIZE;
+    const statusClass = status === 'none' ? '' : ` ${styles[status]}`;
+    return L.divIcon({
+      className: '',
+      html: `<div class="${styles.dot}${statusClass}">${count > 1 ? count : ''}</div>`,
+      iconSize: [size, size],
+      iconAnchor: [size / 2, size / 2],
+      popupAnchor: [0, -size / 2],
+    });
+  }, [count, status]);
+
+  const zIndexOffset = status === 'far' ? 1000 : status === 'unsure' ? 500 : 0;
+  const markerRef = useCallback((marker: L.Marker | null) => registerMarker(group.key, marker), [registerMarker, group.key]);
+  const single = count === 1 ? group.items[0] : null;
+
+  return (
+    <Marker ref={markerRef} position={[group.lat, group.lng]} icon={icon} zIndexOffset={zIndexOffset}>
+      <Popup>
+        <div className={styles.popup}>
+          {count > 1 && <div className={styles.popupTitle}>На одном месте: {count}</div>}
+          <ul className={styles.popupList}>
+            {group.items.map((item) => {
+              const label = labelFor(item.subscriberID);
+              const time = formatTime(item.locationDate);
+              return (
+                <li key={item.subscriberID} className={styles.popupItem}>
+                  <span className={styles.popupName}>{label.name}</span>
+                  {time && <span className={styles.popupMeta}>{time}</span>}
+                  <ZoneCheckBadge
+                    check={item.zoneCheck}
+                    accuracy={item.accuracy}
+                    unavailable={zoneCheckUnavailable}
+                  />
+                </li>
+              );
+            })}
+          </ul>
+          {single?.address && <div className={styles.popupMeta}>{single.address}</div>}
+          <div className={styles.popupMeta}>{group.lat.toFixed(5)}, {group.lng.toFixed(5)}</div>
+        </div>
+      </Popup>
+    </Marker>
+  );
+};

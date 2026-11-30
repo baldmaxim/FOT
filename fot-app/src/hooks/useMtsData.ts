@@ -29,10 +29,14 @@ export const useMtsSubscribersMeta = (enabled: boolean) => useQuery({
   enabled,
 });
 
+/** Метка «дальше 1 км» привязана ко времени: точка стареет, смена кончается — раз в 5 минут, пока вкладка видна. */
+const MTS_LOCATIONS_REFETCH_MS = 5 * 60_000;
+
 export const useMtsLastLocations = (enabled: boolean) => useQuery({
   queryKey: getMtsLocationsQueryKey(),
   queryFn: () => mtsService.getLastLocations(),
   staleTime: 30_000,
+  refetchInterval: MTS_LOCATIONS_REFETCH_MS,
   enabled,
 });
 
@@ -168,7 +172,10 @@ export const useCreateGeofence = () => {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (input: { name: string; geometry: IGeoPoint[] }) => mtsService.createGeofence(input),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['mts', 'geofences'] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['mts', 'geofences'] });
+      qc.invalidateQueries({ queryKey: getMtsLocationsQueryKey() });
+    },
   });
 };
 
@@ -177,7 +184,10 @@ export const useUpdateGeofence = () => {
   return useMutation({
     mutationFn: (vars: { id: string; input: { name?: string; geometry?: IGeoPoint[]; isActive?: boolean } }) =>
       mtsService.updateGeofence(vars.id, vars.input),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['mts', 'geofences'] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['mts', 'geofences'] });
+      qc.invalidateQueries({ queryKey: getMtsLocationsQueryKey() });
+    },
   });
 };
 
@@ -185,7 +195,10 @@ export const useDeleteGeofence = () => {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => mtsService.deleteGeofence(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['mts', 'geofences'] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['mts', 'geofences'] });
+      qc.invalidateQueries({ queryKey: getMtsLocationsQueryKey() });
+    },
   });
 };
 
@@ -206,6 +219,7 @@ export const useAutoLinkMappings = () => {
       qc.invalidateQueries({ queryKey: ['mts', 'mappings'] });
       qc.invalidateQueries({ queryKey: ['mts', 'employees-linked'] });
       qc.invalidateQueries({ queryKey: ['mts', 'suggestions'] });
+      qc.invalidateQueries({ queryKey: getMtsLocationsQueryKey() });
     },
   });
 };

@@ -1,0 +1,35 @@
+.badge {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 0.8rem;
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  transform: translateY(-1px);
+}
+
+.far {
+  color: var(--error);
+  font-weight: 600;
+}
+
+.unsure {
+  color: var(--warning);
+}
+
+.near {
+  color: var(--accent);
+}
+
+.muted {
+  color: var(--text-muted);
+}

@@ -73,6 +73,16 @@ export interface IMtsSubscriber {
   customTemplateItems?: unknown[] | null;
 }
 
+/** far — дальше 1 км от геозон с учётом погрешности; unsure — дальше, но неточно; near — до 1 км; none — без метки. */
+export type MtsZoneCheckStatus = 'far' | 'unsure' | 'near' | 'none';
+
+export interface IMtsZoneCheck {
+  status: MtsZoneCheckStatus;
+  /** Метры до ближайшей геозоны (внутри — 0); у none — null. */
+  distanceM: number | null;
+  zoneName: string | null;
+}
+
 export interface IMtsLocation {
   subscriberID: number;
   locationDate: string | null;
@@ -82,6 +92,8 @@ export interface IMtsLocation {
   address: string | null;
   state: string | null;
   source: string | null;
+  /** Только у /mts/last-locations. null — проверка не удалась целиком. */
+  zoneCheck?: IMtsZoneCheck | null;
 }
 
 export interface IMtsTaskRow {

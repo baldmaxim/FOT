@@ -183,6 +183,63 @@ export function classifySnapshot(
   return inside ? 'inside' : 'outside';
 }
 
+// ---------- Расстояние до геозон («дальше 1 км от геозон») ----------
+
+export interface IZoneRing {
+  name: string;
+  ring: IGeoPoint[];
+}
+
+/** Порог «дальше от геозон», метры. */
+export const MTS_FAR_THRESHOLD_M = 1000;
+/** Больше такой погрешности МТС не бывает — значение считаем мусором. */
+const MAX_SANE_ACCURACY_M = 50_000;
+
+/**
+ * Погрешность МТС в метрах (по документации — радиус, пример 250). Ноль, отрицательное, не число и больше
+ * 50 км — неизвестна (null): такую точку нельзя признать «далеко» уверенно.
+ */
+export function normalizeMtsAccuracy(raw: number | null | undefined): number | null {
+  if (raw === null || raw === undefined) return null;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0 || value > MAX_SANE_ACCURACY_M) return null;
+  return value;
+}
+
+/**
+ * Расстояние от точки до ближайшей геозоны: внутри полигона — 0, снаружи — до ближайшего ребра.
+ * Пустой список или только кривые полигоны (меньше 3 точек) — null.
+ */
+export function distanceToZones(
+  point: IGeoPoint,
+  zones: ReadonlyArray<IZoneRing>,
+): { distanceM: number; zoneName: string } | null {
+  let best: { distanceM: number; zoneName: string } | null = null;
+  for (const zone of zones) {
+    if (zone.ring.length < MIN_POLYGON_POINTS) continue;
+    const distanceM = pointInPolygon(point, zone.ring) ? 0 : distanceToPolygonEdge(point, zone.ring);
+    if (!Number.isFinite(distanceM)) continue;
+    if (!best || distanceM < best.distanceM) best = { distanceM, zoneName: zone.name };
+  }
+  return best;
+}
+
+export type MtsZoneDistanceStatus = 'far' | 'unsure' | 'near';
+
+/**
+ * 'far' — дальше порога даже с учётом погрешности; 'unsure' — дальше порога, но погрешность это
+ * не гарантирует (или неизвестна); 'near' — не дальше порога (ровно 1000 м — ещё near).
+ */
+export function classifyZoneDistance(
+  distanceM: number,
+  accuracyM: number | null,
+  thresholdM: number = MTS_FAR_THRESHOLD_M,
+): MtsZoneDistanceStatus {
+  if (distanceM <= thresholdM) return 'near';
+  if (accuracyM === null) return 'unsure';
+  return distanceM - accuracyM > thresholdM ? 'far' : 'unsure';
+}
+
 // ---------- Окно активной смены ----------
 
 export interface IActiveShiftWindow {

@@ -14,6 +14,7 @@ import {
 } from '../services/data-scope.service.js';
 import { buildFioSearch, fioConditionSql, withFioFallback, type FioSearchMode } from '../utils/fio-search.utils.js';
 import { mtsGeofenceService, GeofenceValidationError } from '../services/mts-geofence.service.js';
+import { attachZoneChecks } from '../services/mts-zone-check.service.js';
 import { query as pgQuery } from '../config/postgres.js';
 import { encryptionService } from '../services/encryption.service.js';
 
@@ -225,8 +226,9 @@ export const mtsController = {
       // Снимки шифрованно сохраняем сразу (все, что прислал МТС — это инвентарь).
       await mtsDataService.persistLocationSnapshots(locations);
 
+      // Метка «дальше 1 км от геозон» — по уже отфильтрованным точкам: чужих сотрудников не читаем.
       if (hasFullMtsAccess(req)) {
-        res.json({ success: true, data: locations });
+        res.json({ success: true, data: await attachZoneChecks(locations) });
         return;
       }
       const mappings = await mtsMappingService.listMappings();
@@ -235,7 +237,8 @@ export const mtsController = {
         if (m.employeeId == null) continue;
         if (await canAccessEmployeeInScope(req, m.employeeId)) allowed.add(m.subscriberId);
       }
-      res.json({ success: true, data: locations.filter(l => allowed.has(l.subscriberID)) });
+      const visible = locations.filter(l => allowed.has(l.subscriberID));
+      res.json({ success: true, data: await attachZoneChecks(visible) });
     } catch (error) {
       fail(res, error, 'Ошибка получения геопозиций МТС');
     }

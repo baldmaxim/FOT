@@ -1,0 +1,214 @@
+/* Карта «Последние позиции всех»: кружки по месту, метка «дальше 1 км от геозон», поиск сотрудника. */
+
+.mapBox {
+  height: calc(100dvh - 320px);
+  min-height: 480px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.mapBox :global(.leaflet-container) {
+  width: 100%;
+  height: 100%;
+}
+
+/* Подсказка маркера — в цветах темы: белый фон Leaflet в тёмной теме прятал бы светлый текст. */
+.mapBox :global(.leaflet-popup-content-wrapper),
+.mapBox :global(.leaflet-popup-tip) {
+  background: var(--surface);
+  color: var(--text-primary);
+}
+
+.summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 0 0 8px;
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+}
+
+.summaryFar {
+  color: var(--error);
+  font-weight: 600;
+}
+
+.summaryUnsure {
+  color: var(--warning);
+  font-weight: 600;
+}
+
+.summaryMuted {
+  color: var(--text-muted);
+}
+
+/* ---- Маркер-кружок ---- */
+
+.dot {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  border: 2px solid var(--surface);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  /* Число на цветном кружке — цветом подложки: белым в светлой теме, тёмным в тёмной. */
+  color: var(--surface);
+  background: var(--text-muted);
+}
+
+.far {
+  background: var(--error);
+}
+
+.unsure {
+  background: var(--warning);
+}
+
+.near {
+  background: var(--accent);
+}
+
+/* ---- Подсказка группы ---- */
+
+.popup {
+  font-size: 13px;
+  min-width: 200px;
+  max-width: 280px;
+}
+
+.popupTitle {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.popupList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.popupItem {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.popupName {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.popupMeta {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+/* ---- Контур геозоны ---- */
+
+.zoneOutline {
+  stroke: var(--accent);
+  stroke-dasharray: 6 4;
+}
+
+/* ---- Поиск сотрудника ---- */
+
+.searchBox {
+  position: relative;
+}
+
+.searchList {
+  position: absolute;
+  z-index: 1100;
+  top: calc(100% + 4px);
+  left: 0;
+  width: max(100%, 280px);
+  max-width: calc(100vw - 32px);
+  max-height: 320px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow-lg);
+}
+
+.searchOption {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition: background-color 150ms ease-out;
+}
+
+.searchOption:hover,
+.searchOption:focus-visible {
+  background: var(--bg-secondary);
+  outline: none;
+}
+
+.searchOptionPhone {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.searchEmpty {
+  padding: 10px;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+@media (max-width: 768px) {
+  /* iOS/Android не зумят поле при фокусе, если шрифт ≥ 16px. */
+  .searchBox input[type='text'] {
+    font-size: 16px;
+  }
+
+  .mapBox {
+    min-height: 360px;
+  }
+}
+
+@media (max-width: 600px) {
+  /* Строка инструментов переносится: поиск — на всю ширину, без горизонтального скролла на 360 px. */
+  .searchBox {
+    flex: 1 1 100%;
+  }
+
+  .searchBox input[type='text'] {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .searchOption {
+    transition: none;
+  }
+}

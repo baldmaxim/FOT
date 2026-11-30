@@ -258,6 +258,15 @@
   align-items: center;
 }
 
+/* «Позиция»: координаты, под ними — метка «дальше 1 км от геозон». */
+.positionCell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: 260px;
+}
+
 .searchInput {
   max-width: 280px;
 }
