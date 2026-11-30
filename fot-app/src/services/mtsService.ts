@@ -78,9 +78,23 @@ export type MtsZoneCheckStatus = 'far' | 'unsure' | 'near' | 'none';
 
 export interface IMtsZoneCheck {
   status: MtsZoneCheckStatus;
-  /** Метры до ближайшей геозоны (внутри — 0); у none — null. */
+  /** Метры до ближайшей зоны объекта входа (внутри — 0); у none — null. */
   distanceM: number | null;
   zoneName: string | null;
+  /** Вход по СКУД, по которому считали (ISO). Проход новее — цвет гаснет. */
+  entryAt?: string | null;
+  /** Первая дальняя точка при подтверждении двумя — «ждём подтверждения». */
+  pending?: boolean;
+}
+
+/** Последний внешний проход СКУД по SIM (столбец «Объект»). */
+export interface IMtsSkudPass {
+  subscriberId: number;
+  /** Объекты турникета; пусто — турникет без объекта, два и больше — общий. */
+  objectNames: string[];
+  direction: string | null;
+  /** ISO. */
+  at: string;
 }
 
 export interface IMtsLocation {
@@ -246,6 +260,11 @@ export const mtsService = {
 
   getLastLocations: async (): Promise<IMtsLocation[]> => {
     const res = await apiClient.get<ApiResponse<IMtsLocation[]>>('/mts/last-locations');
+    return res.data;
+  },
+
+  getSkudPasses: async (): Promise<IMtsSkudPass[]> => {
+    const res = await apiClient.get<ApiResponse<IMtsSkudPass[]>>('/mts/skud-passes');
     return res.data;
   },
 

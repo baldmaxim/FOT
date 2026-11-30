@@ -1,9 +1,10 @@
 /**
- * «Дальше 1 км от геозон» для последних точек МТС — чистые правила, без I/O.
+ * «Дальше 1 км от зоны объекта входа» для последних точек МТС — чистые правила, без I/O.
  *
- * Метка (far / unsure / near) ставится только точке SIM, привязанной к работающему сотруднику, снятой
- * в его смену по графику, не позже часа назад и без отсутствия по документу в этот день. Всё прочее —
- * 'none': на экране без метки, причину не показываем (решение 30.11.2026).
+ * Цвет (far / unsure / near) ставится точке SIM работающего сотрудника, если: точка свежая (≤ 1 ч), она и
+ * текущий момент — в одной смене по графику, в табеле нет отсутствия, последний внешний проход СКУД — вход,
+ * точка снята после него, турникет входа принадлежит ровно одному объекту и у объекта есть зона. Расстояние —
+ * до зон этого объекта (решения пользователя 30.11.2026). Всё прочее — 'none': без цвета, причину не показываем.
  *
  * Время — строго по МСК: прод-процесс в UTC, а МТС и БД (TimeZone Europe/Moscow) живут в МСК.
  */
@@ -12,6 +13,7 @@ import {
   classifyZoneDistance,
   distanceToZones,
   normalizeMtsAccuracy,
+  type IGeoPoint,
   type IZoneRing,
   type MtsZoneDistanceStatus,
 } from './mts-geofence-geometry.js';
@@ -21,12 +23,24 @@ export type MtsZoneCheckStatus = MtsZoneDistanceStatus | 'none';
 
 export interface IMtsZoneCheck {
   status: MtsZoneCheckStatus;
-  /** Метры до ближайшей геозоны (внутри — 0); у 'none' — null. */
+  /** Метры до ближайшей зоны объекта входа (внутри — 0); у 'none' — null. */
   distanceM: number | null;
   zoneName: string | null;
+  /** Вход по СКУД, по которому считали (ISO). Экран гасит цвет, если проход в «Объекте» новее. */
+  entryAt: string | null;
+  /** Первая дальняя точка при подтверждении двумя — оранжевый «ждём подтверждения». */
+  pending: boolean;
 }
 
-export const MTS_ZONE_CHECK_NONE: IMtsZoneCheck = { status: 'none', distanceM: null, zoneName: null };
+export const MTS_ZONE_CHECK_NONE: IMtsZoneCheck = {
+  status: 'none', distanceM: null, zoneName: null, entryAt: null, pending: false,
+};
+
+/**
+ * Сколько дальних точек подряд нужно для красного. 2 — только после отчёта скрипта зон (этап 2): отчёт
+ * сравнивает оба правила на истории.
+ */
+export const MTS_FAR_CONFIRM_POINTS: 1 | 2 = 1;
 
 /** Точка старше часа — без метки: где человек сейчас, она уже не говорит. Ровно 60:00 — ещё свежая. */
 export const MTS_ZONE_CHECK_FRESH_MS = 60 * 60_000;
@@ -160,6 +174,72 @@ function freshRecordedAt(locationDate: string | null, now: Date): Date | null {
   return recordedAt;
 }
 
+/** МСК-дата свежей точки — для неё нужен график; у старой точки и мусора график грузить незачем. */
+export function freshLocationDate(locationDate: string | null, now: Date): string | null {
+  const recordedAt = freshRecordedAt(locationDate, now);
+  return recordedAt ? moscowDateAndMinute(recordedAt).dateIso : null;
+}
+
+/** 00:00 МСК календарной даты. */
+export function moscowMidnight(dateIso: string): Date {
+  return new Date(`${dateIso}T00:00:00+03:00`);
+}
+
+// ---------- Проходы СКУД ----------
+
+export interface ISkudPassEvent {
+  /** event_at — полный момент прохода. */
+  at: Date;
+  /** 'entry' | 'exit'; прочее и null — не вход. */
+  direction: string | null;
+  accessPoint: string | null;
+}
+
+export interface IZoneObjectRef {
+  id: string;
+  name: string;
+}
+
+/** Вход < прочее < выход: при равном времени «последним» считается выход — спорное в пользу «без цвета». */
+const directionRank = (direction: string | null): number =>
+  direction === 'entry' ? 0 : direction === 'exit' ? 2 : 1;
+
+/**
+ * Последний внешний проход в [since, until]. Выбирается ДО определения объекта: выход через турникет без
+ * объекта тоже закрывает визит.
+ */
+export function pickLastExternalPass(
+  events: ReadonlyArray<ISkudPassEvent>,
+  since: Date,
+  until: Date,
+  isInternal: (accessPoint: string) => boolean,
+): ISkudPassEvent | null {
+  let best: ISkudPassEvent | null = null;
+  for (const event of events) {
+    const t = event.at.getTime();
+    if (!Number.isFinite(t) || t < since.getTime() || t > until.getTime()) continue;
+    const point = event.accessPoint?.trim() ?? '';
+    if (point && isInternal(point)) continue;
+    if (!best
+      || t > best.at.getTime()
+      || (t === best.at.getTime() && directionRank(event.direction) > directionRank(best.direction))) {
+      best = event;
+    }
+  }
+  return best;
+}
+
+/** Активные объекты, в чьих точках есть турникет прохода (без учёта пробелов по краям). */
+export function objectsOfPass(
+  pass: ISkudPassEvent,
+  objectsByAccessPoint: ReadonlyMap<string, ReadonlyArray<IZoneObjectRef>>,
+): ReadonlyArray<IZoneObjectRef> {
+  const point = pass.accessPoint?.trim();
+  return point ? objectsByAccessPoint.get(point) ?? [] : [];
+}
+
+// ---------- Метка точки ----------
+
 export interface IZoneCheckLocation {
   latitude: number | null;
   longitude: number | null;
@@ -167,52 +247,96 @@ export interface IZoneCheckLocation {
   locationDate: string | null;
 }
 
+export interface IZoneCheckSubject {
+  location: IZoneCheckLocation;
+  /** Предыдущая точка той же SIM — для подтверждения двумя; должна быть строго раньше location. */
+  previous?: IZoneCheckLocation | null;
+  employee: IZoneCheckEmployee | null;
+  lookup: IShiftLookup | null;
+  /** Проходы сотрудника со вчерашних 00:00 МСК (внутренние отсеиваются здесь). */
+  passes: ReadonlyArray<ISkudPassEvent>;
+}
+
 export interface IZoneCheckContext {
   now: Date;
-  zones: ReadonlyArray<IZoneRing>;
+  confirmPoints: 1 | 2;
+  isInternal: (accessPoint: string) => boolean;
+  objectsByAccessPoint: ReadonlyMap<string, ReadonlyArray<IZoneObjectRef>>;
+  /** Активные зоны, привязанные к объекту. */
+  zonesByObject: ReadonlyMap<string, ReadonlyArray<IZoneRing>>;
   /** Отсутствие по документу (отпуск, больничный, без сохранения, учебный, удалёнка) в эту дату. */
   hasAbsence: (employeeId: number, dateIso: string) => boolean;
 }
 
-const validCoordinate = (lat: number | null, lng: number | null): boolean =>
-  lat !== null && lng !== null && Number.isFinite(lat) && Number.isFinite(lng)
-  && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+const toPoint = (location: IZoneCheckLocation): IGeoPoint | null => {
+  const { latitude: lat, longitude: lng } = location;
+  if (lat === null || lng === null || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  return { lat, lng };
+};
+
+/** Дальняя ли точка относительно зон (со своей погрешностью). */
+function isFarFromZones(location: IZoneCheckLocation, zones: ReadonlyArray<IZoneRing>): boolean {
+  const point = toPoint(location);
+  if (!point) return false;
+  const nearest = distanceToZones(point, zones);
+  return nearest !== null
+    && classifyZoneDistance(nearest.distanceM, normalizeMtsAccuracy(location.accuracy)) === 'far';
+}
 
 /** Метка одной точки. Порядок проверок задаёт только, что «none»; причина наружу не уходит. */
-export function decideZoneCheck(
-  location: IZoneCheckLocation,
-  employee: IZoneCheckEmployee | null,
-  lookup: IShiftLookup | null,
-  context: IZoneCheckContext,
-): IMtsZoneCheck {
+export function decideZoneCheck(subject: IZoneCheckSubject, context: IZoneCheckContext): IMtsZoneCheck {
+  const { location, employee, lookup } = subject;
   if (!employee || !lookup) return MTS_ZONE_CHECK_NONE;
-  if (!validCoordinate(location.latitude, location.longitude)) return MTS_ZONE_CHECK_NONE;
+  const point = toPoint(location);
+  if (!point) return MTS_ZONE_CHECK_NONE;
 
   const recordedAt = freshRecordedAt(location.locationDate, context.now);
   if (!recordedAt) return MTS_ZONE_CHECK_NONE;
+  const pointAt = moscowDateAndMinute(recordedAt);
+  if (!isEmployeeCheckable(employee, pointAt.dateIso)) return MTS_ZONE_CHECK_NONE;
 
-  const { dateIso, minuteOfDay } = moscowDateAndMinute(recordedAt);
-  if (!isEmployeeCheckable(employee, dateIso)) return MTS_ZONE_CHECK_NONE;
-
-  const shiftDate = shiftDateAt(dateIso, minuteOfDay, lookup);
+  // И точка, и текущий момент — в одной смене: точка 17:55 при смене до 18:00 в 18:15 уже без цвета.
+  const shiftDate = shiftDateAt(pointAt.dateIso, pointAt.minuteOfDay, lookup);
   if (!shiftDate) return MTS_ZONE_CHECK_NONE;
+  const nowAt = moscowDateAndMinute(context.now);
+  if (shiftDateAt(nowAt.dateIso, nowAt.minuteOfDay, lookup) !== shiftDate) return MTS_ZONE_CHECK_NONE;
   if (context.hasAbsence(employee.id, shiftDate)) return MTS_ZONE_CHECK_NONE;
 
-  const nearest = distanceToZones(
-    { lat: location.latitude as number, lng: location.longitude as number },
-    context.zones,
-  );
+  // Ночная смена: проход ищется с 00:00 даты НАЧАЛА смены — вход вчера в 20:05 виден в 03:00.
+  const pass = pickLastExternalPass(subject.passes, moscowMidnight(shiftDate), context.now, context.isInternal);
+  if (!pass || pass.direction !== 'entry') return MTS_ZONE_CHECK_NONE;
+  // Точка 08:55 при входе 09:05 — человек ещё был в дороге.
+  if (recordedAt.getTime() < pass.at.getTime()) return MTS_ZONE_CHECK_NONE;
+
+  const objects = objectsOfPass(pass, context.objectsByAccessPoint);
+  if (objects.length !== 1) return MTS_ZONE_CHECK_NONE;
+  const zones = context.zonesByObject.get(objects[0].id) ?? [];
+  const nearest = distanceToZones(point, zones);
   if (!nearest) return MTS_ZONE_CHECK_NONE;
 
+  let status = classifyZoneDistance(nearest.distanceM, normalizeMtsAccuracy(location.accuracy));
+  let pending = false;
+  if (status === 'far' && context.confirmPoints === 2) {
+    // Подтверждает только ДРУГАЯ, более ранняя точка этого же визита; промежуточная не-far сбрасывает
+    // (смотрим ровно на предыдущую), выход по СКУД сбрасывает (визит закрыт — до сюда не дошли бы).
+    const previous = subject.previous ?? null;
+    const previousAt = previous ? parseMtsLocationDate(previous.locationDate) : null;
+    const confirmed = previous !== null && previousAt !== null
+      && previousAt.getTime() < recordedAt.getTime()
+      && previousAt.getTime() >= pass.at.getTime()
+      && isFarFromZones(previous, zones);
+    if (!confirmed) {
+      status = 'unsure';
+      pending = true;
+    }
+  }
+
   return {
-    status: classifyZoneDistance(nearest.distanceM, normalizeMtsAccuracy(location.accuracy)),
+    status,
     distanceM: Math.round(nearest.distanceM),
     zoneName: nearest.zoneName,
+    entryAt: pass.at.toISOString(),
+    pending,
   };
-}
-
-/** МСК-дата свежей точки — для неё нужен график; у старой точки и мусора график грузить незачем. */
-export function freshLocationDate(locationDate: string | null, now: Date): string | null {
-  const recordedAt = freshRecordedAt(locationDate, now);
-  return recordedAt ? moscowDateAndMinute(recordedAt).dateIso : null;
 }

@@ -1,6 +1,7 @@
 /**
- * Метка «дальше 1 км от геозон» к последним точкам МТС: данные грузятся пачкой на весь ответ
- * (геозоны, привязки SIM, сотрудники, графики, календарь, отсутствия), правила — в mts-zone-check.rules.
+ * Цвет «дальше 1 км от зоны объекта входа» к последним точкам МТС: данные грузятся пачкой на весь ответ
+ * (привязки SIM, сотрудники, графики, календарь, отсутствия, проходы СКУД, объекты турникетов, зоны
+ * объектов), правила — в mts-zone-check.rules.
  *
  * Считается по уже отфильтрованным по доступу точкам: чужих сотрудников не читаем вовсе.
  */
@@ -8,16 +9,20 @@ import * as Sentry from '@sentry/node';
 import { query } from '../config/postgres.js';
 import type { IProductionCalendarMonth, IResolvedSchedule } from '../types/index.js';
 import type { IMtsLocation } from './mts-data.service.js';
-import type { IGeoPoint, IZoneRing } from './mts-geofence-geometry.js';
+import { MIN_POLYGON_POINTS, parseGeofenceRing, type IZoneRing } from './mts-geofence-geometry.js';
 import { loadAutoInactiveDepartments } from './employee-inactive.service.js';
 import { loadCalendarMonth, NON_WORKING_STATUSES, resolveSchedulesBulk } from './schedule.service.js';
+import { loadIsInternal, loadObjectsByAccessPoint, loadSkudEvents } from './mts-skud-passes.service.js';
 import {
   decideZoneCheck,
   freshLocationDate,
+  moscowDateAndMinute,
+  MTS_FAR_CONFIRM_POINTS,
   MTS_ZONE_CHECK_NONE,
   previousIsoDate,
   type IMtsZoneCheck,
   type IShiftLookup,
+  type IZoneCheckContext,
   type IZoneCheckEmployee,
 } from './mts-zone-check.rules.js';
 
@@ -30,23 +35,23 @@ export type IMtsLocationWithZoneCheck = IMtsLocation & {
 const ABSENCE_STATUSES: readonly string[] = [...NON_WORKING_STATUSES, 'remote'];
 const APPROVED_STATUSES: readonly string[] = ['approved', 'auto_approved'];
 
-const toRing = (geometry: unknown): IGeoPoint[] => {
-  if (!Array.isArray(geometry)) return [];
-  const ring: IGeoPoint[] = [];
-  for (const item of geometry) {
-    if (!item || typeof item !== 'object') continue;
-    const lat = Number((item as Record<string, unknown>).lat);
-    const lng = Number((item as Record<string, unknown>).lng);
-    if (Number.isFinite(lat) && Number.isFinite(lng)) ring.push({ lat, lng });
-  }
-  return ring;
-};
-
-async function loadActiveZones(): Promise<IZoneRing[]> {
-  const rows = await query<{ name: string; geometry: unknown }>(
-    'SELECT name, geometry FROM mts_geofences WHERE is_active = true',
+/** Активные зоны, привязанные к объектам: objectId → кольца. */
+export async function loadZonesByObject(): Promise<Map<string, IZoneRing[]>> {
+  const rows = await query<{ object_id: string; name: string; geometry: unknown }>(
+    `SELECT go.skud_object_id::text AS object_id, g.name, g.geometry
+       FROM mts_geofence_objects go
+       JOIN mts_geofences g ON g.id = go.geofence_id
+      WHERE g.is_active = true`,
   );
-  return rows.map(r => ({ name: r.name, ring: toRing(r.geometry) })).filter(z => z.ring.length >= 3);
+  const result = new Map<string, IZoneRing[]>();
+  for (const row of rows) {
+    const ring = parseGeofenceRing(row.geometry);
+    if (ring.length < MIN_POLYGON_POINTS) continue;
+    const list = result.get(row.object_id) ?? [];
+    list.push({ name: row.name, ring });
+    result.set(row.object_id, list);
+  }
+  return result;
 }
 
 async function loadEmployeeBySubscriber(subscriberIds: number[]): Promise<Map<number, number>> {
@@ -137,14 +142,13 @@ export async function buildZoneChecks(
   const result = new Map<number, IMtsZoneCheck>();
   if (locations.length === 0) return result;
 
-  const [zones, employeeBySubscriber] = await Promise.all([
-    loadActiveZones(),
-    loadEmployeeBySubscriber([...new Set(locations.map(l => l.subscriberID))]),
-  ]);
+  const employeeBySubscriber = await loadEmployeeBySubscriber([...new Set(locations.map(l => l.subscriberID))]);
 
-  // График и отсутствия нужны только тем, у кого точка свежая: у остальных метки всё равно не будет.
+  // График, проходы и отсутствия нужны только тем, у кого точка свежая: у остальных цвета всё равно нет.
+  // Даты: день точки и «сейчас» и накануне каждого — ночная смена начинается вчера.
   const freshEmployeeIds = new Set<number>();
-  const dates = new Set<string>();
+  const nowDate = moscowDateAndMinute(now).dateIso;
+  const dates = new Set<string>([nowDate, previousIsoDate(nowDate)]);
   for (const location of locations) {
     const employeeId = employeeBySubscriber.get(location.subscriberID);
     const dateIso = employeeId === undefined ? null : freshLocationDate(location.locationDate, now);
@@ -153,10 +157,20 @@ export async function buildZoneChecks(
     dates.add(dateIso);
     dates.add(previousIsoDate(dateIso));
   }
+  if (freshEmployeeIds.size === 0) {
+    for (const location of locations) result.set(location.subscriberID, MTS_ZONE_CHECK_NONE);
+    return result;
+  }
 
   const employeeIds = [...freshEmployeeIds];
   const dateList = [...dates].sort();
-  const employees = await loadEmployees(employeeIds);
+  const [employees, zonesByObject, objectsByAccessPoint, isInternal, events] = await Promise.all([
+    loadEmployees(employeeIds),
+    loadZonesByObject(),
+    loadObjectsByAccessPoint(),
+    loadIsInternal(),
+    loadSkudEvents(employeeIds, dateList[0]),
+  ]);
   const scheduleTargets = [...employees.values()].map(e => ({ id: e.id, org_department_id: e.orgDepartmentId }));
   const [schedulesByDate, calendars, absences] = await Promise.all([
     Promise.all(dateList.map(async date => [date, await resolveSchedulesBulk(scheduleTargets, date)] as const))
@@ -166,10 +180,13 @@ export async function buildZoneChecks(
   ]);
 
   const calendarFor = (dateIso: string): IProductionCalendarMonth | null => calendars.get(dateIso.slice(0, 7)) ?? null;
-  const context = {
+  const context: IZoneCheckContext = {
     now,
-    zones,
-    hasAbsence: (employeeId: number, dateIso: string) => absences.has(absenceKey(employeeId, dateIso)),
+    confirmPoints: MTS_FAR_CONFIRM_POINTS,
+    isInternal,
+    objectsByAccessPoint,
+    zonesByObject,
+    hasAbsence: (employeeId, dateIso) => absences.has(absenceKey(employeeId, dateIso)),
   };
 
   for (const location of locations) {
@@ -178,7 +195,12 @@ export async function buildZoneChecks(
     const lookup: IShiftLookup | null = employee
       ? { scheduleFor: date => schedulesByDate.get(date)?.get(employee.id) ?? null, calendarFor }
       : null;
-    result.set(location.subscriberID, decideZoneCheck(location, employee, lookup, context));
+    result.set(location.subscriberID, decideZoneCheck({
+      location,
+      employee,
+      lookup,
+      passes: employee ? events.get(employee.id) ?? [] : [],
+    }, context));
   }
   return result;
 }

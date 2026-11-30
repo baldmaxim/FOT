@@ -15,6 +15,7 @@ import {
 import { buildFioSearch, fioConditionSql, withFioFallback, type FioSearchMode } from '../utils/fio-search.utils.js';
 import { mtsGeofenceService, GeofenceValidationError } from '../services/mts-geofence.service.js';
 import { attachZoneChecks } from '../services/mts-zone-check.service.js';
+import { buildSkudPasses } from '../services/mts-skud-passes.service.js';
 import { query as pgQuery } from '../config/postgres.js';
 import { encryptionService } from '../services/encryption.service.js';
 
@@ -241,6 +242,23 @@ export const mtsController = {
       res.json({ success: true, data: await attachZoneChecks(visible) });
     } catch (error) {
       fail(res, error, 'Ошибка получения геопозиций МТС');
+    }
+  },
+
+  /** Последний внешний проход СКУД по привязанным SIM; не-admin — только сотрудники своего скоупа. */
+  async getSkudPasses(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const mappings = await mtsMappingService.listMappings();
+      const visible: Array<{ subscriberId: number; employeeId: number }> = [];
+      for (const m of mappings) {
+        if (m.employeeId == null) continue;
+        if (hasFullMtsAccess(req) || await canAccessEmployeeInScope(req, m.employeeId)) {
+          visible.push({ subscriberId: m.subscriberId, employeeId: m.employeeId });
+        }
+      }
+      res.json({ success: true, data: await buildSkudPasses(visible) });
+    } catch (error) {
+      fail(res, error, 'Ошибка получения проходов СКУД');
     }
   },
 

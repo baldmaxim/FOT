@@ -15,10 +15,14 @@ import {
   moscowDateAndMinute,
   MTS_ZONE_CHECK_NONE,
   parseMtsLocationDate,
+  pickLastExternalPass,
   shiftDateAt,
   type IShiftLookup,
+  type ISkudPassEvent,
+  type IZoneCheckContext,
   type IZoneCheckEmployee,
   type IZoneCheckLocation,
+  type IZoneObjectRef,
 } from './mts-zone-check.rules.js';
 
 // Квадрат ~1,1 × 0,6 км у Кремля.
@@ -224,59 +228,159 @@ describe('работает ли сотрудник', () => {
   });
 });
 
+describe('pickLastExternalPass', () => {
+  const ev = (time: string, direction: string | null, accessPoint: string | null = 'КПП'): ISkudPassEvent => ({
+    at: msk(`2026-11-30 ${time}`), direction, accessPoint,
+  });
+  const notInternal = (point: string) => point === 'Внутр. дверь';
+
+  it('последний по времени; при равном времени — выход; внутренние и вне окна — не считаются', () => {
+    const since = msk('2026-11-30 00:00');
+    const until = msk('2026-11-30 12:00');
+    expect(pickLastExternalPass([ev('09:00', 'entry'), ev('09:00', 'exit')], since, until, notInternal)?.direction).toBe('exit');
+    expect(pickLastExternalPass([ev('09:00', 'exit'), ev('09:00', 'entry')], since, until, notInternal)?.direction).toBe('exit');
+    expect(pickLastExternalPass([ev('09:00', 'entry'), ev('11:00', 'exit', 'Внутр. дверь')], since, until, notInternal)?.direction)
+      .toBe('entry');
+    expect(pickLastExternalPass([ev('09:00', 'entry'), ev('12:30', 'exit')], since, until, notInternal)?.direction).toBe('entry');
+    expect(pickLastExternalPass([], since, until, notInternal)).toBeNull();
+  });
+});
+
 describe('decideZoneCheck', () => {
   const now = msk('2026-11-30 12:00');
   const employee: IZoneCheckEmployee = { id: 7, employmentStatus: 'active', dismissalDate: null, inactive: false };
-  const lookup = lookupOf(schedule());
+  const dayShift = lookupOf(schedule());
+  const WAVE: IZoneObjectRef = { id: 'wave', name: 'ЖК Wave' };
+  const SOUTH_OBJ: IZoneObjectRef = { id: 'south', name: 'ЖК Юг' };
+  const WAVE_ZONE: IZoneRing = { name: 'ЖК Wave', ring: SQUARE };
+
   const at = (point: IGeoPoint, locationDate = '2026-11-30T11:30:00', accuracy: number | null = 200): IZoneCheckLocation => ({
     latitude: point.lat, longitude: point.lng, accuracy, locationDate,
   });
-  const context = (overrides: Partial<{ zones: IZoneRing[]; absent: boolean }> = {}) => ({
+  const pass = (when: string, direction: string | null, accessPoint: string | null = 'КПП Wave'): ISkudPassEvent => ({
+    at: msk(when), direction, accessPoint,
+  });
+  const context = (overrides: Partial<IZoneCheckContext> = {}): IZoneCheckContext => ({
     now,
-    zones: overrides.zones ?? [OFFICE],
-    hasAbsence: () => overrides.absent ?? false,
+    confirmPoints: 1,
+    isInternal: point => point === 'Внутр. дверь',
+    objectsByAccessPoint: new Map<string, IZoneObjectRef[]>([
+      ['КПП Wave', [WAVE]],
+      ['КПП Юг', [SOUTH_OBJ]],
+      ['КПП общий', [WAVE, SOUTH_OBJ]],
+    ]),
+    zonesByObject: new Map<string, IZoneRing[]>([['wave', [WAVE_ZONE]], ['south', [SOUTH]]]),
+    hasAbsence: () => false,
+    ...overrides,
+  });
+  const entered = [pass('2026-11-30 09:00', 'entry')];
+  const subject = (location: IZoneCheckLocation, passes: ISkudPassEvent[] = entered) => ({
+    location, employee, lookup: dayShift, passes,
   });
 
-  it('в смену: 1,5 км при погрешности 200 — far, 600 — unsure, внутри зоны — near с 0 м', () => {
-    const far = decideZoneCheck(at(northOf(1500)), employee, lookup, context());
+  it('вошёл: 1,5 км при погрешности 200 — far, 600 — unsure, в зоне — near; entryAt — время входа', () => {
+    const far = decideZoneCheck(subject(at(northOf(1500))), context());
     expect(far.status).toBe('far');
-    expect(far.zoneName).toBe('Офисная зона');
-    expect(far.distanceM).toBeGreaterThan(1490);
-    expect(decideZoneCheck(at(northOf(1500), undefined, 600), employee, lookup, context()).status).toBe('unsure');
-    expect(decideZoneCheck(at({ lat: 55.752, lng: 37.615 }), employee, lookup, context()))
-      .toEqual({ status: 'near', distanceM: 0, zoneName: 'Офисная зона' });
+    expect(far.zoneName).toBe('ЖК Wave');
+    expect(far.entryAt).toBe(msk('2026-11-30 09:00').toISOString());
+    expect(decideZoneCheck(subject(at(northOf(1500), undefined, 600)), context()).status).toBe('unsure');
+    expect(decideZoneCheck(subject(at({ lat: 55.752, lng: 37.615 })), context()))
+      .toMatchObject({ status: 'near', distanceM: 0, zoneName: 'ЖК Wave', pending: false });
   });
 
-  it('без сотрудника, вне смены, по заявлению, без зон, без координат — none', () => {
-    const point = northOf(1500);
-    expect(decideZoneCheck(at(point), null, null, context())).toEqual(MTS_ZONE_CHECK_NONE);
-    expect(decideZoneCheck(at(point, '2026-11-30T08:55:00'), employee, lookup, { ...context(), now: msk('2026-11-30 09:05') }))
+  it('расстояние — до зоны СВОЕГО объекта: в чужой зоне «ЖК Юг» после входа на Wave — far', () => {
+    const insideSouth = { lat: 55.662, lng: 37.615 };
+    const check = decideZoneCheck(subject(at(insideSouth)), context());
+    expect(check.status).toBe('far');
+    expect(check.zoneName).toBe('ЖК Wave');
+  });
+
+  it('без прохода, после выхода (и через непривязанный турникет), турникет двух объектов, объект без зоны — none', () => {
+    const point = at(northOf(1500));
+    expect(decideZoneCheck(subject(point, []), context())).toEqual(MTS_ZONE_CHECK_NONE);
+    expect(decideZoneCheck(subject(point, [...entered, pass('2026-11-30 11:00', 'exit')]), context())).toEqual(MTS_ZONE_CHECK_NONE);
+    expect(decideZoneCheck(subject(point, [...entered, pass('2026-11-30 11:00', 'exit', 'Склад')]), context()))
       .toEqual(MTS_ZONE_CHECK_NONE);
-    expect(decideZoneCheck(at(point), employee, lookup, context({ absent: true }))).toEqual(MTS_ZONE_CHECK_NONE);
-    expect(decideZoneCheck(at(point), employee, lookup, context({ zones: [] }))).toEqual(MTS_ZONE_CHECK_NONE);
-    expect(decideZoneCheck({ latitude: null, longitude: null, accuracy: 100, locationDate: '2026-11-30T11:30:00' }, employee, lookup, context()))
+    expect(decideZoneCheck(subject(point, [pass('2026-11-30 09:00', 'entry', 'КПП общий')]), context()))
       .toEqual(MTS_ZONE_CHECK_NONE);
-  });
-
-  it('свежесть: точка ровно часовой давности — с меткой, на секунду старше — без', () => {
-    const point = northOf(1500);
-    expect(decideZoneCheck(at(point, '2026-11-30T11:00:00'), employee, lookup, context()).status).toBe('far');
-    expect(decideZoneCheck(at(point, '2026-11-30T10:59:59'), employee, lookup, context())).toEqual(MTS_ZONE_CHECK_NONE);
-  });
-
-  it('заявление проверяется на дату начала смены', () => {
-    const seen: string[] = [];
-    decideZoneCheck(at(northOf(1500)), employee, lookup, {
-      now, zones: [OFFICE], hasAbsence: (_id, date) => { seen.push(date); return false; },
-    });
-    expect(seen).toEqual(['2026-11-30']);
-  });
-
-  it('уволенный раньше даты точки — none, в последний день — метка есть', () => {
-    const point = northOf(1500);
-    expect(decideZoneCheck(at(point), { ...employee, employmentStatus: 'fired', dismissalDate: '2026-11-29' }, lookup, context()))
+    expect(decideZoneCheck(subject(point, [pass('2026-11-30 09:00', 'entry', 'Склад')]), context()))
       .toEqual(MTS_ZONE_CHECK_NONE);
-    expect(decideZoneCheck(at(point), { ...employee, employmentStatus: 'fired', dismissalDate: '2026-11-30' }, lookup, context()).status)
+    expect(decideZoneCheck(subject(point), context({ zonesByObject: new Map() }))).toEqual(MTS_ZONE_CHECK_NONE);
+  });
+
+  it('выход через внутреннюю дверь визит не закрывает; равные время входа и выхода — выход', () => {
+    const point = at(northOf(1500));
+    expect(decideZoneCheck(subject(point, [...entered, pass('2026-11-30 11:00', 'exit', 'Внутр. дверь')]), context()).status)
       .toBe('far');
+    expect(decideZoneCheck(subject(point, [...entered, pass('2026-11-30 09:00', 'exit')]), context()))
+      .toEqual(MTS_ZONE_CHECK_NONE);
+  });
+
+  it('точка раньше входа — дорога, без цвета; точка в момент входа — с цветом', () => {
+    const lateEntry = [pass('2026-11-30 09:05', 'entry')];
+    const ctx = context({ now: msk('2026-11-30 09:30') });
+    expect(decideZoneCheck(subject(at(northOf(1500), '2026-11-30T08:55:00'), lateEntry), ctx)).toEqual(MTS_ZONE_CHECK_NONE);
+    expect(decideZoneCheck(subject(at(northOf(1500), '2026-11-30T09:05:00'), lateEntry), ctx).status).toBe('far');
+  });
+
+  it('смена кончилась: точка 17:55 при смене до 18:00 — в 17:58 цвет есть, в 18:15 — нет', () => {
+    const point = at(northOf(1500), '2026-11-30T17:55:00');
+    expect(decideZoneCheck(subject(point), context({ now: msk('2026-11-30 17:58') })).status).toBe('far');
+    expect(decideZoneCheck(subject(point), context({ now: msk('2026-11-30 18:15') }))).toEqual(MTS_ZONE_CHECK_NONE);
+  });
+
+  it('ночная смена: вход вчера 20:05, точка 03:00, сейчас 03:10 — цвет; заявление — на дату начала смены', () => {
+    const night = lookupOf(schedule({
+      schedule_type: 'shift', work_start: '20:00:00', work_end: '08:00:00', work_days: [1, 2, 3, 4, 5, 6, 7],
+    }));
+    const seen: string[] = [];
+    const check = decideZoneCheck(
+      { location: at(northOf(1500), '2026-11-30T03:00:00'), employee, lookup: night, passes: [pass('2026-11-29 20:05', 'entry')] },
+      context({ now: msk('2026-11-30 03:10'), hasAbsence: (_id, date) => { seen.push(date); return false; } }),
+    );
+    expect(check.status).toBe('far');
+    expect(check.entryAt).toBe(msk('2026-11-29 20:05').toISOString());
+    expect(seen).toEqual(['2026-11-29']);
+  });
+
+  it('по заявлению, без сотрудника, без координат, точка старше часа — none; ровно час — цвет', () => {
+    const point = northOf(1500);
+    expect(decideZoneCheck(subject(at(point)), context({ hasAbsence: () => true }))).toEqual(MTS_ZONE_CHECK_NONE);
+    expect(decideZoneCheck({ ...subject(at(point)), employee: null }, context())).toEqual(MTS_ZONE_CHECK_NONE);
+    expect(decideZoneCheck(subject({ latitude: null, longitude: null, accuracy: 100, locationDate: '2026-11-30T11:30:00' }), context()))
+      .toEqual(MTS_ZONE_CHECK_NONE);
+    expect(decideZoneCheck(subject(at(point, '2026-11-30T11:00:00')), context()).status).toBe('far');
+    expect(decideZoneCheck(subject(at(point, '2026-11-30T10:59:59')), context())).toEqual(MTS_ZONE_CHECK_NONE);
+  });
+
+  it('уволенный раньше даты точки — none, в последний день — цвет', () => {
+    const point = at(northOf(1500));
+    expect(decideZoneCheck({ ...subject(point), employee: { ...employee, employmentStatus: 'fired', dismissalDate: '2026-11-29' } }, context()))
+      .toEqual(MTS_ZONE_CHECK_NONE);
+    expect(decideZoneCheck({ ...subject(point), employee: { ...employee, employmentStatus: 'fired', dismissalDate: '2026-11-30' } }, context()).status)
+      .toBe('far');
+  });
+
+  describe('подтверждение двумя точками', () => {
+    const two = context({ confirmPoints: 2 });
+    const latest = at(northOf(1500), '2026-11-30T11:30:00');
+
+    it('первая дальняя — оранжевый «ждём подтверждения»; предыдущая дальняя после входа — красный', () => {
+      expect(decideZoneCheck(subject(latest), two)).toMatchObject({ status: 'unsure', pending: true });
+      expect(decideZoneCheck({ ...subject(latest), previous: at(northOf(1400), '2026-11-30T11:10:00') }, two))
+        .toMatchObject({ status: 'far', pending: false });
+    });
+
+    it('тот же снимок, промежуточная near и точка до входа не подтверждают', () => {
+      expect(decideZoneCheck({ ...subject(latest), previous: latest }, two)).toMatchObject({ status: 'unsure', pending: true });
+      expect(decideZoneCheck({ ...subject(latest), previous: at({ lat: 55.752, lng: 37.615 }, '2026-11-30T11:10:00') }, two))
+        .toMatchObject({ status: 'unsure', pending: true });
+      expect(decideZoneCheck({ ...subject(latest), previous: at(northOf(1400), '2026-11-30T08:50:00') }, two))
+        .toMatchObject({ status: 'unsure', pending: true });
+    });
+
+    it('near и unsure от подтверждения не зависят', () => {
+      expect(decideZoneCheck(subject(at({ lat: 55.752, lng: 37.615 })), two)).toMatchObject({ status: 'near', pending: false });
+    });
   });
 });

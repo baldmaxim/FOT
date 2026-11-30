@@ -1,17 +1,19 @@
-import { type FC, useMemo, useState } from 'react';
+import { type FC, useCallback, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   useMtsSubscribers,
   useMtsSubscribersMeta,
   useMtsLastLocations,
+  useMtsSkudPasses,
   useMtsMappings,
   useMtsSuggestions,
   useMtsConnectionSettings,
   getMtsSubscribersQueryKey,
   getMtsLocationsQueryKey,
   getMtsMappingsQueryKey,
+  getMtsSkudPassesQueryKey,
 } from '../../hooks/useMtsData';
-import { mtsService, type IMtsSubscriber } from '../../services/mtsService';
+import { mtsService, type IMtsSkudPass, type IMtsSubscriber } from '../../services/mtsService';
 import { ApiError } from '../../api/client';
 import { OsmCoord } from './OsmCoord';
 import { EmployeeFioPicker } from './EmployeeFioPicker';
@@ -31,7 +33,14 @@ import {
   type ITableColumn,
   type ITableView,
 } from '../../utils/tableView';
-import { isZoneCheckUnavailable, zoneFilterValue, zoneStatusOf } from '../../utils/mtsZoneCheck';
+import {
+  effectiveZoneCheck,
+  isZoneCheckUnavailable,
+  skudObjectLabel,
+  skudPassTimeLabel,
+  zoneFilterValue,
+  zoneStatusOf,
+} from '../../utils/mtsZoneCheck';
 
 const errText = (e: unknown, fallback: string): string =>
   e instanceof ApiError ? e.message : fallback;
@@ -51,8 +60,10 @@ const mtsErrorDetails = (e: unknown): string | null => {
 
 const FRESH_LOC_MS = 15 * 60_000;
 
-/** Столбец «Позиция»: фильтр по метке «дальше 1 км от геозон», сортировка по расстоянию до геозоны. */
+/** Столбец «Позиция»: фильтр по метке «дальше 1 км», сортировка по расстоянию до зоны объекта входа. */
 const POSITION_KEY = 'position';
+/** Столбец «Объект»: последний проход СКУД — фильтр и сортировка по названию объекта. */
+const OBJECT_KEY = 'object';
 
 export const SubscribersTab: FC = () => {
   const queryClient = useQueryClient();
@@ -62,6 +73,7 @@ export const SubscribersTab: FC = () => {
   const subsQuery = useMtsSubscribers(configured);
   const subsMetaQuery = useMtsSubscribersMeta(configured);
   const locQuery = useMtsLastLocations(configured);
+  const passesQuery = useMtsSkudPasses(configured);
   const mapQuery = useMtsMappings(configured);
   const suggQuery = useMtsSuggestions(configured);
 
@@ -71,13 +83,19 @@ export const SubscribersTab: FC = () => {
   const [requestSubscriber, setRequestSubscriber] = useState<IMtsSubscriber | null>(null);
   const [historySubscriber, setHistorySubscriber] = useState<IMtsSubscriber | null>(null);
   const [view, setView] = useState<ITableView>({ sort: '', dir: 'asc', filters: {} });
-  const [filterAnchor, setFilterAnchor] = useState<HTMLElement | null>(null);
+  const [filterFor, setFilterFor] = useState<{ key: string; anchor: HTMLElement } | null>(null);
 
   const locById = useMemo(() => {
     const m = new Map<number, NonNullable<typeof locQuery.data>[number]>();
     for (const l of locQuery.data ?? []) m.set(l.subscriberID, l);
     return m;
   }, [locQuery.data]);
+
+  const passBySub = useMemo(() => {
+    const m = new Map<number, IMtsSkudPass>();
+    for (const p of passesQuery.data ?? []) m.set(p.subscriberId, p);
+    return m;
+  }, [passesQuery.data]);
 
   const mapBySub = useMemo(() => {
     const m = new Map<number, NonNullable<typeof mapQuery.data>[number]>();
@@ -104,21 +122,37 @@ export const SubscribersTab: FC = () => {
 
   const zoneCheckUnavailable = isZoneCheckUnavailable(locQuery.data);
 
-  const positionColumns = useMemo<ITableColumn<IMtsSubscriber>[]>(() => [{
-    key: POSITION_KEY,
-    label: 'Позиция',
-    type: 'text',
-    text: s => zoneFilterValue(locById.get(s.subscriberID)?.zoneCheck),
-    sortValue: (s) => {
-      const check = locById.get(s.subscriberID)?.zoneCheck;
-      return zoneStatusOf(check) === 'none' ? null : check?.distanceM ?? null;
+  // Цвет гаснет, если проход в «Объекте» новее входа, по которому считал сервер (запросы обновляются порознь).
+  const checkOf = useCallback(
+    (subscriberId: number) => effectiveZoneCheck(locById.get(subscriberId)?.zoneCheck, passBySub.get(subscriberId)),
+    [locById, passBySub],
+  );
+
+  const tableColumns = useMemo<ITableColumn<IMtsSubscriber>[]>(() => [
+    {
+      key: POSITION_KEY,
+      label: 'Позиция',
+      type: 'text',
+      text: s => zoneFilterValue(checkOf(s.subscriberID)),
+      sortValue: (s) => {
+        const check = checkOf(s.subscriberID);
+        return zoneStatusOf(check) === 'none' ? null : check?.distanceM ?? null;
+      },
     },
-  }], [locById]);
+    {
+      key: OBJECT_KEY,
+      label: 'Объект',
+      type: 'text',
+      text: s => skudObjectLabel(passBySub.get(s.subscriberID)),
+      sortValue: s => (passBySub.has(s.subscriberID) ? skudObjectLabel(passBySub.get(s.subscriberID)) : null),
+    },
+  ], [checkOf, passBySub]);
 
   const rows = useMemo(
-    () => applyTableView(filtered, positionColumns, view),
-    [filtered, positionColumns, view],
+    () => applyTableView(filtered, tableColumns, view),
+    [filtered, tableColumns, view],
   );
+  const filterColumn = filterFor ? tableColumns.find(c => c.key === filterFor.key) ?? null : null;
 
   const applyMapping = async (subscriberId: number, employeeId: number | null) => {
     setBusy(true);
@@ -133,6 +167,7 @@ export const SubscribersTab: FC = () => {
       });
       await queryClient.invalidateQueries({ queryKey: getMtsMappingsQueryKey() });
       queryClient.invalidateQueries({ queryKey: getMtsLocationsQueryKey() });
+      queryClient.invalidateQueries({ queryKey: getMtsSkudPassesQueryKey() });
       setStatus({ ok: true, msg: 'Привязка обновлена' });
     } catch (e) {
       setStatus({ ok: false, msg: errText(e, 'Ошибка привязки') });
@@ -158,6 +193,7 @@ export const SubscribersTab: FC = () => {
       }
       await queryClient.invalidateQueries({ queryKey: getMtsMappingsQueryKey() });
       queryClient.invalidateQueries({ queryKey: getMtsLocationsQueryKey() });
+      queryClient.invalidateQueries({ queryKey: getMtsSkudPassesQueryKey() });
       setStatus({ ok: true, msg: `Применено привязок: ${list.length}` });
     } catch (e) {
       setStatus({ ok: false, msg: errText(e, 'Ошибка автоподбора') });
@@ -166,8 +202,10 @@ export const SubscribersTab: FC = () => {
     }
   };
 
-  const refreshLocations = () =>
+  const refreshLocations = () => {
     queryClient.invalidateQueries({ queryKey: getMtsLocationsQueryKey() });
+    queryClient.invalidateQueries({ queryKey: getMtsSkudPassesQueryKey() });
+  };
 
   return (
     <section className={styles.card}>
@@ -243,9 +281,19 @@ export const SubscribersTab: FC = () => {
                 activeKey={view.sort}
                 dir={view.dir}
                 onSort={key => setView(v => toggleSort(v, key))}
-                onOpenFilter={(_key, anchor) => setFilterAnchor(anchor)}
+                onOpenFilter={(key, anchor) => setFilterFor({ key, anchor })}
                 filterActive={isColumnFiltered(view, POSITION_KEY)}
-                title="Расстояние до геозон: метка ставится точкам, снятым в смену по графику"
+                title="Расстояние до зоны объекта, куда вошёл по СКУД: цвет — пока на объекте и в смену по графику"
+              />
+              <TableSortHeader
+                sortKey={OBJECT_KEY}
+                label="Объект"
+                activeKey={view.sort}
+                dir={view.dir}
+                onSort={key => setView(v => toggleSort(v, key))}
+                onOpenFilter={(key, anchor) => setFilterFor({ key, anchor })}
+                filterActive={isColumnFiltered(view, OBJECT_KEY)}
+                title="Последний проход СКУД со вчерашнего дня"
               />
               <th>Сотрудник FOT</th>
               <th>Привязка</th>
@@ -254,6 +302,7 @@ export const SubscribersTab: FC = () => {
           <tbody>
             {rows.map(s => {
               const loc = locById.get(s.subscriberID);
+              const pass = passBySub.get(s.subscriberID);
               const lat = loc?.latitude ?? s.latitude;
               const lon = loc?.longitude ?? s.longitude;
               const row = mapBySub.get(s.subscriberID);
@@ -285,10 +334,16 @@ export const SubscribersTab: FC = () => {
                     <div className={styles.positionCell}>
                       {lat != null && lon != null ? <OsmCoord lat={lat} lng={lon} /> : '—'}
                       <ZoneCheckBadge
-                        check={loc?.zoneCheck}
+                        check={checkOf(s.subscriberID)}
                         accuracy={loc?.accuracy ?? null}
                         unavailable={zoneCheckUnavailable && loc !== undefined}
                       />
+                    </div>
+                  </td>
+                  <td>
+                    <div className={styles.positionCell}>
+                      <span>{skudObjectLabel(pass)}</span>
+                      {pass && <span className={styles.objectMeta}>{skudPassTimeLabel(pass)}</span>}
                     </div>
                   </td>
                   <td>{row?.employeeFullName || '—'}</td>
@@ -329,7 +384,7 @@ export const SubscribersTab: FC = () => {
             })}
             {subsQuery.isSuccess && rows.length === 0 && (
               <tr>
-                <td colSpan={6} className={styles.hint}>
+                <td colSpan={7} className={styles.hint}>
                   {(subsQuery.data?.length ?? 0) === 0
                     ? 'Список пуст. Проверьте подключение или права доступа.'
                     : 'Ничего не найдено по запросу.'}
@@ -340,14 +395,14 @@ export const SubscribersTab: FC = () => {
         </table>
       </div>
 
-      {filterAnchor && (
+      {filterFor && filterColumn && (
         <ColumnValuesFilterPopover
-          label="Позиция"
-          options={columnFilterOptions(filtered, positionColumns, view.filters, POSITION_KEY)}
-          selected={view.filters[POSITION_KEY] ?? []}
-          anchor={filterAnchor}
-          onApply={values => setView(v => setColumnFilter(v, POSITION_KEY, values))}
-          onClose={() => setFilterAnchor(null)}
+          label={filterColumn.label}
+          options={columnFilterOptions(filtered, tableColumns, view.filters, filterColumn.key)}
+          selected={view.filters[filterColumn.key] ?? []}
+          anchor={filterFor.anchor}
+          onApply={values => setView(v => setColumnFilter(v, filterColumn.key, values))}
+          onClose={() => setFilterFor(null)}
         />
       )}
       {requestSubscriber && (

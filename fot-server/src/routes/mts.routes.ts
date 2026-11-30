@@ -29,6 +29,8 @@ router.get('/_debug/raw-subscriber', requireAdmin, mtsController.getRawSubscribe
 // Данные МТС
 router.get('/subscribers', requirePageAccess('/mts', 'view'), mtsController.getSubscribers);
 router.get('/last-locations', requirePageAccess('/mts', 'view'), mtsController.getLastLocations);
+// Последний проход СКУД по SIM (столбец «Объект»): только БД портала, МТС не вызывается.
+router.get('/skud-passes', requirePageAccess('/mts', 'view'), mtsController.getSkudPasses);
 router.get('/track', requirePageAccess('/mts', 'view'), mtsController.getTrack);
 router.get('/history', requirePageAccess('/mts', 'view'), mtsController.getHistory);
 

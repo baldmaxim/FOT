@@ -190,6 +190,19 @@ export interface IZoneRing {
   ring: IGeoPoint[];
 }
 
+/** Геометрия геозоны из БД (jsonb-массив {lat, lng}) → кольцо; мусорные вершины отбрасываются. */
+export function parseGeofenceRing(geometry: unknown): IGeoPoint[] {
+  if (!Array.isArray(geometry)) return [];
+  const ring: IGeoPoint[] = [];
+  for (const item of geometry) {
+    if (!item || typeof item !== 'object') continue;
+    const lat = Number((item as Record<string, unknown>).lat);
+    const lng = Number((item as Record<string, unknown>).lng);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) ring.push({ lat, lng });
+  }
+  return ring;
+}
+
 /** Порог «дальше от геозон», метры. */
 export const MTS_FAR_THRESHOLD_M = 1000;
 /** Больше такой погрешности МТС не бывает — значение считаем мусором. */

@@ -9,6 +9,8 @@ import styles from './LocationsMap.module.css';
 export interface IMtsSubscriberLabel {
   name: string;
   phone: string | null;
+  /** «ЖК Wave · вход 08:12» — последний проход СКУД; нет — null. */
+  skud: string | null;
 }
 
 interface IMtsLocationGroupMarkerProps {
@@ -56,7 +58,7 @@ export const MtsLocationGroupMarker: FC<IMtsLocationGroupMarkerProps> = ({
 
   // Найденный — первым, дальше тревожные, внутри статуса — по ФИО: в офисе на одной точке больше сотни.
   const items = useMemo(() => group.items
-    .map(item => ({ item, name: labelFor(item.subscriberID).name }))
+    .map(item => ({ item, name: labelFor(item.subscriberID).name, skud: labelFor(item.subscriberID).skud }))
     .sort((a, b) => Number(b.item.subscriberID === focusedSubscriberId) - Number(a.item.subscriberID === focusedSubscriberId)
       || ZONE_STATUS_RANK[zoneStatusOf(b.item.zoneCheck)] - ZONE_STATUS_RANK[zoneStatusOf(a.item.zoneCheck)]
       || a.name.localeCompare(b.name, 'ru')), [group.items, labelFor, focusedSubscriberId]);
@@ -67,13 +69,14 @@ export const MtsLocationGroupMarker: FC<IMtsLocationGroupMarkerProps> = ({
         <div className={styles.popup}>
           {count > 1 && <div className={styles.popupTitle}>На одном месте: {count}</div>}
           <ul className={styles.popupList}>
-            {items.map(({ item, name }) => {
+            {items.map(({ item, name, skud }) => {
               const time = formatTime(item.locationDate);
               const focused = item.subscriberID === focusedSubscriberId;
               return (
                 <li key={item.subscriberID} className={`${styles.popupItem}${focused ? ` ${styles.popupItemFocused}` : ''}`}>
                   <span className={styles.popupName}>{name}</span>
                   {time && <span className={styles.popupMeta}>{time}</span>}
+                  {skud && <span className={styles.popupMeta}>{skud}</span>}
                   <ZoneCheckBadge
                     check={item.zoneCheck}
                     accuracy={item.accuracy}

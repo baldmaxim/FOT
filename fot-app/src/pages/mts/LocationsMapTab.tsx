@@ -9,9 +9,17 @@ import {
   useMtsRecentTracks,
   useMtsConnectionSettings,
   useMtsGeofences,
+  useMtsSkudPasses,
 } from '../../hooks/useMtsData';
+import type { IMtsSkudPass } from '../../services/mtsService';
 import { groupMtsLocations, locationGroupKey } from '../../utils/groupMtsLocations';
-import { countZoneStatuses, isZoneCheckUnavailable } from '../../utils/mtsZoneCheck';
+import {
+  applySkudPasses,
+  countZoneStatuses,
+  isZoneCheckUnavailable,
+  skudObjectLabel,
+  skudPassTimeLabel,
+} from '../../utils/mtsZoneCheck';
 import { MtsLocationGroupMarker, type IMtsSubscriberLabel } from './MtsLocationGroupMarker';
 import { MtsMapEmployeeSearch, type IMapSearchOption } from './MtsMapEmployeeSearch';
 import pageStyles from './MtsPage.module.css';
@@ -103,6 +111,7 @@ export const LocationsMapTab: FC = () => {
   const mapQuery = useMtsMappings(configured);
   const tracksQuery = useMtsRecentTracks(days, configured && mode === 'tracks');
   const geofencesQuery = useMtsGeofences(configured && mode === 'last');
+  const passesQuery = useMtsSkudPasses(configured && mode === 'last');
   const [focusRequest, setFocusRequest] = useState<IFocusRequest | null>(null);
   const markersRef = useRef(new Map<string, L.Marker>());
 
@@ -125,10 +134,18 @@ export const LocationsMapTab: FC = () => {
       .map(l => ({ lat: l.latitude as number, lng: l.longitude as number }));
   }, [lastQuery.data]);
 
+  const passBySub = useMemo(() => {
+    const m = new Map<number, IMtsSkudPass>();
+    for (const p of passesQuery.data ?? []) m.set(p.subscriberId, p);
+    return m;
+  }, [passesQuery.data]);
+  /** Цвет гаснет, если проход СКУД новее входа, по которому считал сервер (запросы обновляются порознь). */
+  const locations = useMemo(() => applySkudPasses(lastQuery.data, passBySub), [lastQuery.data, passBySub]);
+
   /** Точки по месту: по одной вышке координаты совпадают — кружок с числом. */
-  const groups = useMemo(() => groupMtsLocations(lastQuery.data ?? []), [lastQuery.data]);
+  const groups = useMemo(() => groupMtsLocations(locations ?? []), [locations]);
   const zoneCheckUnavailable = isZoneCheckUnavailable(lastQuery.data);
-  const zoneCounts = useMemo(() => countZoneStatuses(lastQuery.data), [lastQuery.data]);
+  const zoneCounts = useMemo(() => countZoneStatuses(locations), [locations]);
   const activeZones = useMemo(
     () => (geofencesQuery.data ?? []).filter(g => g.isActive && g.geometry.length >= 3),
     [geofencesQuery.data],
@@ -137,11 +154,13 @@ export const LocationsMapTab: FC = () => {
   const labelFor = useCallback((subscriberId: number): IMtsSubscriberLabel => {
     const mapping = mapBySub.get(subscriberId);
     const sub = subById.get(subscriberId);
+    const pass = passBySub.get(subscriberId);
     return {
       name: mapping?.employeeFullName || sub?.name || `#${subscriberId}`,
       phone: mapping?.phone || sub?.phone || null,
+      skud: pass ? `${skudObjectLabel(pass)} · ${skudPassTimeLabel(pass)}` : null,
     };
-  }, [mapBySub, subById]);
+  }, [mapBySub, subById, passBySub]);
 
   const searchOptions = useMemo<IMapSearchOption[]>(() => (lastQuery.data ?? [])
     .filter(l => l.latitude != null && l.longitude != null)

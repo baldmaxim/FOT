@@ -5,6 +5,7 @@ import type { IGeoPoint } from '../services/mtsService';
 export const getMtsConnectionQueryKey = () => ['mts', 'connection'] as const;
 export const getMtsSubscribersQueryKey = () => ['mts', 'subscribers'] as const;
 export const getMtsLocationsQueryKey = () => ['mts', 'last-locations'] as const;
+export const getMtsSkudPassesQueryKey = () => ['mts', 'skud-passes'] as const;
 export const getMtsMappingsQueryKey = () => ['mts', 'mappings'] as const;
 export const getMtsSuggestionsQueryKey = () => ['mts', 'suggestions'] as const;
 
@@ -35,6 +36,15 @@ const MTS_LOCATIONS_REFETCH_MS = 5 * 60_000;
 export const useMtsLastLocations = (enabled: boolean) => useQuery({
   queryKey: getMtsLocationsQueryKey(),
   queryFn: () => mtsService.getLastLocations(),
+  staleTime: 30_000,
+  refetchInterval: MTS_LOCATIONS_REFETCH_MS,
+  enabled,
+});
+
+/** Последний проход СКУД по SIM — столбец «Объект» и гашение устаревшего цвета. */
+export const useMtsSkudPasses = (enabled: boolean) => useQuery({
+  queryKey: getMtsSkudPassesQueryKey(),
+  queryFn: () => mtsService.getSkudPasses(),
   staleTime: 30_000,
   refetchInterval: MTS_LOCATIONS_REFETCH_MS,
   enabled,
@@ -220,6 +230,7 @@ export const useAutoLinkMappings = () => {
       qc.invalidateQueries({ queryKey: ['mts', 'employees-linked'] });
       qc.invalidateQueries({ queryKey: ['mts', 'suggestions'] });
       qc.invalidateQueries({ queryKey: getMtsLocationsQueryKey() });
+      qc.invalidateQueries({ queryKey: getMtsSkudPassesQueryKey() });
     },
   });
 };
