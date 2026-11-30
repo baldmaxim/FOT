@@ -1,7 +1,8 @@
 /**
  * Геозоны объектов по точкам МТС после входа по СКУД (план 30.11.2026).
  *
- * Запуск на сервере (ключ шифрования координат только там), из /opt/fot-build:
+ * Отчёт — где есть чтение прод-БД и ENCRYPTION_KEY из .env (30.11 локально на роли только для чтения:
+ * 145 782 точки расшифровались); запись — на сервере, из /opt/fot-build:
  *   cd fot-server && npx tsx scripts/mts-object-geofences.ts [--out mts-object-geofences.plan.json]
  *     — отчёт в консоль и план действий в файл; в БД НИЧЕГО не пишется.
  *   cd fot-server && npx tsx scripts/mts-object-geofences.ts --apply mts-object-geofences.plan.json
