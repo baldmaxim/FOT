@@ -57,6 +57,7 @@ const FitBounds: FC<IFitProps> = ({ points, fitKey }) => {
 
 interface IFocusRequest {
   key: string;
+  subscriberId: number;
   /** Повторный выбор того же сотрудника — новый запрос. */
   seq: number;
 }
@@ -156,11 +157,12 @@ export const LocationsMapTab: FC = () => {
     const location = (lastQuery.data ?? []).find(l => l.subscriberID === subscriberId);
     if (location?.latitude == null || location.longitude == null) return;
     const key = locationGroupKey(location.latitude, location.longitude);
-    setFocusRequest(prev => ({ key, seq: (prev?.seq ?? 0) + 1 }));
+    setFocusRequest(prev => ({ key, subscriberId, seq: (prev?.seq ?? 0) + 1 }));
   };
 
   const checkedAt = lastQuery.dataUpdatedAt
-    ? new Date(lastQuery.dataUpdatedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
+    // По МСК, как и время точек МТС: браузер может быть в другом поясе.
+    ? new Date(lastQuery.dataUpdatedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' })
     : null;
 
   /** Треки выбранного сотрудника (или все, если фильтр не задан). */
@@ -284,6 +286,7 @@ export const LocationsMapTab: FC = () => {
               labelFor={labelFor}
               zoneCheckUnavailable={zoneCheckUnavailable}
               registerMarker={registerMarker}
+              focusedSubscriberId={focusRequest?.subscriberId ?? null}
             />
           ))}
 

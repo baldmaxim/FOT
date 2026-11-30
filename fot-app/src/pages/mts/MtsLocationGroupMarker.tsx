@@ -2,6 +2,7 @@ import { type FC, useCallback, useMemo } from 'react';
 import { Marker, Popup } from 'react-leaflet';
 import L from 'leaflet';
 import type { IMtsLocationGroup } from '../../utils/groupMtsLocations';
+import { ZONE_STATUS_RANK, zoneStatusOf } from '../../utils/mtsZoneCheck';
 import { ZoneCheckBadge } from './ZoneCheckBadge';
 import styles from './LocationsMap.module.css';
 
@@ -17,6 +18,8 @@ interface IMtsLocationGroupMarkerProps {
   zoneCheckUnavailable: boolean;
   /** Маркер группы для поиска сотрудника: перейти к точке и открыть подсказку. */
   registerMarker: (key: string, marker: L.Marker | null) => void;
+  /** Найденный поиском — первым в списке и выделен. */
+  focusedSubscriberId: number | null;
 }
 
 const SINGLE_SIZE = 18;
@@ -30,7 +33,7 @@ const formatTime = (value: string | null): string | null =>
  * тревожному статусу группы; красные и оранжевые поверх остальных.
  */
 export const MtsLocationGroupMarker: FC<IMtsLocationGroupMarkerProps> = ({
-  group, labelFor, zoneCheckUnavailable, registerMarker,
+  group, labelFor, zoneCheckUnavailable, registerMarker, focusedSubscriberId,
 }) => {
   const count = group.items.length;
   const status = zoneCheckUnavailable ? 'none' : group.worst;
@@ -51,18 +54,25 @@ export const MtsLocationGroupMarker: FC<IMtsLocationGroupMarkerProps> = ({
   const markerRef = useCallback((marker: L.Marker | null) => registerMarker(group.key, marker), [registerMarker, group.key]);
   const single = count === 1 ? group.items[0] : null;
 
+  // Найденный — первым, дальше тревожные, внутри статуса — по ФИО: в офисе на одной точке больше сотни.
+  const items = useMemo(() => group.items
+    .map(item => ({ item, name: labelFor(item.subscriberID).name }))
+    .sort((a, b) => Number(b.item.subscriberID === focusedSubscriberId) - Number(a.item.subscriberID === focusedSubscriberId)
+      || ZONE_STATUS_RANK[zoneStatusOf(b.item.zoneCheck)] - ZONE_STATUS_RANK[zoneStatusOf(a.item.zoneCheck)]
+      || a.name.localeCompare(b.name, 'ru')), [group.items, labelFor, focusedSubscriberId]);
+
   return (
     <Marker ref={markerRef} position={[group.lat, group.lng]} icon={icon} zIndexOffset={zIndexOffset}>
       <Popup>
         <div className={styles.popup}>
           {count > 1 && <div className={styles.popupTitle}>На одном месте: {count}</div>}
           <ul className={styles.popupList}>
-            {group.items.map((item) => {
-              const label = labelFor(item.subscriberID);
+            {items.map(({ item, name }) => {
               const time = formatTime(item.locationDate);
+              const focused = item.subscriberID === focusedSubscriberId;
               return (
-                <li key={item.subscriberID} className={styles.popupItem}>
-                  <span className={styles.popupName}>{label.name}</span>
+                <li key={item.subscriberID} className={`${styles.popupItem}${focused ? ` ${styles.popupItemFocused}` : ''}`}>
+                  <span className={styles.popupName}>{name}</span>
                   {time && <span className={styles.popupMeta}>{time}</span>}
                   <ZoneCheckBadge
                     check={item.zoneCheck}
