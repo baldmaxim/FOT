@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Response } from 'express';
 import { canWriteEmployeeInScope } from '../services/data-scope.service.js';
 import { r2Service } from '../services/r2.service.js';
@@ -12,6 +13,7 @@ import {
   dayFileEntityId,
   deleteDayFile,
   employeeExists,
+  findSameDayFile,
   listDayFiles,
   loadDayFileLink,
   type ITimesheetDayFile,
@@ -118,24 +120,39 @@ const upload = async (req: MulterRequest, res: Response): Promise<void> => {
     }
 
     const safeFileName = sanitizeFileName(decodeMulterFilename(file.originalname));
+    const identity = {
+      employeeId,
+      workDate,
+      sha256: createHash('sha256').update(file.buffer).digest('hex'),
+      fileName: safeFileName,
+      fileSize: file.size,
+    };
+
+    // Тот же файл уже приложен к дню (повтор, двойной клик) — отдаём его, вторую копию не пишем.
+    const existing = await findSameDayFile(identity);
+    if (existing) {
+      res.json({ success: true, data: await toDto(existing) });
+      return;
+    }
+
     const r2Key = r2Service.generateKey(employeeId, safeFileName);
     await r2Service.uploadObject(r2Key, file.buffer, mimeType);
 
-    let created: ITimesheetDayFile;
+    let saved: { file: ITimesheetDayFile; created: boolean };
     try {
-      created = await createDayFile({
-        employeeId,
-        workDate,
-        fileName: safeFileName,
-        fileSize: file.size,
-        mimeType,
-        r2Key,
-        uploadedBy: req.user.id,
-      });
+      saved = await createDayFile({ ...identity, mimeType, r2Key, uploadedBy: req.user.id });
     } catch (insertErr) {
       try { await r2Service.deleteObject(r2Key); } catch { /* best-effort */ }
       throw insertErr;
     }
+
+    // Параллельная загрузка того же файла успела раньше: наш объект в R2 лишний.
+    if (!saved.created) {
+      try { await r2Service.deleteObject(r2Key); } catch { /* best-effort */ }
+      res.json({ success: true, data: await toDto(saved.file) });
+      return;
+    }
+    const created = saved.file;
 
     await auditService.logFromRequest(req, req.user.id, AUDIT_ACTIONS.TIMESHEET_DAY_FILE_UPLOADED, {
       entityType: DAY_FILE_ENTITY_TYPE,

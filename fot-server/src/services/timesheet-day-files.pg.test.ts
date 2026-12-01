@@ -38,16 +38,24 @@ vi.mock('../config/postgres.js', async () => {
 });
 
 import {
-  createDayFile, deleteDayFile, employeeExists, listDayFiles, loadDayFileLink,
+  createDayFile, deleteDayFile, employeeExists, findSameDayFile, listDayFiles, loadDayFileLink,
 } from './timesheet-day-files.service.js';
 
 const run = (sql: string, params?: unknown[]) => pg.pool!.query(sql, params);
 
 const HR = '00000000-0000-0000-0000-0000000000a1';
 
-const create = (workDate = '2026-10-18', fileName = 'служебка.pdf') => createDayFile({
-  employeeId: 10, workDate, fileName, fileSize: 100, mimeType: 'application/pdf', r2Key: `documents/10/${fileName}`, uploadedBy: HR,
+const SHA_A = 'a'.repeat(64);
+const SHA_B = 'b'.repeat(64);
+
+const save = (workDate = '2026-10-18', fileName = 'служебка.pdf', sha256 = SHA_A, r2Key = `documents/10/${fileName}`) => createDayFile({
+  employeeId: 10, workDate, fileName, fileSize: 100, sha256, mimeType: 'application/pdf', r2Key, uploadedBy: HR,
 });
+
+const create = async (workDate = '2026-10-18', fileName = 'служебка.pdf', sha256 = SHA_A) =>
+  (await save(workDate, fileName, sha256)).file;
+
+const countDocs = async (): Promise<number> => (await run('SELECT COUNT(*)::int AS n FROM documents')).rows[0].n;
 
 describe.skipIf(!PG_URL)('файлы дня табеля на PostgreSQL', () => {
   beforeAll(async () => {
@@ -66,7 +74,8 @@ describe.skipIf(!PG_URL)('файлы дня табеля на PostgreSQL', () =>
         r2_key TEXT NOT NULL,
         uploaded_by UUID NOT NULL REFERENCES user_profiles(id),
         created_at TIMESTAMPTZ DEFAULT NOW(),
-        deleted_at TIMESTAMPTZ
+        deleted_at TIMESTAMPTZ,
+        sha256 CHAR(64)
       );
       -- Как в миграции 020.
       CREATE TABLE document_links (
@@ -134,6 +143,70 @@ describe.skipIf(!PG_URL)('файлы дня табеля на PostgreSQL', () =>
     await run('UPDATE documents SET deleted_at = NOW() WHERE id = $1', [created.id]);
     expect(await listDayFiles(10, '2026-10-18')).toEqual([]);
     expect(await loadDayFileLink(created.id)).toBeNull();
+  });
+
+  it('тот же файл к тому же дню повторно — прежняя запись, без второго документа', async () => {
+    const first = await save();
+    const again = await save('2026-10-18', 'служебка.pdf', SHA_A, 'documents/10/другой-ключ.pdf');
+    expect(first.created).toBe(true);
+    expect(again).toMatchObject({ created: false, file: { id: first.file.id, r2_key: 'documents/10/служебка.pdf' } });
+    expect(await countDocs()).toBe(1);
+    expect((await run('SELECT sha256 FROM documents')).rows[0].sha256).toBe(SHA_A);
+  });
+
+  it('другой файл к тому же дню и тот же файл к другому дню — новые записи', async () => {
+    await save();
+    expect((await save('2026-10-18', 'служебка.pdf', SHA_B)).created).toBe(true);
+    expect((await save('2026-10-19', 'служебка.pdf', SHA_A)).created).toBe(true);
+    expect(await countDocs()).toBe(3);
+    expect(await listDayFiles(10, '2026-10-18')).toHaveLength(2);
+  });
+
+  it('одновременная загрузка того же файла ждёт идущую и не создаёт второй документ', async () => {
+    // Первая загрузка — в незакоммиченной транзакции под тем же замком дня.
+    const first = await pg.pool!.connect();
+    try {
+      await first.query('BEGIN');
+      await first.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['timesheet_day_file:10|2026-10-18']);
+      const doc = await first.query<{ id: string }>(
+        `INSERT INTO documents (category, file_name, file_size, mime_type, r2_key, uploaded_by, sha256)
+           VALUES ('timesheet_correction', 'служебка.pdf', 100, 'application/pdf', 'documents/10/k1.pdf', $1, $2) RETURNING id`,
+        [HR, SHA_A],
+      );
+      await first.query(
+        `INSERT INTO document_links (document_id, entity_type, entity_id, purpose)
+           VALUES ($1, 'timesheet_day', '10|2026-10-18', 'timesheet_day_file')`,
+        [doc.rows[0].id],
+      );
+
+      const second = save('2026-10-18', 'служебка.pdf', SHA_A, 'documents/10/k2.pdf');
+      await new Promise(resolve => setTimeout(resolve, 150));
+      await first.query('COMMIT');
+
+      expect(await second).toMatchObject({ created: false, file: { id: Number(doc.rows[0].id) } });
+    } finally {
+      first.release();
+    }
+    expect(await countDocs()).toBe(1);
+    expect((await run('SELECT COUNT(*)::int AS n FROM document_links')).rows[0].n).toBe(1);
+  });
+
+  it('запись без sha256 (до фикса) узнаётся по имени и размеру', async () => {
+    const legacy = await create();
+    await run('UPDATE documents SET sha256 = NULL WHERE id = $1', [legacy.id]);
+    const identity = { employeeId: 10, workDate: '2026-10-18', sha256: SHA_A, fileName: 'служебка.pdf', fileSize: 100 };
+    expect((await findSameDayFile(identity))?.id).toBe(legacy.id);
+    expect(await findSameDayFile({ ...identity, fileSize: 101 })).toBeNull();
+    expect((await save()).created).toBe(false);
+    expect(await countDocs()).toBe(1);
+  });
+
+  it('удалённый файл можно приложить заново', async () => {
+    const created = await create();
+    await deleteDayFile(created.id);
+    expect((await save()).created).toBe(true);
+    await run('UPDATE documents SET deleted_at = NOW()');
+    expect((await save()).created).toBe(true);
   });
 
   it('employeeExists различает сотрудников', async () => {

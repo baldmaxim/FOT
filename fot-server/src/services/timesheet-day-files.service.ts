@@ -60,22 +60,65 @@ export async function listDayFiles(employeeId: number, workDate: string): Promis
   return rows.map(mapRow);
 }
 
-export async function createDayFile(params: {
+/** Файл дня по содержимому: sha256 (hex) + имя и размер для записей, загруженных до sha256. */
+export interface IDayFileIdentity {
   employeeId: number;
   workDate: string;
+  sha256: string;
   fileName: string;
   fileSize: number;
+}
+
+// Тот же файл у того же дня: по sha256; у записей без sha256 (загружены до него) — по имени и размеру.
+const SAME_DAY_FILE_SQL = `
+  SELECT d.id, d.file_name, d.mime_type, d.file_size, d.created_at, d.r2_key, up.full_name AS uploader_name
+    FROM document_links dl
+    JOIN documents d ON d.id = dl.document_id
+    LEFT JOIN user_profiles up ON up.id = d.uploaded_by
+   WHERE dl.entity_type = $1 AND dl.entity_id = $2 AND dl.purpose = $3
+     AND d.deleted_at IS NULL
+     AND (d.sha256 = $4 OR (d.sha256 IS NULL AND d.file_name = $5 AND d.file_size = $6))
+   ORDER BY d.created_at, d.id
+   LIMIT 1`;
+
+const sameDayFileParams = (identity: IDayFileIdentity): unknown[] => [
+  DAY_FILE_ENTITY_TYPE,
+  dayFileEntityId(identity.employeeId, identity.workDate),
+  DAY_FILE_PURPOSE,
+  identity.sha256,
+  identity.fileName,
+  identity.fileSize,
+];
+
+/** Уже приложенный к этому дню тот же файл; null — такого нет. */
+export async function findSameDayFile(identity: IDayFileIdentity): Promise<ITimesheetDayFile | null> {
+  const row = await queryOne<IDayFileRow>(SAME_DAY_FILE_SQL, sameDayFileParams(identity));
+  return row ? mapRow(row) : null;
+}
+
+/**
+ * Прикладывает файл к дню. Тот же файл у дня уже есть → новая запись не создаётся,
+ * возвращается прежняя (created: false). Загрузки одного дня идут по очереди
+ * (advisory-лок), поэтому двойной клик и повтор после обрыва связи не дают второй копии.
+ */
+export async function createDayFile(params: IDayFileIdentity & {
   mimeType: string;
   r2Key: string;
   uploadedBy: string;
-}): Promise<ITimesheetDayFile> {
+}): Promise<{ file: ITimesheetDayFile; created: boolean }> {
+  const entityId = dayFileEntityId(params.employeeId, params.workDate);
   return withTransaction(async (client) => {
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`timesheet_day_file:${entityId}`]);
+
+    const same = await client.query<IDayFileRow>(SAME_DAY_FILE_SQL, sameDayFileParams(params));
+    if (same.rows[0]) return { file: mapRow(same.rows[0]), created: false };
+
     const result = await client.query<IDayFileRow>(
       `INSERT INTO documents
-         (employee_id, leave_request_id, category, file_name, file_size, mime_type, r2_key, uploaded_by)
-       VALUES (NULL, NULL, $1, $2, $3, $4, $5, $6)
+         (employee_id, leave_request_id, category, file_name, file_size, mime_type, r2_key, uploaded_by, sha256)
+       VALUES (NULL, NULL, $1, $2, $3, $4, $5, $6, $7)
        RETURNING id, file_name, mime_type, file_size, created_at, r2_key, NULL::text AS uploader_name`,
-      [DAY_FILE_CATEGORY, params.fileName, params.fileSize, params.mimeType, params.r2Key, params.uploadedBy],
+      [DAY_FILE_CATEGORY, params.fileName, params.fileSize, params.mimeType, params.r2Key, params.uploadedBy, params.sha256],
     );
     const doc = result.rows[0];
     if (!doc) throw new Error('Failed to insert document');
@@ -83,9 +126,9 @@ export async function createDayFile(params: {
     await client.query(
       `INSERT INTO document_links (document_id, entity_type, entity_id, purpose)
          VALUES ($1, $2, $3, $4)`,
-      [doc.id, DAY_FILE_ENTITY_TYPE, dayFileEntityId(params.employeeId, params.workDate), DAY_FILE_PURPOSE],
+      [doc.id, DAY_FILE_ENTITY_TYPE, entityId, DAY_FILE_PURPOSE],
     );
-    return mapRow(doc);
+    return { file: mapRow(doc), created: true };
   });
 }
 

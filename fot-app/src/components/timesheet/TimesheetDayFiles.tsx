@@ -36,10 +36,14 @@ export const TimesheetDayFiles: FC<ITimesheetDayFilesProps> = ({ employeeId, wor
   });
 
   // Файлы грузятся по одному: первая ошибка останавливает очередь, загруженные остаются.
+  // Каждый загруженный файл — в список сразу по ответу сервера; тот же файл повторно
+  // сервер не дублирует, а отдаёт прежнюю запись — она уже в списке.
   const uploadMutation = useMutation({
     mutationFn: async (files: File[]) => {
       for (const file of files) {
-        await timesheetDayFilesService.upload(employeeId, workDate, file);
+        const saved = await timesheetDayFilesService.upload(employeeId, workDate, file);
+        queryClient.setQueryData<ITimesheetDayFile[]>(queryKey, prev =>
+          prev?.some(item => item.id === saved.id) ? prev : [saved, ...(prev ?? [])]);
       }
     },
     onSuccess: () => setUploadError(null),
@@ -49,6 +53,8 @@ export const TimesheetDayFiles: FC<ITimesheetDayFilesProps> = ({ employeeId, wor
 
   const deleteMutation = useMutation({
     mutationFn: (documentId: number) => timesheetDayFilesService.remove(documentId),
+    onSuccess: (_data, documentId) =>
+      queryClient.setQueryData<ITimesheetDayFile[]>(queryKey, prev => prev?.filter(item => item.id !== documentId)),
     onError: (err: unknown) => setUploadError(err instanceof Error ? err.message : 'Ошибка удаления'),
     onSettled: () => queryClient.invalidateQueries({ queryKey }),
   });

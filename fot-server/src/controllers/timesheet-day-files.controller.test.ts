@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import express, { type Response } from 'express';
 import request from 'supertest';
@@ -34,6 +35,7 @@ vi.mock('../services/audit.service.js', () => ({
 
 const svc = vi.hoisted(() => ({
   employeeExists: vi.fn(async () => true),
+  findSameDayFile: vi.fn(),
   listDayFiles: vi.fn(),
   createDayFile: vi.fn(),
   loadDayFileLink: vi.fn(),
@@ -58,6 +60,7 @@ const makeRes = (): ResMock => {
 };
 
 const PDF = { originalname: 'служебка.pdf', mimetype: 'application/pdf', size: 100, buffer: Buffer.from('%PDF') };
+const PDF_SHA256 = createHash('sha256').update(PDF.buffer).digest('hex');
 
 const uploadReq = (body: Record<string, unknown>, file: unknown = PDF): never => ({
   body,
@@ -78,11 +81,12 @@ beforeEach(() => {
   hrAdminMock.mockResolvedValue(true);
   r2Mock.isEnabledAsync.mockResolvedValue(true);
   svc.employeeExists.mockResolvedValue(true);
+  svc.findSameDayFile.mockResolvedValue(null);
 });
 
 describe('timesheetDayFilesController.upload', () => {
   it('грузит файл дня: R2 → документ → аудит', async () => {
-    svc.createDayFile.mockResolvedValue(CREATED);
+    svc.createDayFile.mockResolvedValue({ file: CREATED, created: true });
     const res = makeRes();
     await timesheetDayFilesController.upload(uploadReq({ employee_id: '10', work_date: '2026-10-18' }), res);
 
@@ -90,11 +94,39 @@ describe('timesheetDayFilesController.upload', () => {
     expect(r2Mock.uploadObject).toHaveBeenCalledTimes(1);
     expect(svc.createDayFile.mock.calls[0][0]).toMatchObject({
       employeeId: 10, workDate: '2026-10-18', mimeType: 'application/pdf', uploadedBy: 'hr-user',
+      sha256: PDF_SHA256, fileSize: 100,
     });
     expect(auditMock).toHaveBeenCalledWith(expect.anything(), 'hr-user', 'TIMESHEET_DAY_FILE_UPLOADED', expect.objectContaining({
       entityType: 'timesheet_day', entityId: '10|2026-10-18',
     }));
     expect((res.body as { data: { id: number } }).data.id).toBe(501);
+  });
+
+  it('тот же файл уже у дня → отдаём прежний: без R2, без новой записи и аудита', async () => {
+    svc.findSameDayFile.mockResolvedValue({ ...CREATED, id: 400 });
+    const res = makeRes();
+    await timesheetDayFilesController.upload(uploadReq({ employee_id: '10', work_date: '2026-10-18' }), res);
+
+    expect(res.statusCode).toBe(200);
+    expect(svc.findSameDayFile).toHaveBeenCalledWith({
+      employeeId: 10, workDate: '2026-10-18', sha256: PDF_SHA256, fileName: expect.any(String), fileSize: 100,
+    });
+    expect(r2Mock.uploadObject).not.toHaveBeenCalled();
+    expect(svc.createDayFile).not.toHaveBeenCalled();
+    expect(auditMock).not.toHaveBeenCalled();
+    expect((res.body as { data: { id: number } }).data.id).toBe(400);
+  });
+
+  it('параллельная загрузка того же файла успела раньше → свой объект R2 удаляем, отдаём её запись', async () => {
+    svc.createDayFile.mockResolvedValue({ file: { ...CREATED, id: 400 }, created: false });
+    const res = makeRes();
+    await timesheetDayFilesController.upload(uploadReq({ employee_id: '10', work_date: '2026-10-18' }), res);
+
+    expect(res.statusCode).toBe(200);
+    expect(r2Mock.uploadObject).toHaveBeenCalledTimes(1);
+    expect(r2Mock.deleteObject).toHaveBeenCalledWith('documents/10/key.pdf');
+    expect(auditMock).not.toHaveBeenCalled();
+    expect((res.body as { data: { id: number } }).data.id).toBe(400);
   });
 
   it('400 на несуществующую дату 2026-02-31 — R2 не трогаем', async () => {
@@ -236,6 +268,13 @@ describe('маршруты /day-files', () => {
     expect(svc.createDayFile).not.toHaveBeenCalled();
   });
 
+  it('список — Cache-Control: no-store (браузер не отдаёт список, снятый до загрузки)', async () => {
+    svc.listDayFiles.mockResolvedValue([]);
+    const res = await request(makeApp()).get('/day-files?employee_id=10&work_date=2026-10-18');
+    expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+  });
+
   it('список без права кадрового админа → 403', async () => {
     hrAdminMock.mockResolvedValue(false);
     const res = await request(makeApp()).get('/day-files?employee_id=10&work_date=2026-10-18');
@@ -254,7 +293,7 @@ describe('маршруты /day-files', () => {
   });
 
   it('обычная загрузка доходит до контроллера с полями формы', async () => {
-    svc.createDayFile.mockResolvedValue(CREATED);
+    svc.createDayFile.mockResolvedValue({ file: CREATED, created: true });
     const res = await request(makeApp())
       .post('/day-files')
       .field('employee_id', '10')

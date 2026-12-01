@@ -175,3 +175,29 @@ describe('shouldBypassHttpCache — файлы шаблонов графиков
     expect(initOf(2).cache).toBeUndefined();
   });
 });
+
+/**
+ * Регресс: «Файлы» в окне дня табеля. С max-age=30 список после «Вложить файл» приходил
+ * из HTTP-кэша, снятый при открытии окна, — файл «не прикреплялся», и его грузили по 2–3 раза.
+ */
+describe('shouldBypassHttpCache — файлы дня табеля', () => {
+  beforeEach(() => {
+    fetchMock.mockClear();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('список файлов дня идёт мимо HTTP-кэша', async () => {
+    await apiClient.get('/timesheet/day-files?employee_id=142&work_date=2026-11-24');
+    expect(initOf(0).cache).toBe('no-store');
+    expect(headersOf(0)['Cache-Control']).toBe('no-cache');
+  });
+
+  it('соседний путь с тем же префиксом под обход не попадает', async () => {
+    await apiClient.get('/timesheet/day-files-archive');
+    expect(initOf(0).cache).toBeUndefined();
+  });
+});
