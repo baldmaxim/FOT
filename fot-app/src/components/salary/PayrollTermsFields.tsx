@@ -52,7 +52,10 @@ interface IPayrollTermsFieldsProps {
    * сотрудника на «Расчётах».
    */
   detailsOnly?: boolean;
-  /** «Проезд» в «Компенсации» — значение ставки, если положен (travelAllowance), как в поле ввода; нет — пусто. */
+  /**
+   * «Проезд» в «Компенсации» — значение ставки, если положен (travelAllowance), как в поле ввода; нет — пусто.
+   * У бригадника (form.travelEditable) не нужен: поле — ввод значения условий.
+   */
   travel?: string;
   /** «Подробно»: с какой даты действуют показанные условия; null — условий нет, «Действует с» не показываем. */
   termsFrom?: string | null;
@@ -313,9 +316,9 @@ export const PayrollTermsFields: FC<IPayrollTermsFieldsProps> = ({
           <div className={styles.halves}>
             <div className={styles.half}>
               {/*
-                Только показ. Проживание — квартира «Проживания» (миграция 320): вносят в «Доплате за проживание»
-                и во вкладке кадров. Проезд — ставка «Проезд» «Справочника» (миграция 324): всем, кроме «Рабочих»
-                и «Без проезда».
+                Проживание — только показ: квартира «Проживания» (миграция 320), вносят в «Доплате за проживание»
+                и во вкладке кадров. Проезд — ставка «Проезд» «Справочника» (миграция 324, только показ): всем, кроме
+                «Рабочих» и «Без проезда»; бригаднику (01.12.2026) — ввод значения условий, пусто — проезда нет.
               */}
               <div className={styles.row}>
                 {renderMoney(
@@ -325,10 +328,14 @@ export const PayrollTermsFields: FC<IPayrollTermsFieldsProps> = ({
                   value => form.changeMoney('housing', value),
                   true,
                 )}
-                <div className={styles.field}>
-                  <label htmlFor={travelId} className={styles.label}>Проезд, ₽/мес</label>
-                  <input id={travelId} className={styles.control} value={groupMoneyInput(travel)} disabled readOnly />
-                </div>
+                {form.travelEditable
+                  ? renderMoney('travel', 'Проезд, ₽/мес', form.money.travel, value => form.changeMoney('travel', value))
+                  : (
+                    <div className={styles.field}>
+                      <label htmlFor={travelId} className={styles.label}>Проезд, ₽/мес</label>
+                      <input id={travelId} className={styles.control} value={groupMoneyInput(travel)} disabled readOnly />
+                    </div>
+                  )}
               </div>
             </div>
           </div>

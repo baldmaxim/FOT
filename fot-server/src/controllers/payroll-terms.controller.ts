@@ -135,7 +135,8 @@ const termsBodySchema = z.object({
   bonus_amount: optionalMoneySchema,
   // Прежний клиент ещё присылает — принимаем и не пишем: проживание с миграции 320 — квартиры «Проживания».
   housing_compensation: optionalMoneySchema,
-  travel_compensation: optionalMoneySchema,
+  // Проезд бригадника (01.12.2026): не передан (прежний клиент, не бригадник) — как в прежних условиях, null — снять.
+  travel_compensation: optionalMoneySchema.nullable(),
   communication_compensation: optionalMoneySchema,
   // Прежний клиент ещё присылает — пустое и 0 принимаем и не пишем, сумму больше нуля отклоняем (409): удержания
   // с миграции 321 — staff_deductions, вносятся в «Справочник» → «Удержания» и во вкладке кадров.
@@ -516,6 +517,10 @@ const buildListSql = (options: {
                           AND cs.date_from <= (date_trunc('month', $1::date) + interval '1 month - 1 day')::date
                           AND (cs.date_to IS NULL OR cs.date_to >= date_trunc('month', $1::date)::date)
                      ) AS travel_stopped,
+                     -- Бригадник: «Проезд» в окне — значение условий (travel_compensation), его вводят (01.12.2026).
+                     EXISTS (
+                       SELECT 1 FROM org_departments bd WHERE bd.id = page.department_id AND bd.kind = 'brigade'
+                     ) AS in_brigade,
                      ${options.paidMonthsParam ? PAID_SELECT_SQL : PAYOUTS_SELECT_SQL}
                 FROM (SELECT k.*, k.sort_key::text AS sort_key_text FROM keyed k
                        WHERE ${options.cursorSql}
@@ -577,6 +582,8 @@ interface IPayrollTermsListRow {
   travel_rate: string | null;
   /** В месяце даты есть день «Без проезда» — проезда в этом месяце нет. */
   travel_stopped: boolean;
+  /** Отдел строки — бригада: проезд — проставленный в условиях (travel_compensation), не ставка «Справочника». */
+  in_brigade: boolean;
   /** «Выплачено» по месяцам окна (начислено минус удержано из «Оплачено»); null — сумм нет. Нет при paid_months. */
   payouts?: Array<{ month: string; amount: string }> | null;
   /** Только при paid_months («Расчёты»): итоги «Начислено» и «Удержано» за месяцы, статьи удержаний. */
@@ -1104,7 +1111,9 @@ const assign = async (req: AuthenticatedRequest, res: Response): Promise<void> =
         bonusAmount: body.bonus_amount ?? null,
         // Доплата за проживание с миграции 320 — квартиры «Проживания»: окно её только показывает.
         housingCompensation: null,
-        travelCompensation: body.travel_compensation ?? null,
+        travelCompensation: body.travel_compensation !== undefined
+          ? body.travel_compensation
+          : previousTerms?.travel_compensation ?? null,
         communicationCompensation: body.communication_compensation ?? null,
         // Удержания с миграции 321 — staff_deductions: окно сотрудника их только показывает.
         deductionAmount: null,
@@ -1150,7 +1159,9 @@ const assign = async (req: AuthenticatedRequest, res: Response): Promise<void> =
         monthly_salary: body.monthly_salary ?? null,
         hourly_rate: body.hourly_rate ?? null,
         bonus_amount: body.bonus_amount ?? null,
-        travel_compensation: body.travel_compensation ?? null,
+        travel_compensation: body.travel_compensation !== undefined
+          ? body.travel_compensation
+          : previous?.travel_compensation ?? null,
         communication_compensation: body.communication_compensation ?? null,
         proration_rounding: body.proration_rounding ?? null,
         contract_type: body.contract_type ?? null,

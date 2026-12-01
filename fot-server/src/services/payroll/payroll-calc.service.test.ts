@@ -37,8 +37,9 @@ vi.mock('./payroll-month-attribution.service.js', () => ({
   attributeMonths: vi.fn(async () => new Map()),
   monthPairKey: (employeeId: number, month: string) => `${employeeId}|${month}`,
 }));
+const staff = vi.hoisted(() => ({ category: 'worker' }));
 vi.mock('./payroll-staff-category.js', () => ({
-  resolveMonthStaffCategories: vi.fn(async (items: unknown[]) => items.map(() => 'worker')),
+  resolveMonthStaffCategories: vi.fn(async (items: unknown[]) => items.map(() => staff.category)),
 }));
 
 import { getPayoutForEmployees, getPreliminaryPayoutForEmployees, previewBrigadePayouts } from './payroll-calc.service.js';
@@ -74,6 +75,7 @@ const waveObject = { object_key: 'wave', object_name: 'ЖК Wave', output: '5000
 
 beforeEach(() => {
   vi.clearAllMocks();
+  staff.category = 'worker';
   pg.query.mockImplementation(async (sql: string) => {
     if (sql.includes('FROM employees')) {
       return [7, 8].map(id => ({
@@ -560,5 +562,59 @@ describe('оклад в бригаде (27.11.2026): дни бригады, по
     ));
     const supervisor = (await getPayoutForEmployees([7], '2026-09', req)).get(7);
     expect(supervisor?.state === 'closed' && supervisor.lines.map(line => line.code)).toEqual(['contract']);
+  });
+});
+
+describe('проезд бригадника — только проставленный в условиях (01.12.2026)', () => {
+  const travelFacts = {
+    travelRate: '2730.00', travelStopped: false, dormitoryAllowanceRate: null, dormitoryAllowanceFrom: null, housing: [],
+  };
+  const salary = (travel: string | null) => ({
+    effective_from: '2026-09-01', effective_to: null, calc_type: 'salary' as const, monthly_salary: '140000.00',
+    hourly_rate: null, bonus_amount: null, proration_rounding: 'ruble' as const, travel_compensation: travel,
+  });
+  const travelLine = async (): Promise<unknown> => {
+    const calc = (await getPayoutForEmployees([7], '2026-09', req)).get(7);
+    return calc?.state === 'closed' ? calc.lines.find(line => line.code === 'travel') ?? null : 'not_closed';
+  };
+
+  beforeEach(() => {
+    brigade.getBrigadeShares.mockResolvedValue({
+      state: 'fixed', distribution: 'ok', output_amount: '500000.00', rows: [shareRow], objects: [waveObject],
+    });
+    basis.loadMonthBasisSources.mockResolvedValue(new Map([[7, [source({ overtimeMinutes: {} })]]]));
+    rateFacts.loadRateFacts.mockResolvedValue(new Map([[7, travelFacts]]));
+  });
+
+  it('окладник-рабочий с проездом в условиях — проезд за дни бригады по значению условий', async () => {
+    terms.getTermsForPeriod.mockResolvedValue(new Map([[7, [salary('2730.00')]]]));
+
+    expect(await travelLine()).toEqual({
+      code: 'travel', amount: '2730.00', days: { worked: 22, norm: 22 },
+      parts: [{ kind: 'travel', rate: '2730.00', days: 22, norm: 22, amount: '2730.00' }],
+    });
+  });
+
+  it('проезд не проставлен — нет, хоть ставка «Справочника» и есть; «Без проезда» отменяет проставленный', async () => {
+    terms.getTermsForPeriod.mockResolvedValue(new Map([[7, [salary(null)]]]));
+    expect(await travelLine()).toBeNull();
+
+    terms.getTermsForPeriod.mockResolvedValue(new Map([[7, [salary('2730.00')]]]));
+    rateFacts.loadRateFacts.mockResolvedValue(new Map([[7, { ...travelFacts, travelStopped: true }]]));
+    expect(await travelLine()).toBeNull();
+  });
+
+  it('офис на доле бригады — за дни доли проезда нет (раньше давался)', async () => {
+    staff.category = 'office';
+    terms.getTermsForPeriod.mockResolvedValue(new Map());
+
+    expect(await travelLine()).toBeNull();
+  });
+
+  it('проставленный проезд долевику тоже считается — по дням бригады', async () => {
+    terms.getTermsForPeriod.mockResolvedValue(new Map([[7, [{ ...salary('2730.00'), calc_type: 'hourly' as const,
+      monthly_salary: null, hourly_rate: '730.0000' }]]]));
+
+    expect(await travelLine()).toMatchObject({ code: 'travel', amount: '2730.00', days: { worked: 22, norm: 22 } });
   });
 });

@@ -140,7 +140,7 @@ export interface IPayrollTermsRow {
   bonus_amount: string | number | null;
   /** Компенсация проживания, ₽/мес. */
   housing_compensation: string | number | null;
-  /** Компенсации проезда и связи, ₽/мес. Проезд условий с миграции 324 не используется — см. travel_rate. */
+  /** Компенсации проезда и связи, ₽/мес. Проезд условий — только у бригадника (in_brigade), иначе — travel_rate. */
   travel_compensation?: string | number | null;
   communication_compensation?: string | number | null;
   /** Тип договора (миграция 352); null — условий нет, поля нет у старого бэкенда. */
@@ -157,6 +157,11 @@ export interface IPayrollTermsRow {
   travel_rate?: string | null;
   /** В месяце даты выборки есть день «Без проезда». */
   travel_stopped?: boolean;
+  /**
+   * Отдел строки — бригада (01.12.2026): проезд — проставленный в условиях (travel_compensation), не ставка
+   * «Справочника»; в окне его вводят. Нет у старого бэкенда — как раньше.
+   */
+  in_brigade?: boolean;
   staff_units: string | number | null;
   effective_from: string | null;
   effective_to: string | null;
@@ -240,6 +245,8 @@ export interface IAssignTermsPayload {
   /** Не передано — сумма не задана (прежнее значение очищается). */
   bonus_amount?: number;
   housing_compensation?: number;
+  /** Проезд бригадника, ₽/мес: null — снять; не передано — как у прежних условий (не бригадник, прежний клиент). */
+  travel_compensation?: number | null;
   communication_compensation?: number;
   staff_units?: number;
   /**

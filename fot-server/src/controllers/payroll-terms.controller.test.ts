@@ -450,6 +450,47 @@ describe('payrollTermsController.assign: тип договора (миграци
   });
 });
 
+describe('payrollTermsController.assign: проезд бригадника (01.12.2026)', () => {
+  /** $16 INSERT условий — travel_compensation. */
+  const insertedTravel = () => (txClient.query.mock.calls[SINGLE_INSERT][1] as unknown[])[15];
+  const assign = async (body: Record<string, unknown>) => {
+    const res = makeRes();
+    await payrollTermsController.assign(makeReq({
+      params: { empId: '42' },
+      body: { calc_type: 'salary', monthly_salary: 140000, effective_from: '2026-11-01', ...body },
+    } as Partial<AuthenticatedRequest>), res);
+    return res;
+  };
+
+  it('проезд из окна пишется в условия и в аудит', async () => {
+    const res = await assign({ travel_compensation: 2730 });
+    expect(res.statusCode).toBe(200);
+    expect(insertedTravel()).toBe(2730);
+    expect(audit.logFromRequest.mock.calls[0][3]).toMatchObject({ details: { travel_compensation: 2730 } });
+  });
+
+  it('без поля (прежний клиент, не бригадник) — проезд прежних условий: сохранение окна его не стирает', async () => {
+    txClient.query.mockResolvedValue({ rows: [{ id: 77, travel_compensation: '2730.00' }] });
+    const res = await assign({});
+    expect(res.statusCode).toBe(200);
+    expect(insertedTravel()).toBe('2730.00');
+    expect(audit.logFromRequest.mock.calls[0][3]).toMatchObject({ details: { travel_compensation: '2730.00' } });
+  });
+
+  it('null — проезд снят, хоть в прежних условиях он был', async () => {
+    txClient.query.mockResolvedValue({ rows: [{ id: 77, travel_compensation: '2730.00' }] });
+    const res = await assign({ travel_compensation: null });
+    expect(res.statusCode).toBe(200);
+    expect(insertedTravel()).toBeNull();
+  });
+
+  it('без поля и без прежних условий — пусто', async () => {
+    const res = await assign({});
+    expect(res.statusCode).toBe(200);
+    expect(insertedTravel()).toBeNull();
+  });
+});
+
 describe('payrollTermsController.assign: плановая доплата (прежний клиент, миграция 369)', () => {
   const baseBody = {
     staff_category: 'itr', calc_type: 'salary', monthly_salary: 150000, effective_from: '2026-10-01',

@@ -8,13 +8,13 @@ import type {
 import { parseRateAmount } from './payrollFormat';
 
 /**
- * Необязательные суммы условий, ₽/мес: премия и проживание (только показ). Удержания с миграции 321 — не условия:
- * их вносят в «Справочнике» и у кадров, окно сотрудника только показывает. Проезд с миграции 324 — ставка
- * «Справочника», не значение формы (travelAllowance).
+ * Необязательные суммы условий, ₽/мес: премия, проживание (только показ) и проезд бригадника. Удержания с миграции
+ * 321 — не условия: их вносят в «Справочнике» и у кадров, окно сотрудника только показывает. Проезд с миграции 324 —
+ * ставка «Справочника», не значение формы (travelAllowance); у бригадника (01.12.2026) — значение условий, его вводят.
  */
-export type PayrollMoneyField = 'bonus' | 'housing';
+export type PayrollMoneyField = 'bonus' | 'housing' | 'travel';
 
-export const PAYROLL_MONEY_FIELDS: readonly PayrollMoneyField[] = ['bonus', 'housing'];
+export const PAYROLL_MONEY_FIELDS: readonly PayrollMoneyField[] = ['bonus', 'housing', 'travel'];
 
 /**
  * Поля, у которых бывает ошибка проверки, — в порядке на экране (фокус на первую ошибку). Плановые доплаты с миграции
@@ -25,7 +25,7 @@ export type PayrollTermsFieldKey =
   | 'amount'
   | PayrollMoneyField;
 
-export const PAYROLL_TERMS_FIELD_ORDER: readonly PayrollTermsFieldKey[] = ['effectiveFrom', 'amount', 'bonus', 'housing'];
+export const PAYROLL_TERMS_FIELD_ORDER: readonly PayrollTermsFieldKey[] = ['effectiveFrom', 'amount', 'bonus', 'housing', 'travel'];
 
 export type PayrollTermsFieldErrors = Partial<Record<PayrollTermsFieldKey, string>>;
 
@@ -36,6 +36,8 @@ export interface IPayrollTermsFormValues {
   /** Тип договора (миграция 352). */
   contractType: ContractType;
   money: Record<PayrollMoneyField, string>;
+  /** Бригадник (row.in_brigade): «Проезд» — ввод значения условий; иначе только показ ставки и в запросе его нет. */
+  travelEditable: boolean;
   effectiveFrom: string;
 }
 
@@ -59,6 +61,7 @@ export const initialPayrollTermsValues = (
 ): IPayrollTermsFormValues => {
   const hasTerms = Boolean(row.terms_id);
   const pick = (value: string | number | null | undefined) => (hasTerms ? toInputValue(value) : '');
+  const travelEditable = row.in_brigade === true;
   return {
     calcType: row.calc_type ?? 'salary',
     amount: hasTerms ? pick(row.calc_type === 'salary' ? row.monthly_salary : row.hourly_rate) : '',
@@ -67,7 +70,9 @@ export const initialPayrollTermsValues = (
       bonus: pick(row.bonus_amount),
       // Проживание — квартира «Проживания» на дату (миграция 320), не условия: есть и без оклада, только показ.
       housing: toInputValue(row.housing_compensation),
+      travel: travelEditable ? pick(row.travel_compensation) : '',
     },
+    travelEditable,
     effectiveFrom: defaultDate,
   };
 };
@@ -120,6 +125,8 @@ export const validatePayrollTerms = (values: IPayrollTermsFormValues): PayrollTe
   for (const field of PAYROLL_MONEY_FIELDS) {
     // У почасовой поля премии нет: значение от прежнего вида оплаты не проверяем и не отправляем.
     if (field === 'bonus' && values.calcType === 'hourly') continue;
+    // Проезд вводят только бригаднику; остальным поле — показ ставки «Справочника».
+    if (field === 'travel' && !values.travelEditable) continue;
     const result = parseOptionalMoney(values.money[field]);
     if (result === undefined) continue;
     if ('error' in result) errors[field] = result.error;
@@ -137,6 +144,8 @@ export const validatePayrollTerms = (values: IPayrollTermsFormValues): PayrollTe
       monthly_salary: values.calcType === 'salary' ? parsed : undefined,
       hourly_rate: values.calcType === 'hourly' ? parsed : undefined,
       bonus_amount: optional.bonus,
+      // Не бригадник — поля нет: сервер оставит проезд прежних условий. Бригадник с пустым полем — снят (null).
+      ...(values.travelEditable ? { travel_compensation: optional.travel ?? null } : {}),
       contract_type: values.contractType,
       effective_from: values.effectiveFrom,
     },

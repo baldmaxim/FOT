@@ -195,6 +195,51 @@ describe('pickPayslipRateAllowances — «По ставкам ФОТ»', () => {
     expect(pickPayslipRateAllowances(facts({ travelDays: { worked: 5, norm: 0 } }))).toEqual([]);
   });
 
+  describe('проезд бригадника — только проставленный в условиях (решения 01.12.2026)', () => {
+    // Гарантийная, ноябрь: весь месяц в бригаде — дней вне бригад нет.
+    const brigade = (over: Partial<IPayslipRateFacts> = {}): IPayslipRateFacts => facts({
+      category: 'worker', travelDays: { worked: 0, norm: 25 }, ...over,
+    });
+
+    it('рабочий: дни бригады с проездом условий — ставка условий × дни / норма; полный месяц — как есть', () => {
+      expect(pickPayslipRateAllowances(brigade({ brigadeTravel: { days: 25, rate: '2730.00' } })))
+        .toEqual([{ code: 'travel', amount: '2730.00', days: { worked: 25, norm: 25 }, rate: '2730.00' }]);
+      // 2 730 × 20 / 25 = 2 184.
+      expect(pickPayslipRateAllowances(brigade({ brigadeTravel: { days: 20, rate: '2730.00' } })))
+        .toEqual([{ code: 'travel', amount: '2184.00', days: { worked: 20, norm: 25 }, rate: '2730.00' }]);
+      // Своё значение (бр.Эгамбердиев в 1С — 3 137,94), не ставка «Справочника».
+      expect(pickPayslipRateAllowances(brigade({ brigadeTravel: { days: 25, rate: '3137.94' } })))
+        .toEqual([{ code: 'travel', amount: '3137.94', days: { worked: 25, norm: 25 }, rate: '3137.94' }]);
+    });
+
+    it('не проставлен, 0 дней, «Без проезда» или нет в табеле — проезда нет', () => {
+      expect(pickPayslipRateAllowances(brigade())).toEqual([]);
+      expect(pickPayslipRateAllowances(brigade({ brigadeTravel: null }))).toEqual([]);
+      expect(pickPayslipRateAllowances(brigade({ brigadeTravel: { days: 0, rate: '2730.00' } }))).toEqual([]);
+      expect(pickPayslipRateAllowances(brigade({ brigadeTravel: { days: 25, rate: '0' } }))).toEqual([]);
+      expect(pickPayslipRateAllowances(brigade({ brigadeTravel: { days: 25, rate: '2730.00' }, travelStopped: true })))
+        .toEqual([]);
+      expect(pickPayslipRateAllowances(brigade({ brigadeTravel: { days: 25, rate: '2730.00' }, travelDays: null })))
+        .toEqual([]);
+    });
+
+    it('офис: дни доли бригады (вне travelDays) проезд не дают, дни вне бригады — по ставке «Справочника»', () => {
+      expect(pickPayslipRateAllowances(facts({ travelDays: { worked: 10, norm: 21 } })))
+        .toEqual([{ code: 'travel', amount: '1300.00', days: { worked: 10, norm: 21 }, rate: '2730.00' }]);
+      expect(pickPayslipRateAllowances(facts({ travelDays: { worked: 0, norm: 21 } }))).toEqual([]);
+    });
+
+    it('месяц вне и в бригаде: дни складываются, ставка — проставленная', () => {
+      expect(pickPayslipRateAllowances(facts({
+        travelDays: { worked: 10, norm: 21 }, brigadeTravel: { days: 11, rate: '2730.00' },
+      }))).toEqual([fullTravel]);
+      // Рабочий: дни вне бригады проезда не дают — только 11 дней бригады; 2 730 × 11 / 21 = 1 430.
+      expect(pickPayslipRateAllowances(facts({
+        category: 'worker', travelDays: { worked: 10, norm: 21 }, brigadeTravel: { days: 11, rate: '2730.00' },
+      }))).toEqual([{ code: 'travel', amount: '1430.00', days: { worked: 11, norm: 21 }, rate: '2730.00' }]);
+    });
+  });
+
   /** Строка квартиры по ставке 630; weekendDays — сколько из дней добавлено выходными месяца. */
   /** monthWeekends — выходные месяца до потолка (только показ), есть лишь когда потолок их урезал. */
   const housingLine = (housingDays: number, amount: string, weekendDays = 0, monthWeekends = 0) => (

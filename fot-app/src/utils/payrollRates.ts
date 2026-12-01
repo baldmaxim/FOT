@@ -45,9 +45,17 @@ export const rateMonthOptions = (currentMonth: string): Array<{ value: string; l
 
 /**
  * Проезд сотрудника за месяц даты выборки: ставка «Проезд», кроме «Рабочих» и «Без проезда» в этом месяце.
- * category — по табелю, с сервера (payrollRowCategory).
+ * category — по табелю, с сервера (payrollRowCategory). Бригадник (01.12.2026) — только проставленный в условиях
+ * (travel_compensation больше нуля) при любой категории.
  */
 export const travelAllowance = (
   category: StaffCategory,
-  row: Pick<IPayrollTermsRow, 'travel_rate' | 'travel_stopped'>,
-): string | null => (category === 'worker' || row.travel_stopped ? null : row.travel_rate ?? null);
+  row: Pick<IPayrollTermsRow, 'travel_rate' | 'travel_stopped' | 'in_brigade' | 'travel_compensation'>,
+): string | null => {
+  if (row.travel_stopped) return null;
+  if (row.in_brigade) {
+    const own = row.travel_compensation;
+    return own !== null && own !== undefined && Number(own) > 0 ? String(own) : null;
+  }
+  return category === 'worker' ? null : row.travel_rate ?? null;
+};

@@ -65,7 +65,7 @@ import { loadRateFacts, type RateFactsRow } from './payroll-rate-facts.service.j
 import { resolveMonthStaffCategories } from './payroll-staff-category.js';
 import { PLANNED_SUPPLEMENT_PERIODS_SQL } from './payroll-supplements.service.js';
 import { getTermsForPeriod, type IPayrollTerms, type StaffCategory } from './payroll-terms.service.js';
-import { brigadePaidByTerms, isCoveredByTerms, salaryTerms, termsOverlap } from './payroll-terms-coverage.js';
+import { brigadePaidByTerms, isCoveredByTerms, salaryTerms, termsOverlap, travelRateOn } from './payroll-terms-coverage.js';
 import { PAYOUT_LINE_MONTH_SQL } from './payroll-1c-payouts.parser.js';
 
 /** Расчёт месяца с суммой: строки и то, из чего они посчитаны. */
@@ -508,7 +508,14 @@ const computePayouts = async (
     const terms = termsOf(employeeId);
     const salary = salaryOf(employeeId);
     const facts = extras.rateFacts.get(employeeId);
-    const worked = basis.workdayDates.length + basis.dayoffDates.length;
+    // Проезд (решения 01.12.2026): дни вне бригад — по категории и ставке «Справочника», дни бригад — только с проездом,
+    // проставленным в условиях (доля выработки и бригадник без проставленного — без проезда).
+    const inBrigadeDates = new Set(basis.brigades.flatMap(item => [...item.workdayDates, ...item.dayoffDates]));
+    const ownWorked = [...basis.workdayDates, ...basis.dayoffDates].filter(date => !inBrigadeDates.has(date)).length;
+    const brigadeTravelRates = [...inBrigadeDates].sort().flatMap(date => travelRateOn(terms, date) ?? []);
+    const brigadeTravel = brigadeTravelRates.length > 0
+      ? { days: brigadeTravelRates.length, rate: brigadeTravelRates[brigadeTravelRates.length - 1] }
+      : null;
     // Дни бригад, где сотрудник делит выработку, оплачивает доля; начальник участка (его нет в строках) — оклад.
     // Оклад в бригаде (27.11.2026): дни бригады, покрытые окладом, — оклад по табелю; доля — только за остальные.
     const shares: IBrigadeShareFact[] = [];
@@ -534,7 +541,8 @@ const computePayouts = async (
       ? pickPayslipRateAllowances({
         ...facts,
         category: closedCategories.get(employeeId) ?? liveCategories.get(employeeId) ?? 'office',
-        travelDays: { worked, norm: basis.normDays ?? 0 },
+        travelDays: { worked: ownWorked, norm: basis.normDays ?? 0 },
+        brigadeTravel,
         housingDays: housingDaysOf(
           period, month, [...basis.workdayDates, ...basis.dayoffDates, ...shareDates], basis.normDays,
           [...shareDates, ...housingSalariedDates],
@@ -635,8 +643,9 @@ export const getPreliminaryPayoutForEmployees = (
 
 /**
  * «Сумма» бригады во вкладке табеля из доли (зафиксированной или предварительной): доля + разовые доплаты и
- * проживание − удержания месяца — те же строки, что в «К выплате (ФОТ)» карточки рабочего. Проезда «Рабочим» нет,
- * плановых доплат у рабочих бригад нет — день табеля здесь не нужен. Дни доплаты за общежитие и отработанные дни
+ * проживание − удержания месяца — те же строки, что в «К выплате (ФОТ)» карточки рабочего. Проезда в бригаде без
+ * проставленного в условиях нет, а проставленный долевику (редкость) без нормы табеля не посчитать — его превью не
+ * показывает; плановых доплат у рабочих бригад нет — день табеля здесь не нужен. Дни доплаты за общежитие и отработанные дни
  * квартиры — дни с часами из доли; нормы без табеля нет — квартира рабочего (редкость) в превью без выходных.
  */
 export const previewBrigadePayouts = async (

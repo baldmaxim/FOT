@@ -12,13 +12,14 @@ import {
 } from './payrollTermsForm';
 import type { IPayrollTermsRow } from '../services/payrollService';
 
-const EMPTY_MONEY = { bonus: '', housing: '' };
+const EMPTY_MONEY = { bonus: '', housing: '', travel: '' };
 
 const values = (over: Partial<IPayrollTermsFormValues> = {}): IPayrollTermsFormValues => ({
   calcType: 'salary',
   amount: '175000',
   contractType: 'labor',
   money: EMPTY_MONEY,
+  travelEditable: false,
   effectiveFrom: '2026-09-24',
   ...over,
 });
@@ -52,7 +53,7 @@ describe('validatePayrollTerms: состав запроса сохранения
     const result = validatePayrollTerms(values({
       calcType: 'hourly',
       amount: '450,5',
-      money: { bonus: '15000', housing: '12000' },
+      money: { bonus: '15000', housing: '12000', travel: '' },
     }));
     expect(wire(result.payload)).toEqual({
       calc_type: 'hourly',
@@ -65,12 +66,12 @@ describe('validatePayrollTerms: состав запроса сохранения
   });
 
   it('оклад: явный 0 премиальной части уходит нулём', () => {
-    const result = validatePayrollTerms(values({ calcType: 'salary', amount: '100000', money: { bonus: '0', housing: '' } }));
+    const result = validatePayrollTerms(values({ calcType: 'salary', amount: '100000', money: { bonus: '0', housing: '', travel: '' } }));
     expect(result.payload?.bonus_amount).toBe(0);
   });
 
   it('часы: мусор в скрытой премиальной части сохранению не мешает', () => {
-    const result = validatePayrollTerms(values({ calcType: 'hourly', amount: '730', money: { bonus: 'abc', housing: '' } }));
+    const result = validatePayrollTerms(values({ calcType: 'hourly', amount: '730', money: { bonus: 'abc', housing: '', travel: '' } }));
     expect(result.errors).toBeNull();
     expect(result.payload?.bonus_amount).toBeUndefined();
   });
@@ -155,8 +156,9 @@ describe('initialPayrollTermsValues', () => {
       calcType: 'hourly',
       amount: '450',
       contractType: 'labor',
-      // Проезд условий (travel_compensation) с миграции 324 в форму не попадает.
-      money: { bonus: '15000', housing: '' },
+      // Проезд условий (travel_compensation) с миграции 324 в форму не попадает — кроме бригадника.
+      money: { bonus: '15000', housing: '', travel: '' },
+      travelEditable: false,
       effectiveFrom: '2026-09-24',
     });
   });
@@ -167,8 +169,40 @@ describe('initialPayrollTermsValues', () => {
       '2026-09-24',
     );
     expect(initial).toEqual({
-      calcType: 'salary', amount: '', contractType: 'labor', money: EMPTY_MONEY, effectiveFrom: '2026-09-24',
+      calcType: 'salary', amount: '', contractType: 'labor', money: EMPTY_MONEY, travelEditable: false,
+      effectiveFrom: '2026-09-24',
     });
+  });
+});
+
+describe('проезд бригадника (01.12.2026)', () => {
+  it('бригадник: в форме — значение условий; без условий — пусто; не бригадник — поля нет', () => {
+    expect(initialPayrollTermsValues(row({ in_brigade: true }), '2026-11-01')).toMatchObject({
+      money: { travel: '3000.5' }, travelEditable: true,
+    });
+    expect(initialPayrollTermsValues(row({ in_brigade: true, terms_id: null }), '2026-11-01'))
+      .toMatchObject({ money: { travel: '' }, travelEditable: true });
+    expect(initialPayrollTermsValues(row({ in_brigade: false }), '2026-11-01'))
+      .toMatchObject({ money: { travel: '' }, travelEditable: false });
+  });
+
+  it('в запросе — только у бригадника: значение или null (стёрли); третий знак — ошибка поля', () => {
+    const brigade = (travel: string) => values({ travelEditable: true, money: { ...EMPTY_MONEY, travel } });
+    expect(validatePayrollTerms(brigade('2 730')).payload).toMatchObject({ travel_compensation: 2730 });
+    expect(validatePayrollTerms(brigade('')).payload).toMatchObject({ travel_compensation: null });
+    expect(validatePayrollTerms(brigade('2730,005')).errors).toEqual({
+      travel: 'Значение — число не меньше нуля, до двух знаков после запятой',
+    });
+    // Не бригадник: поле не уходит — сервер оставит проезд прежних условий; мусор в нём сохранению не мешает.
+    const office = validatePayrollTerms(values({ money: { ...EMPTY_MONEY, travel: 'abc' } }));
+    expect(office.errors).toBeNull();
+    expect(office.payload).not.toHaveProperty('travel_compensation');
+  });
+
+  it('правка проезда — условия изменены', () => {
+    const initial = values({ travelEditable: true });
+    expect(isPayrollTermsChanged(values({ travelEditable: true, money: { ...EMPTY_MONEY, travel: '2730' } }), initial))
+      .toBe(true);
   });
 });
 

@@ -58,4 +58,13 @@ describe('travelAllowance', () => {
     expect(['office', 'worker', 'office'].map(category => travelAllowance(category as 'office' | 'worker', row)))
       .toEqual(['2730.00', null, '2730.00']);
   });
+
+  it('бригадник — только проставленный в условиях, при любой категории; не проставлен или «Без проезда» — нет', () => {
+    const brigade = { ...row, in_brigade: true, travel_compensation: '2730.00' };
+    expect(travelAllowance('worker', brigade)).toBe('2730.00');
+    expect(travelAllowance('office', { ...brigade, travel_compensation: '3137.94' })).toBe('3137.94');
+    expect(travelAllowance('office', { ...brigade, travel_compensation: null })).toBeNull();
+    expect(travelAllowance('worker', { ...brigade, travel_compensation: '0.00' })).toBeNull();
+    expect(travelAllowance('worker', { ...brigade, travel_stopped: true })).toBeNull();
+  });
 });

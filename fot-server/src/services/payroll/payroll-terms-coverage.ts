@@ -41,3 +41,17 @@ export const brigadePaidByTerms = (terms: readonly ITermsPeriod[], item: IBrigad
   const dates = [...item.workdayDates, ...item.dayoffDates];
   return dates.length > 0 && dates.every(date => isCoveredByTerms(terms, date));
 };
+
+/**
+ * Проезд бригадника (решение пользователя 01.12.2026): в дни бригады проезд — только проставленный сотруднику в условиях
+ * (travel_compensation), действующих в этот день. Значение — ₽/мес (максимум, как ставка «Справочника»), NUMERIC
+ * текстом; не проставлен или 0 — null.
+ */
+export const travelRateOn = (
+  terms: ReadonlyArray<ITermsPeriod & { travel_compensation: string | number | null }>,
+  date: string,
+): string | null => {
+  const row = terms.find(item => item.effective_from <= date && (item.effective_to === null || item.effective_to >= date));
+  if (!row || row.travel_compensation === null || !(Number(row.travel_compensation) > 0)) return null;
+  return String(row.travel_compensation);
+};

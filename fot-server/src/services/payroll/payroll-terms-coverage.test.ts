@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { brigadePaidByTerms, isCoveredByTerms, salaryTerms, termsOverlap } from './payroll-terms-coverage.js';
+import { brigadePaidByTerms, isCoveredByTerms, salaryTerms, termsOverlap, travelRateOn } from './payroll-terms-coverage.js';
 
 const row = (from: string, to: string | null, calcType = 'salary') => ({ effective_from: from, effective_to: to, calc_type: calcType });
 
@@ -26,5 +26,16 @@ describe('оклад в бригаде: покрытие дат условиям
 
   it('покрывает только оклад, не почасовая ставка', () => {
     expect(salaryTerms([row('2026-11-01', null, 'hourly'), row('2026-11-01', null)])).toEqual([row('2026-11-01', null)]);
+  });
+
+  it('проезд бригадника — значение условий дня; не проставлен, 0 или нет условий — null', () => {
+    const terms = [
+      { ...row('2026-10-01', '2026-10-31'), travel_compensation: null },
+      { ...row('2026-11-01', '2026-11-15'), travel_compensation: '2730.00' },
+      { ...row('2026-11-16', null), travel_compensation: 0 },
+    ];
+    expect(['2026-10-15', '2026-11-01', '2026-11-15', '2026-11-16', '2026-09-30']
+      .map(date => travelRateOn(terms, date))).toEqual([null, '2730.00', '2730.00', null, null]);
+    expect(travelRateOn([{ ...row('2026-11-01', null), travel_compensation: 2730 }], '2026-11-20')).toBe('2730');
   });
 });

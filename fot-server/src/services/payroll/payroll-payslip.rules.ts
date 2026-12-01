@@ -7,7 +7,10 @@
  *   нет ни одного дня «Без проезда». Ставка — максимум за месяц: как в ЗУП, ставка × отработанные дни / норма
  *   дней графика, до рубля (половина — вверх). Отработанные — рабочие дни плюс плановые и согласованные выходы
  *   в выходные (несогласованные выгрузка обнуляет), не больше нормы. Норма — дни по графику за весь месяц +
- *   плановые субботы/воскресенья (в августе 2026 у «5+2» с двумя субботами — 23);
+ *   плановые субботы/воскресенья (в августе 2026 у «5+2» с двумя субботами — 23). Дни бригады (решения 01.12.2026) —
+ *   только с проездом, проставленным сотруднику в условиях (brigadeTravel), при любой категории; доля выработки
+ *   и бригадник без проставленного проезда — без проезда. Дни вне и в бригаде складываются, ставка — проставленная;
+ *   «Без проезда» отменяет и её;
  * - проживание — по дням (миграция 339), окно — период сотрудника в месяце, у живого табеля — по asOf:
  *   квартира (компенсация аренды; решения пользователя 03.11.2026 и 20.11.2026) — ставка за день × (отработанные дни
  *   с компенсацией + выходные месяца), всего не больше дней месяца. Отработанные — те же дни, что для оклада и проезда:
@@ -97,8 +100,16 @@ export interface IPayslipRateFacts {
   travelRate: string | null;
   /** В месяце есть день «Без проезда». */
   travelStopped: boolean;
-  /** Отработано / норма за месяц; null — сотрудника нет в табеле месяца. */
+  /**
+   * Отработано / норма за месяц; null — сотрудника нет в табеле месяца. У расчёта ФОТ worked — дни вне бригад
+   * (дни бригад — brigadeTravel).
+   */
   travelDays: IPayslipTravelDays | null;
+  /**
+   * Дни бригад с проездом, проставленным в условиях (payroll-terms-coverage.travelRateOn), и его значение (₽/мес,
+   * у последнего такого дня). Нет или 0 дней — в бригаде проезда нет.
+   */
+  brigadeTravel?: { days: number; rate: string } | null;
   dormitoryAllowanceRate: string | null;
   /** С какого месяца (YYYY-MM-01) доплата за общежитие считается сама; null — включатель не стоит. */
   dormitoryAllowanceFrom: string | null;
@@ -278,11 +289,19 @@ export const housingAllowances = (
 /** Строки «По ставкам ФОТ» по фактам месяца — правила в шапке файла. */
 export const pickPayslipRateAllowances = (facts: IPayslipRateFacts): IPayslipRateAllowance[] => {
   const result: IPayslipRateAllowance[] = [];
-  if (facts.category !== 'worker' && !facts.travelStopped && positive(facts.travelRate) && facts.travelDays) {
-    const amount = proratedTravel(facts.travelRate, facts.travelDays);
+  if (!facts.travelStopped && facts.travelDays) {
+    const own = facts.category !== 'worker' && positive(facts.travelRate) ? facts.travelDays.worked : 0;
+    const brigade = facts.brigadeTravel && facts.brigadeTravel.days > 0 && positive(facts.brigadeTravel.rate)
+      ? facts.brigadeTravel
+      : null;
+    const rate = brigade ? brigade.rate : facts.travelRate;
+    const worked = own + (brigade?.days ?? 0);
+    const norm = facts.travelDays.norm;
+    const amount = rate !== null && worked > 0 ? proratedTravel(rate, { worked, norm }) : null;
     // Дни сверх нормы проезд не увеличивают — и в подписи их нет.
-    const days = { worked: Math.min(facts.travelDays.worked, facts.travelDays.norm), norm: facts.travelDays.norm };
-    if (amount !== null) result.push({ code: 'travel', amount, days, rate: facts.travelRate });
+    if (amount !== null && rate !== null) {
+      result.push({ code: 'travel', amount, days: { worked: Math.min(worked, norm), norm }, rate });
+    }
   }
   result.push(...housingAllowances(facts));
   return result;
