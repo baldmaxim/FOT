@@ -822,7 +822,7 @@ describe('timesheet-excel.service — объектные строки уважа
 });
 
 // Суббота в квоте графика: день нерабочий, норма 0, но это работа по графику — предел равен смене.
-describe('timesheet-excel.service — суббота в квоте графика не выше смены', () => {
+describe('timesheet-excel.service — выход в выходной не выше смены', () => {
   // 04.04.2026 — суббота, 03.04.2026 — пятница. График как на проде: цикл со слотом субботы 0 ч.
   const SATURDAY = '2026-04-04';
   const FRIDAY = '2026-04-03';
@@ -863,7 +863,6 @@ describe('timesheet-excel.service — суббота в квоте график�
     options: {
       date?: string;
       overridden?: boolean;
-      scheduled?: boolean;
       objects?: Array<[string, number]>;
       limits?: Array<[string, number]>;
     } = {},
@@ -883,8 +882,7 @@ describe('timesheet-excel.service — суббота в квоте график�
       hoursDropped: false,
     }]])]]);
     data.objectEntries = (options.objects ?? [['obj-a', hours]]).map(([key, value]) => objectEntry(key, value, date));
-    data.scheduledWeekendDays = new Set(options.scheduled === false ? [] : [`1|${date}`]);
-    data.scheduledWeekendObjectLimits = new Map(options.limits ?? []);
+    data.objectDayLimits = new Map(options.limits ?? []);
     return data;
   };
 
@@ -915,17 +913,14 @@ describe('timesheet-excel.service — суббота в квоте график�
     expect(objectRow(data).dayValues.get(4)?.hours).toBe(11);
   });
 
-  it('выход сверх квоты → факт, предел не применяется', () => {
-    const data = makeQuotaData(12.4, { scheduled: false });
-    expect(employeeRow(data).dayValues.get(4)?.hours).toBe(12);
-    expect(objectRow(data).dayValues.get(4)?.hours).toBe(12);
+  it('выход сверх квоты (согласованный) → тоже не выше смены (решение 01.12.2026)', () => {
+    const data = makeQuotaData(12.4);
+    expect(employeeRow(data).dayValues.get(4)?.hours).toBe(10);
+    expect(objectRow(data).dayValues.get(4)?.hours).toBe(10);
   });
 
-  it('будний день не меняется', () => {
-    const before = makeQuotaData(11.5, { date: FRIDAY, scheduled: false });
-    const after = makeQuotaData(11.5, { date: FRIDAY });
-    expect(employeeRow(before).dayValues.get(3)?.hours).toBe(10);
-    expect(employeeRow(after).dayValues.get(3)?.hours).toBe(10);
+  it('будний день — норма дня', () => {
+    expect(employeeRow(makeQuotaData(11.5, { date: FRIDAY })).dayValues.get(3)?.hours).toBe(10);
   });
 
   it('два объекта: лимиты держат сумму строк в пределах смены', () => {
@@ -957,13 +952,13 @@ describe('timesheet-excel.service — суббота в квоте график�
     expect(objectRow(data, 'obj-a').totalHours).toBe(10);
   });
 
-  describe('праздник без вычета обеда (с 01.11.2026)', () => {
+  describe('праздник: предел — смена графика, без надбавки на обед (решение 01.12.2026)', () => {
     const inMonth = (
       date: string,
       hours: number,
-      options: { respects: boolean; scheduled: boolean; overridden?: boolean },
+      options: { respects: boolean; overridden?: boolean },
     ): IDepartmentTimesheetData => {
-      const data = makeQuotaData(hours, { date, scheduled: options.scheduled, overridden: options.overridden });
+      const data = makeQuotaData(hours, { date, overridden: options.overridden });
       data.dailySchedulesMap.get(1)!.get(date)!.respects_holidays = options.respects;
       data.mon = Number(date.slice(5, 7));
       data.calendarMonth = {
@@ -979,38 +974,34 @@ describe('timesheet-excel.service — суббота в квоте график�
     };
     const dayOf = (date: string): number => Number(date.slice(-2));
 
-    it('график «игнорирует»: предел норма + обед в строке сотрудника и объекта', () => {
-      const data = inMonth('2026-11-04', 12.4, { respects: false, scheduled: false });
-      expect(employeeRow(data).dayValues.get(4)?.hours).toBe(11);
-      expect(objectRow(data).dayValues.get(4)?.hours).toBe(11);
+    it('график «игнорирует»: праздник — рабочий день, предел норма дня в строке сотрудника и объекта', () => {
+      const data = inMonth('2026-11-04', 12.4, { respects: false });
+      expect(employeeRow(data).dayValues.get(4)?.hours).toBe(10);
+      expect(objectRow(data).dayValues.get(4)?.hours).toBe(10);
     });
 
-    it('график «игнорирует»: день без лишних часов — факт', () => {
-      const data = inMonth('2026-11-04', 11, { respects: false, scheduled: false });
-      expect(employeeRow(data).dayValues.get(4)?.hours).toBe(11);
+    it('график «игнорирует»: меньше нормы — факт', () => {
+      const data = inMonth('2026-11-04', 9.4, { respects: false });
+      expect(employeeRow(data).dayValues.get(4)?.hours).toBe(9);
     });
 
     it.each([
       ['2026-11-03', 'предпраздничный', 10],
       ['2026-11-05', 'обычный', 10],
       ['2026-06-12', 'праздник до 01.11', 10],
-    ])('%s (%s): предел прежний', (date, _label, expected) => {
-      const data = inMonth(date, 12.4, { respects: false, scheduled: false });
+    ])('%s (%s): предел — норма дня', (date, _label, expected) => {
+      const data = inMonth(date, 12.4, { respects: false });
       expect(employeeRow(data).dayValues.get(dayOf(date))?.hours).toBe(expected);
     });
 
-    it('график «учитывает», день в квоте: предел смена + обед', () => {
-      const data = inMonth('2026-11-04', 12.4, { respects: true, scheduled: true });
-      expect(employeeRow(data).dayValues.get(4)?.hours).toBe(11);
-    });
-
-    it('график «учитывает», день вне квоты: факт, без предела', () => {
-      const data = inMonth('2026-11-04', 12.4, { respects: true, scheduled: false });
-      expect(employeeRow(data).dayValues.get(4)?.hours).toBe(12);
+    it('график «учитывает»: выход в праздник — не выше смены', () => {
+      const data = inMonth('2026-11-04', 12.4, { respects: true });
+      expect(employeeRow(data).dayValues.get(4)?.hours).toBe(10);
+      expect(objectRow(data).dayValues.get(4)?.hours).toBe(10);
     });
 
     it('ручная правка выше предела — как есть', () => {
-      const data = inMonth('2026-11-04', 13, { respects: false, scheduled: false, overridden: true });
+      const data = inMonth('2026-11-04', 13, { respects: false, overridden: true });
       expect(employeeRow(data).dayValues.get(4)?.hours).toBe(13);
     });
   });

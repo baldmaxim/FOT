@@ -1128,7 +1128,7 @@ describe('buildUnified1CRows — строки по объектам и филь�
     expect(rows).toEqual([]);
   });
 
-  it('месяц до 01.10.2026: день без корректировки в файле, пустая строка с корректировкой на месте', async () => {
+  it('месяц до 01.10.2026: день без корректировки в файле (не выше смены), пустая строка с корректировкой на месте', async () => {
     const raw = await buildUnified1CRows([makeData(
       { [OLD_SUNDAY]: { hours: 10, dropped: true } },
       [{ date: OLD_SUNDAY, object: 'obj-a', hours: 10 }],
@@ -1139,7 +1139,8 @@ describe('buildUnified1CRows — строки по объектам и филь�
     )]);
 
     expect(raw).toHaveLength(1);
-    expect(raw[0].oneCRow.dayValues.get(13)?.hours).toBe(10);
+    // Смена графика 8 ч: больше графика день в файл 1С не даёт (решение 01.12.2026).
+    expect(raw[0].oneCRow.dayValues.get(13)?.hours).toBe(8);
     expect(corrected).toHaveLength(1);
     expect(corrected[0].oneCRow.totalHours).toBe(0);
   });

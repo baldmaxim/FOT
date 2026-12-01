@@ -2,8 +2,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
-import { getCorrectionCapHours, getFullDayThresholdHoursForDate, getDayNormHours } from './schedule.service.js';
-import { getHolidayLunchHours } from './holiday-lunch.util.js';
+import { getCorrectionCapHours, getFullDayThresholdHoursForDate } from './schedule.service.js';
 import type { IDepartmentTimesheetData } from './timesheet-export.service.js';
 import { isDateInEmployeeWindows } from './timesheet-day-windows.service.js';
 import type { IResolvedSchedule } from '../types/index.js';
@@ -360,11 +359,9 @@ const getDayNormForEmployeeOnDate = (
   if (!schedule) return 0;
   const [year, month, day] = dateStr.split('-').map(Number);
   const date = new Date(year, month - 1, day);
-  // Суббота/воскресенье в квоте графика: день нерабочий и норма 0, но это работа по графику — предел равен смене.
-  const limit = data.scheduledWeekendDays?.has(`${employeeId}|${dateStr}`)
-    ? getCorrectionCapHours(schedule, date, data.calendarMonth)
-    : getDayNormHours(schedule, date, data.calendarMonth);
-  return limit > 0 ? limit + getHolidayLunchHours(schedule, date, data.calendarMonth) : 0;
+  // Предел дня — смена по графику: в рабочий день норма дня (предпраздничный −1 ч), в нерабочий (выход в выходной
+  // или праздник, в квоте и сверх неё) — смена графика. Больше графика день в файл 1С не даёт (решение 01.12.2026).
+  return getCorrectionCapHours(schedule, date, data.calendarMonth);
 };
 
 const ensureOneCBodyRows = (worksheet: ExcelJS.Worksheet, lastRow: number): void => {
@@ -525,8 +522,8 @@ export const buildObjectRowsForOneC = (
         if (hasPositiveHours(hours)) {
           const dayNormHours = getDayNormForEmployeeOnDate(data, employee.id, dateStr, schedule);
           const effectiveSchedule = getEffectiveScheduleForDate(data, employee.id, dateStr, schedule);
-          // Суббота в квоте на нескольких объектах: сумма строк за день не больше смены.
-          const objectLimit = data.scheduledWeekendObjectLimits?.get(`${employee.id}|${dateStr}|${target.object_key}`);
+          // Несколько объектов за день: сумма строк не больше смены.
+          const objectLimit = data.objectDayLimits?.get(`${employee.id}|${dateStr}|${target.object_key}`);
           const roundedHours = Math.min(
             compute1CDayHours(
               hours,

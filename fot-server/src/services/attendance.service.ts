@@ -25,7 +25,7 @@ async function sqlOne<T extends import('pg').QueryResultRow = import('pg').Query
   return queryOne<T>(sql, params);
 }
 import { getTravelHoursSummaryForRange } from './skud-travel.service.js';
-import { getHolidayLunchHours, getPaidLunchMinutes } from './holiday-lunch.util.js';
+import { getPaidLunchMinutes } from './holiday-lunch.util.js';
 import { getDayNormHours, getScheduleForDate, getShiftDurationHours, isPreHoliday, isWorkingDay, needsSkudCheck } from './schedule.service.js';
 import { isScheduleBasedDate, loadScheduleBasedRanges } from './timesheet-schedule-ranges.service.js';
 import { moscowNowHms, moscowTodayIso } from '../utils/date.utils.js';
@@ -1010,8 +1010,7 @@ export async function buildAttendanceEntries(params: {
           const paidLunchMinutes = getPaidLunchMinutes(schedule, dateObject, calendarMonth);
           const baseHours = computeSummaryPaidHours(rawSummary, paidLunchMinutes);
           lunchCutByKey.set(key, roundHours(Math.max(0, paidLunchMinutes - getSummaryBreakMinutes(rawSummary)) / 60));
-          const hoursLimit = plannedHours + getHolidayLunchHours(schedule, dateObject, calendarMonth);
-          const hoursWorked = roundHours(Math.min(baseHours + travelCreditedHours, hoursLimit));
+          const hoursWorked = roundHours(Math.min(baseHours + travelCreditedHours, plannedHours));
           const isPresent = baseHours > 0 || rawSummary.first_entry !== null;
 
           if (!skudMap.has(employee.id)) {

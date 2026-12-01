@@ -2150,7 +2150,7 @@ describe('attendance.service', () => {
       });
     });
 
-    describe('праздник без вычета обеда (с 01.11.2026)', () => {
+    describe('праздник без вычета обеда на графике с галочкой «Учитывать праздники» (с 01.11.2026)', () => {
       const HOLIDAY = '2026-11-04';
       const calendarMonth = {
         holidays: [HOLIDAY, '2026-06-12'],
@@ -2158,13 +2158,14 @@ describe('attendance.service', () => {
         pre_holidays: ['2026-11-03'],
         norm_days: 20,
       } as unknown as IProductionCalendarMonth;
-      const schedule = { work_hours: 8, lunch_minutes: 60 } as unknown as IResolvedSchedule;
+      const schedule = { work_hours: 8, lunch_minutes: 60, respects_holidays: true } as unknown as IResolvedSchedule;
+      const withoutHolidays = { ...schedule, respects_holidays: false } as IResolvedSchedule;
 
-      const build = (date: string) => buildAttendanceEntries({
+      const build = (date: string, plan: IResolvedSchedule = schedule) => buildAttendanceEntries({
         employees: [{ id: 1, full_name: 'A' }],
         startDate: date,
         endDate: date,
-        dailySchedulesMap: new Map([[1, new Map([[date, schedule]])]]),
+        dailySchedulesMap: new Map([[1, new Map([[date, plan]])]]),
         calendarMonth,
         todayStr: '2026-11-05',
       });
@@ -2191,6 +2192,12 @@ describe('attendance.service', () => {
         expect(result.skudMap.get(1)?.get(date)?.hours).toBe(expected);
       });
 
+      it('без галочки праздник — обычный день: 7 ч присутствия → 6 ч (с галочкой 7 ч)', async () => {
+        setSummary(summaryOf(HOLIDAY, 420));
+        expect((await build(HOLIDAY, withoutHolidays)).entries[0].hours_worked).toBe(6);
+        expect((await build(HOLIDAY)).entries[0].hours_worked).toBe(7);
+      });
+
       it('перерыв короче обеда: в праздник вычета нет, в обычный день добирается до обеда', async () => {
         setSummary(summaryOf(HOLIDAY, 510, 30));
         expect((await build(HOLIDAY)).entries[0].hours_worked).toBe(8.5);
@@ -2214,18 +2221,24 @@ describe('attendance.service', () => {
         expect(entries[0].underwork_reason).toBeNull();
       });
 
-      it('raw-fallback: предел поднят на обед, но не выше', async () => {
+      it('raw-fallback: с галочкой обед не вычитается, но не выше смены', async () => {
         mockedState.needsSkudCheck = true;
         const rawOf = (date: string, totalMinutes: number) => new Map([[1, new Map([[date, summaryOf(date, totalMinutes) as never]])]]);
 
-        mockedState.objectAttendanceData.rawFallbackSummaries = rawOf(HOLIDAY, 540);
-        expect((await build(HOLIDAY)).entries[0].hours_worked).toBe(9);
+        mockedState.objectAttendanceData.rawFallbackSummaries = rawOf(HOLIDAY, 450);
+        expect((await build(HOLIDAY)).entries[0].hours_worked).toBe(7.5);
 
-        mockedState.objectAttendanceData.rawFallbackSummaries = rawOf(HOLIDAY, 600);
-        expect((await build(HOLIDAY)).entries[0].hours_worked).toBe(9);
+        mockedState.objectAttendanceData.rawFallbackSummaries = rawOf(HOLIDAY, 540);
+        expect((await build(HOLIDAY)).entries[0].hours_worked).toBe(8);
 
         mockedState.objectAttendanceData.rawFallbackSummaries = rawOf('2026-11-05', 540);
         expect((await build('2026-11-05')).entries[0].hours_worked).toBe(8);
+      });
+
+      it('raw-fallback: без галочки праздник — рабочий день с вычетом обеда', async () => {
+        mockedState.needsSkudCheck = true;
+        mockedState.objectAttendanceData.rawFallbackSummaries = new Map([[1, new Map([[HOLIDAY, summaryOf(HOLIDAY, 450) as never]])]]);
+        expect((await build(HOLIDAY, withoutHolidays)).entries[0].hours_worked).toBe(6.5);
       });
 
       it('чистые объекты: сумма по объектам равна дню без вычета обеда', async () => {

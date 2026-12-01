@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IProductionCalendarMonth, IResolvedSchedule } from '../types/index.js';
 
-// Настоящие fetchTimesheetData*, квота, нарезка и построитель строк 1С; мокаются БД, сборка табеля и график сотрудника.
+// Настоящие fetchTimesheetData*, нарезка и построитель строк 1С; мокаются БД, сборка табеля и график сотрудника.
 const h = vi.hoisted(() => ({
   pgQuery: vi.fn(),
   pgQueryOne: vi.fn(),
@@ -182,19 +182,24 @@ const FETCHERS: Array<[string, () => Promise<IDepartmentTimesheetData>]> = [
   ['fetchTimesheetDataForDepartment', () => fetchTimesheetDataForDepartment(MONTH, 'D1', 'FULL', 'actual', true)],
 ];
 
-describe.each(FETCHERS)('%s — выходные в квоте графика', (_name, fetchData) => {
+const OBJECT_TARGET = (key: string) => ({ object_key: key, object_id: key, object_name: key });
+const objectTotal = (data: IDepartmentTimesheetData, key: string): number => (
+  buildObjectRowsForOneC(data, OBJECT_TARGET(key))[0]?.totalHours ?? 0
+);
+
+// Решение 01.12.2026: в файле 1С день не выше смены графика — и в квоте суббот, и сверх неё; ручная правка — как внесена.
+describe.each(FETCHERS)('%s — выход в выходной не выше смены', (_name, fetchData) => {
   it('сырая суббота в квоте → до графика; часы в dataMap те же (API и версии не меняются)', async () => {
     useDb(['2026-09-05'], []);
     h.buildAttendance.mockResolvedValue(attendanceOf(1, [{ date: '2026-09-05', hours: 16.45 }]));
 
     const data = await fetchData();
 
-    expect(data.scheduledWeekendDays?.has('1|2026-09-05')).toBe(true);
     expect(data.dataMap.get(1)?.get('2026-09-05')?.hours).toBe(16.45);
     expect(dayHours(data, 5)).toBe(10);
   });
 
-  it('согласованная суббота на свободном месте режется, сверх квоты — факт', async () => {
+  it('согласованные субботы — и в квоте, и сверх неё — режутся до смены', async () => {
     useDb(['2026-09-05', '2026-09-12', '2026-09-19'], ['2026-09-12', '2026-09-19']);
     h.buildAttendance.mockResolvedValue(attendanceOf(1, [
       { date: '2026-09-05', hours: 12.2 },
@@ -206,27 +211,19 @@ describe.each(FETCHERS)('%s — выходные в квоте графика', 
 
     expect(dayHours(data, 5)).toBe(10);
     expect(dayHours(data, 12)).toBe(10);
-    expect(dayHours(data, 19)).toBe(12);
-    // Плановые субботы этой правкой не расширяются: на них держатся листок и основа «Зарплаты».
+    expect(dayHours(data, 19)).toBe(10);
+    // Плановые субботы не расширяются: на них держатся листок и основа «Зарплаты».
     expect([...(data.plannedWeekendDays ?? [])]).toEqual(['1|2026-09-05']);
   });
 
-  it('заявка без факта не занимает место настоящей субботы', async () => {
-    useDb(['2026-09-12'], ['2026-09-05', '2026-09-12', '2026-09-19']);
-    h.buildAttendance.mockResolvedValue(attendanceOf(1, [
-      { date: '2026-09-05', hours: 0, approval: 'approved' },
-      { date: '2026-09-12', hours: 12.3, approval: 'approved' },
-      { date: '2026-09-19', hours: 12.4, approval: 'approved' },
-    ]));
+  it('меньше смены — факт', async () => {
+    useDb([], ['2026-09-19']);
+    h.buildAttendance.mockResolvedValue(attendanceOf(1, [{ date: '2026-09-19', hours: 7.4, approval: 'approved' }]));
 
-    const data = await fetchData();
-
-    expect(data.scheduledWeekendDays?.has('1|2026-09-05')).toBe(false);
-    expect(dayHours(data, 12)).toBe(10);
-    expect(dayHours(data, 19)).toBe(10);
+    expect(dayHours(await fetchData(), 19)).toBe(7);
   });
 
-  it('pending и rejected квоту не занимают и часов не получают', async () => {
+  it('pending и rejected часов не получают', async () => {
     useDb(['2026-09-05', '2026-09-12'], ['2026-09-05', '2026-09-12']);
     h.buildAttendance.mockResolvedValue(attendanceOf(1, [
       { date: '2026-09-05', hours: 12, approval: 'pending' },
@@ -235,11 +232,11 @@ describe.each(FETCHERS)('%s — выходные в квоте графика', 
 
     const data = await fetchData();
 
-    expect(data.scheduledWeekendDays?.size).toBe(0);
     expect(dayHours(data, 5) ?? 0).toBe(0);
+    expect(dayHours(data, 12) ?? 0).toBe(0);
   });
 
-  it('воскресенье при квоте на субботы остаётся фактом и не занимает её', async () => {
+  it('воскресенье по заявке при квоте на субботы — тоже не выше смены', async () => {
     useDb(['2026-09-06', '2026-09-12'], ['2026-09-06', '2026-09-12']);
     h.buildAttendance.mockResolvedValue(attendanceOf(1, [
       { date: '2026-09-06', hours: 12.1, approval: 'approved' },
@@ -248,11 +245,11 @@ describe.each(FETCHERS)('%s — выходные в квоте графика', 
 
     const data = await fetchData();
 
-    expect(dayHours(data, 6)).toBe(12);
+    expect(dayHours(data, 6)).toBe(10);
     expect(dayHours(data, 12)).toBe(10);
   });
 
-  it('ручная правка занимает место, но часы не режутся', async () => {
+  it('ручная правка не режется', async () => {
     useDb([], ['2026-09-05', '2026-09-12', '2026-09-19']);
     h.buildAttendance.mockResolvedValue(attendanceOf(1, [
       { date: '2026-09-05', hours: 11, approval: 'auto_approved', status: 'manual', overridden: true },
@@ -264,10 +261,10 @@ describe.each(FETCHERS)('%s — выходные в квоте графика', 
 
     expect(dayHours(data, 5)).toBe(11);
     expect(dayHours(data, 12)).toBe(11);
-    expect(dayHours(data, 19)).toBe(12);
+    expect(dayHours(data, 19)).toBe(10);
   });
 
-  it('несколько объектов: лимиты посчитаны, нарезка их сохраняет', async () => {
+  it('несколько объектов в субботу: лимиты посчитаны, нарезка их сохраняет', async () => {
     useDb(['2026-09-05'], []);
     h.buildAttendance.mockResolvedValue(attendanceOf(1, [{ date: '2026-09-05', hours: 13 }], [
       objectEntry('2026-09-05', 'obj-a', 6),
@@ -277,12 +274,39 @@ describe.each(FETCHERS)('%s — выходные в квоте графика', 
     const data = await fetchData();
     const slice = sliceTimesheetDataByEmployees(data, [1], 'Отдел А', 'dept-a');
 
-    expect(slice.scheduledWeekendObjectLimits?.get('1|2026-09-05|obj-a')).toBe(5);
-    expect(slice.scheduledWeekendObjectLimits?.get('1|2026-09-05|obj-b')).toBe(5);
-    expect(buildObjectRowsForOneC(slice, { object_key: 'obj-b', object_id: 'obj-b', object_name: 'obj-b' })[0].totalHours).toBe(5);
+    expect(slice.objectDayLimits?.get('1|2026-09-05|obj-a')).toBe(5);
+    expect(slice.objectDayLimits?.get('1|2026-09-05|obj-b')).toBe(5);
+    expect(objectTotal(slice, 'obj-b')).toBe(5);
     // Файл по одному объекту: чужие объектные записи отфильтрованы, доля та же.
     const onlyB = { ...slice, objectEntries: slice.objectEntries.filter(entry => entry.object_key === 'obj-b') };
-    expect(buildObjectRowsForOneC(onlyB, { object_key: 'obj-b', object_id: 'obj-b', object_name: 'obj-b' })[0].totalHours).toBe(5);
+    expect(objectTotal(onlyB, 'obj-b')).toBe(5);
+  });
+
+  it('будний день на двух объектах: сумма строк не выше нормы дня', async () => {
+    useDb([], []);
+    h.buildAttendance.mockResolvedValue(attendanceOf(1, [{ date: '2026-09-07', hours: 11 }], [
+      objectEntry('2026-09-07', 'obj-a', 6),
+      objectEntry('2026-09-07', 'obj-b', 5),
+    ]));
+
+    const data = await fetchData();
+
+    expect(dayHours(data, 7)).toBe(10);
+    expect(objectTotal(data, 'obj-a') + objectTotal(data, 'obj-b')).toBe(10);
+  });
+
+  it('будний день на двух объектах в пределах нормы — не делится', async () => {
+    useDb([], []);
+    h.buildAttendance.mockResolvedValue(attendanceOf(1, [{ date: '2026-09-07', hours: 6.2 }], [
+      objectEntry('2026-09-07', 'obj-a', 3.6),
+      objectEntry('2026-09-07', 'obj-b', 2.6),
+    ]));
+
+    const data = await fetchData();
+
+    expect(data.objectDayLimits?.size).toBe(0);
+    expect(objectTotal(data, 'obj-a')).toBe(4);
+    expect(objectTotal(data, 'obj-b')).toBe(3);
   });
 
   it('несколько объектов с ручной правкой не делятся', async () => {
@@ -296,10 +320,10 @@ describe.each(FETCHERS)('%s — выходные в квоте графика', 
 
     const data = await fetchData();
 
-    expect(data.scheduledWeekendObjectLimits?.size).toBe(0);
+    expect(data.objectDayLimits?.size).toBe(0);
   });
 
-  it('полный месяц: табель второй раз не собирается', async () => {
+  it('табель собирается один раз', async () => {
     useDb(['2026-09-05'], ['2026-09-12']);
     h.buildAttendance.mockResolvedValue(attendanceOf(1, [
       { date: '2026-09-05', hours: 12 },
@@ -312,7 +336,7 @@ describe.each(FETCHERS)('%s — выходные в квоте графика', 
   });
 });
 
-describe('праздник без вычета обеда: лимиты объектов', () => {
+describe('праздник: лимиты объектов — смена, без надбавки на обед', () => {
   const NOVEMBER = '2026-11';
   const HOLIDAY_SATURDAY = '2026-11-07';
 
@@ -333,85 +357,42 @@ describe('праздник без вычета обеда: лимиты объе
   };
 
   const limitsTotal = (data: IDepartmentTimesheetData): number => (
-    (data.scheduledWeekendObjectLimits?.get(`1|${HOLIDAY_SATURDAY}|obj-a`) ?? 0)
-    + (data.scheduledWeekendObjectLimits?.get(`1|${HOLIDAY_SATURDAY}|obj-b`) ?? 0)
+    (data.objectDayLimits?.get(`1|${HOLIDAY_SATURDAY}|obj-a`) ?? 0)
+    + (data.objectDayLimits?.get(`1|${HOLIDAY_SATURDAY}|obj-b`) ?? 0)
   );
 
-  it('в праздник сумма лимитов — смена с обедом', async () => {
-    useNovember([HOLIDAY_SATURDAY]);
-    const data = await fetchTimesheetDataForEmployees(NOVEMBER, [1], 'Сводный 1С', 'FULL', 'actual', true);
-    expect(limitsTotal(data)).toBe(11);
-  });
-
-  it('в обычную субботу сумма лимитов — смена', async () => {
-    useNovember([]);
+  it.each([
+    ['праздник', [HOLIDAY_SATURDAY]],
+    ['обычная суббота', []],
+  ])('%s: сумма лимитов — смена', async (_label, holidays) => {
+    useNovember(holidays);
     const data = await fetchTimesheetDataForEmployees(NOVEMBER, [1], 'Сводный 1С', 'FULL', 'actual', true);
     expect(limitsTotal(data)).toBe(10);
   });
 });
 
-describe('выгрузка части месяца — квота считается по всему месяцу', () => {
-  const MONTH_DAYS: IDay[] = [
-    { date: '2026-09-05', hours: 12.2, approval: 'auto_approved' },
-    { date: '2026-09-12', hours: 12.3, approval: 'auto_approved' },
-    { date: '2026-09-19', hours: 12.4, approval: 'approved' },
-  ];
-
-  // Первая сборка — период выгрузки, вторая — весь месяц.
-  const mockPeriodThenMonth = (periodDays: IDay[]): void => {
-    h.buildAttendance
-      .mockResolvedValueOnce(attendanceOf(1, periodDays))
-      .mockResolvedValueOnce(attendanceOf(1, MONTH_DAYS));
-  };
-
-  it('третья суббота во второй половине остаётся фактом: первые две заняли квоту в первой', async () => {
+describe('выгрузка части месяца', () => {
+  it('согласованная суббота не выше смены, табель за весь месяц не собирается', async () => {
     useDb([], ['2026-09-05', '2026-09-12', '2026-09-19']);
-    mockPeriodThenMonth([{ date: '2026-09-19', hours: 12.4, approval: 'approved' }]);
+    h.buildAttendance.mockResolvedValue(attendanceOf(1, [{ date: '2026-09-19', hours: 12.4, approval: 'approved' }]));
 
     const data = await fetchTimesheetDataForEmployees(MONTH, [1], 'Сводный 1С', 'H2', 'actual', true);
 
-    expect(data.scheduledWeekendDays?.has('1|2026-09-19')).toBe(false);
-    expect(dayHours(data, 19)).toBe(12);
+    expect(dayHours(data, 19)).toBe(10);
+    expect(h.buildAttendance).toHaveBeenCalledTimes(1);
   });
 
-  it('те же дни в первой половине режутся', async () => {
-    useDb([], ['2026-09-05', '2026-09-12', '2026-09-19']);
-    mockPeriodThenMonth(MONTH_DAYS.slice(0, 2));
-
-    const data = await fetchTimesheetDataForDepartment(MONTH, 'D1', 'H1', 'actual', true);
-
-    expect(dayHours(data, 5)).toBe(10);
-    expect(dayHours(data, 12)).toBe(10);
-  });
-
-  it('все новые чтения идут через переданный exec, за весь месяц и только по нужным людям', async () => {
+  it('все чтения идут через переданный exec', async () => {
     const execQuery = vi.fn(async (sql: string) => ({
       rows: await dbRows([], ['2026-09-05', '2026-09-12', '2026-09-19'])(sql),
     }));
     const exec = { query: execQuery } as never;
-    mockPeriodThenMonth([{ date: '2026-09-19', hours: 12.4, approval: 'approved' }]);
+    h.buildAttendance.mockResolvedValue(attendanceOf(1, [{ date: '2026-09-19', hours: 12.4, approval: 'approved' }]));
 
     await fetchTimesheetDataForEmployees(MONTH, [1], 'Версия табеля', 'H2', 'actual', true, { exec });
 
-    expect(h.resolveSchedules).toHaveBeenLastCalledWith([{ id: 1 }], '2026-09-01', '2026-09-30', exec);
-    const monthCall = h.buildAttendance.mock.calls[1][0];
-    expect(monthCall).toMatchObject({
-      startDate: '2026-09-01',
-      endDate: '2026-09-30',
-      persistTravelSegments: false,
-      synthesizeObjectOnlyDays: true,
-    });
-    expect(monthCall.exec).toBe(exec);
+    expect(h.buildAttendance.mock.calls[0][0].exec).toBe(exec);
     expect(h.pgQuery).not.toHaveBeenCalled();
-  });
-
-  it('нет согласованных выходов в периоде → табель за месяц не собирается', async () => {
-    useDb(['2026-09-19'], []);
-    h.buildAttendance.mockResolvedValue(attendanceOf(1, [{ date: '2026-09-19', hours: 12.4 }]));
-
-    await fetchTimesheetDataForEmployees(MONTH, [1], 'Сводный 1С', 'H2', 'actual', true);
-
-    expect(h.buildAttendance).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -469,7 +450,7 @@ describe('строка по объекту следует правилу вых�
     expect(row.workedDays).toBe(3);
   });
 
-  it('выход approved и auto_approved остаётся, pending обнуляется', async () => {
+  it('выход approved и auto_approved остаётся (не выше смены), pending обнуляется', async () => {
     const row = objectRow(await loadMonth('2026-10', [
       { date: '2026-10-03', hours: 10 },
       { date: '2026-10-10', hours: 10 },
@@ -480,10 +461,10 @@ describe('строка по объекту следует правилу вых�
     ], ['2026-10-11', '2026-10-17', '2026-10-24', '2026-10-31']));
 
     expect(row.dayValues.get(11)?.hours).toBe(9);
-    expect(row.dayValues.get(17)?.hours).toBe(12);
-    expect(row.dayValues.get(24)?.hours).toBe(12);
+    expect(row.dayValues.get(17)?.hours).toBe(10);
+    expect(row.dayValues.get(24)?.hours).toBe(10);
     expect(row.dayValues.get(31)?.hours ?? 0).toBe(0);
-    expect(row.totalHours).toBe(53);
+    expect(row.totalHours).toBe(49);
   });
 
   it('графика нет, выходной определить нельзя: часы остаются', async () => {

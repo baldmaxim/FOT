@@ -6,14 +6,17 @@ import { getScheduleForDate } from './schedule.service.js';
 export const LUNCH_FREE_HOLIDAY_FROM = '2026-11-01';
 
 /**
- * Праздник без вычета обеда. Флаг графика respects_holidays здесь не проверяется намеренно:
- * правило действует на всех графиках, даже там, где праздник — обычный рабочий день.
+ * Праздник без вычета обеда — только на графике с галочкой «Учитывать праздники РФ»
+ * (respects_holidays). Без галочки праздник — обычный день, обед вычитается по обычным правилам.
+ * Флаг проверяется здесь, а не через isHoliday: schedule.service в тестах часто замокан без него.
+ * Предел часов дня от этого не растёт: больше смены по графику день не даёт (решение 01.12.2026).
  */
 export const isLunchFreeHoliday = (
   date: Date,
+  schedule: IResolvedSchedule,
   calendar: IProductionCalendarMonth | null,
 ): boolean => {
-  if (!calendar) return false;
+  if (!calendar || schedule.respects_holidays !== true) return false;
   const iso = formatDateToISO(date);
   if (iso < LUNCH_FREE_HOLIDAY_FROM) return false;
   return Boolean(calendar.holidays?.includes(iso) || calendar.mandatory_holidays?.includes(iso));
@@ -25,19 +28,5 @@ export const getPaidLunchMinutes = (
   date: Date,
   calendar: IProductionCalendarMonth | null,
 ): number => (
-  isLunchFreeHoliday(date, calendar) ? 0 : getScheduleForDate(schedule, date).lunch_minutes
-);
-
-/**
- * На сколько часов поднять предел по графику в такой праздник. Норма и work_hours хранятся
- * за вычетом обеда, поэтому без этой надбавки невычтенный час срезался бы пределом.
- */
-export const getHolidayLunchHours = (
-  schedule: IResolvedSchedule,
-  date: Date,
-  calendar: IProductionCalendarMonth | null,
-): number => (
-  isLunchFreeHoliday(date, calendar)
-    ? Math.max(0, getScheduleForDate(schedule, date).lunch_minutes || 0) / 60
-    : 0
+  isLunchFreeHoliday(date, schedule, calendar) ? 0 : getScheduleForDate(schedule, date).lunch_minutes
 );

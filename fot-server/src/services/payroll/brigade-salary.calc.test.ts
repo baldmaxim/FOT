@@ -121,7 +121,7 @@ describe('countedMinutesForDay', () => {
     expect(counted).toEqual({ error: 'no_schedule' });
   });
 
-  describe('праздник без вычета обеда (с 01.11.2026)', () => {
+  describe('праздник: предел — смена графика, без надбавки на обед (решение 01.12.2026)', () => {
     const lunchSchedule: IResolvedSchedule = { ...schedule, lunch_minutes: 60, respects_holidays: false };
     const november: IProductionCalendarMonth = {
       ...calendar,
@@ -134,12 +134,12 @@ describe('countedMinutesForDay', () => {
       return 'error' in result ? result.error : result.minutes;
     };
 
-    it('«игнорирует», рабочий день: предел норма + обед', () => {
-      expect(counted('2026-11-04', day({ hours: 12 }))).toBe(660);
+    it('«игнорирует», рабочий день: предел — норма дня', () => {
+      expect(counted('2026-11-04', day({ hours: 12 }))).toBe(600);
     });
 
-    it('«учитывает», нерабочий день: предел смена + обед', () => {
-      expect(counted('2026-11-04', day({ hours: 12 }), { ...lunchSchedule, respects_holidays: true })).toBe(660);
+    it('«учитывает», нерабочий день: предел — смена', () => {
+      expect(counted('2026-11-04', day({ hours: 12 }), { ...lunchSchedule, respects_holidays: true })).toBe(600);
     });
 
     it('обычный день — предел прежний', () => {

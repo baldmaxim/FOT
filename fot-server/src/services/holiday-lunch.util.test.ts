@@ -8,7 +8,7 @@ vi.mock('../config/postgres.js', () => ({
 }));
 
 import type { IProductionCalendarMonth, IResolvedSchedule } from '../types/index.js';
-import { getHolidayLunchHours, getPaidLunchMinutes, isLunchFreeHoliday } from './holiday-lunch.util.js';
+import { getPaidLunchMinutes, isLunchFreeHoliday } from './holiday-lunch.util.js';
 
 const schedule = (over: Partial<IResolvedSchedule> = {}): IResolvedSchedule => ({
   schedule_id: 's-1',
@@ -59,23 +59,29 @@ describe('isLunchFreeHoliday', () => {
     ['2026-06-12', false, 'праздник до начала правила'],
     ['2026-11-03', false, 'предпраздничный день'],
     ['2026-11-05', false, 'обычный день'],
-  ])('%s → %s (%s)', (iso, expected) => {
-    expect(isLunchFreeHoliday(at(iso), calendar())).toBe(expected);
+  ])('галочка «Учитывать праздники»: %s → %s (%s)', (iso, expected) => {
+    expect(isLunchFreeHoliday(at(iso), schedule(), calendar())).toBe(expected);
   });
 
-  it('обязательный праздник тоже считается', () => {
+  it('без галочки праздник — обычный день', () => {
+    expect(isLunchFreeHoliday(at('2026-11-04'), schedule({ respects_holidays: false }), calendar())).toBe(false);
+  });
+
+  it('обязательный праздник: с галочкой — без вычета, без галочки — с вычетом', () => {
     const value = calendar({ holidays: [], mandatory_holidays: ['2026-11-04'] });
-    expect(isLunchFreeHoliday(at('2026-11-04'), value)).toBe(true);
+    expect(isLunchFreeHoliday(at('2026-11-04'), schedule(), value)).toBe(true);
+    expect(isLunchFreeHoliday(at('2026-11-04'), schedule({ respects_holidays: false }), value)).toBe(false);
   });
 
   it('без календаря праздника нет', () => {
-    expect(isLunchFreeHoliday(at('2026-11-04'), null)).toBe(false);
+    expect(isLunchFreeHoliday(at('2026-11-04'), schedule(), null)).toBe(false);
   });
 });
 
 describe('getPaidLunchMinutes', () => {
-  it.each([[true], [false]])('праздник: обед не вычитается при respects_holidays=%s', (respects) => {
-    expect(getPaidLunchMinutes(schedule({ respects_holidays: respects }), at('2026-11-04'), calendar())).toBe(0);
+  it('праздник: с галочкой обед не вычитается, без галочки — обед графика', () => {
+    expect(getPaidLunchMinutes(schedule(), at('2026-11-04'), calendar())).toBe(0);
+    expect(getPaidLunchMinutes(schedule({ respects_holidays: false }), at('2026-11-04'), calendar())).toBe(60);
   });
 
   it('обычный день и праздник до начала правила — обед графика', () => {
@@ -88,19 +94,5 @@ describe('getPaidLunchMinutes', () => {
       day_overrides: { 4: { work_start: '09:00', work_end: '18:00', work_hours: 8.5, lunch_minutes: 30 } },
     } as unknown as Partial<IResolvedSchedule>);
     expect(getPaidLunchMinutes(value, at('2026-11-05'), calendar())).toBe(30);
-  });
-});
-
-describe('getHolidayLunchHours', () => {
-  it('в праздник — обед дня в часах', () => {
-    expect(getHolidayLunchHours(schedule(), at('2026-11-04'), calendar())).toBe(1);
-    expect(getHolidayLunchHours(schedule({ lunch_minutes: 30 }), at('2026-11-04'), calendar())).toBe(0.5);
-    expect(getHolidayLunchHours(schedule({ lunch_minutes: 0 }), at('2026-11-04'), calendar())).toBe(0);
-  });
-
-  it('в обычный день и до начала правила — ноль', () => {
-    expect(getHolidayLunchHours(schedule(), at('2026-11-05'), calendar())).toBe(0);
-    expect(getHolidayLunchHours(schedule(), at('2026-06-12'), calendar())).toBe(0);
-    expect(getHolidayLunchHours(schedule(), at('2026-11-04'), null)).toBe(0);
   });
 });

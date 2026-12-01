@@ -15,7 +15,6 @@
  * КТУ выше 2,2, доля без часов) — конфликт объекта: долей на нём нет ни у кого, частичных сумм не бывает.
  */
 import type { IProductionCalendarMonth, IResolvedSchedule } from '../../types/index.js';
-import { getHolidayLunchHours } from '../holiday-lunch.util.js';
 import { getDayNormHours, isWorkingDay } from '../schedule.service.js';
 
 /** День табеля так, как он лежит в редакции (timesheet_versions.payload) и в живом dataMap. */
@@ -81,12 +80,11 @@ export const countedMinutesForDay = (
   if (!schedule) return { error: 'no_schedule' };
 
   const localDate = toLocalDate(date);
-  const holidayLunchHours = getHolidayLunchHours(schedule, localDate, calendar);
   if (!isWorkingDay(schedule, localDate, calendar)) {
     if (day.corrected) return { minutes: factMinutes };
-    return { minutes: Math.min(factMinutes, hoursToMinutes(schedule.work_hours + holidayLunchHours)) };
+    return { minutes: Math.min(factMinutes, hoursToMinutes(schedule.work_hours)) };
   }
-  return { minutes: Math.min(factMinutes, hoursToMinutes(getDayNormHours(schedule, localDate, calendar) + holidayLunchHours)) };
+  return { minutes: Math.min(factMinutes, hoursToMinutes(getDayNormHours(schedule, localDate, calendar))) };
 };
 
 /** Весы объектов дня в сотых часа: только положительные, ключи по порядку. */
