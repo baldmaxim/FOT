@@ -230,4 +230,24 @@ describe('appendPayrollColumnFilters', () => {
     appendPayrollColumnFilters(excluded, [], { status: 'fired' }, { exclude: 'name' });
     expect(excluded).toEqual([]);
   });
+
+  it('«Только уволенные» за месяцы «Расчётов» — дата увольнения в них, месяцы своим параметром', () => {
+    const where: string[] = [];
+    const params: unknown[] = ['x'];
+    appendPayrollColumnFilters(where, params, { status: 'fired' }, { firedMonths: ['2026-10-01'] });
+    expect(params).toEqual(['x', ['2026-10-01']]);
+    expect(where).toHaveLength(1);
+    expect(where[0]).toMatch(/employment_status = 'fired' AND dismissal_date IS NOT NULL/);
+    expect(where[0]).toMatch(/date_trunc\('month', dismissal_date::date\)::date = ANY\(\$2::date\[\]\)/);
+
+    // Без галочки месяцы не нужны; exclude name снимает и с месяцами.
+    const none: unknown[] = [];
+    appendPayrollColumnFilters([], none, {}, { firedMonths: ['2026-10-01'] });
+    expect(none).toEqual([]);
+    const excluded: string[] = [];
+    const excludedParams: unknown[] = [];
+    appendPayrollColumnFilters(excluded, excludedParams, { status: 'fired' }, { exclude: 'name', firedMonths: ['2026-10-01'] });
+    expect(excluded).toEqual([]);
+    expect(excludedParams).toEqual([]);
+  });
 });

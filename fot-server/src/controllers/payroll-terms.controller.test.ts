@@ -1332,6 +1332,17 @@ describe('payrollTermsController.columnValues', () => {
     expectPlaceholdersMatch(sql, params);
   });
 
+  it('«Только уволенные» в вариантах «Расчётов» — уволенные в выбранных месяцах', async () => {
+    await payrollTermsController.columnValues(makeReq({
+      query: { column: 'position', paid_months: '2026-10', cf: JSON.stringify({ status: 'fired' }) },
+    } as Partial<AuthenticatedRequest>), makeRes());
+
+    const [sql, params] = pgQuery.mock.calls[0] as unknown as [string, unknown[]];
+    const match = sql.match(/date_trunc\('month', dismissal_date::date\)::date = ANY\(\$(\d+)::date\[\]\)/);
+    expect(params[Number(match?.[1]) - 1]).toEqual(['2026-10-01']);
+    expectPlaceholdersMatch(sql, params);
+  });
+
   it('суммы упорядочены по числу, поиск по значениям экранируется', async () => {
     await payrollTermsController.columnValues(makeReq({
       query: { column: 'salary', value_q: '4_5' },
@@ -1506,6 +1517,33 @@ describe('payrollTermsController.list: «К выплате» и «Удержан
     // Курсор и фильтры — свои параметры перед месяцами.
     expect(params).toContain('Бухгалтерия');
     expect(params).toContainEqual(['Монтажник']);
+    expectPlaceholdersMatch(sql, params);
+  });
+
+  it('«Только уволенные» за месяц — уволенные в нём: свой параметр месяцев, номера сходятся', async () => {
+    await payrollTermsController.list(makeReq({
+      query: { cf: JSON.stringify({ status: 'fired' }), paid_months: '2026-10' },
+    } as Partial<AuthenticatedRequest>), makeRes());
+
+    const { sql, params } = lastListCall();
+    const match = sql.match(/date_trunc\('month', dismissal_date::date\)::date = ANY\(\$(\d+)::date\[\]\)/);
+    expect(match).not.toBeNull();
+    const firedIndex = Number(match?.[1]) - 1;
+    // Свой массив — до курсора и месяцев сумм: месяцы в params дважды, условие смотрит на свой.
+    expect(params[firedIndex]).toEqual(['2026-10-01']);
+    expect(params[params.length - 2]).toEqual(['2026-10-01']);
+    expect(firedIndex).toBeLessThan(params.length - 2);
+    expectPlaceholdersMatch(sql, params);
+  });
+
+  it('«Только уволенные» за весь период — прежнее условие по статусу', async () => {
+    await payrollTermsController.list(makeReq({
+      query: { cf: JSON.stringify({ status: 'fired' }), paid_months: 'all' },
+    } as Partial<AuthenticatedRequest>), makeRes());
+
+    const { sql, params } = lastListCall();
+    expect(sql).toMatch(/employment_status = 'fired'/);
+    expect(sql).not.toMatch(/dismissal_date::date/);
     expectPlaceholdersMatch(sql, params);
   });
 

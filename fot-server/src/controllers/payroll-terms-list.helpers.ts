@@ -156,7 +156,10 @@ const columnFiltersSchema = z.object({
   text: z.object({ name: z.string().max(MAX_TEXT_LENGTH).optional() }).strict().optional(),
   /** Галочка «Только ГПХ» в окне фильтра «Сотрудник» (миграция 352): колонка is_gph, см. appendPayrollColumnFilters. */
   contract: z.literal('gph').optional(),
-  /** Галочка «Только уволенные» там же, только в «Расчётах» (уволенные есть только в их выборке): employment_status scoped. */
+  /**
+   * Галочка «Только уволенные» там же, только в «Расчётах» (уволенные есть только в их выборке): уволенные с датой увольнения
+   * в выбранных месяцах (appendPayrollColumnFilters, firedMonths).
+   */
   status: z.literal('fired').optional(),
 }).strict();
 
@@ -186,9 +189,13 @@ export function appendPayrollColumnFilters(
   whereParts: string[],
   params: unknown[],
   filters: IPayrollColumnFilters,
-  options: { exclude?: PayrollFilterColumn } = {},
+  options: {
+    exclude?: PayrollFilterColumn;
+    /** Первые числа месяцев «Расчётов» (YYYY-MM-DD): «Только уволенные» — уволенные в них. Нет — любой уволенный. */
+    firedMonths?: string[];
+  } = {},
 ): void {
-  const { exclude } = options;
+  const { exclude, firedMonths } = options;
 
   for (const column of PAYROLL_VALUE_FILTER_COLUMNS) {
     const list = filters.values?.[column];
@@ -216,8 +223,15 @@ export function appendPayrollColumnFilters(
     whereParts.push('is_gph');
   }
 
-  // Уволенные — те же, что с подписью «Уволен» под ФИО: employment_status колонка scoped.
+  // Уволенные в выбранных месяцах: за октябрь — уволенные 01.10–31.10, без работавших в октябре и уволенных позже
+  // и без уволенных раньше с выплатами за октябрь. employment_status и dismissal_date (текст YYYY-MM-DD) — колонки scoped.
   if (filters.status === 'fired' && exclude !== 'name') {
-    whereParts.push("employment_status = 'fired'");
+    if (firedMonths) {
+      params.push(firedMonths);
+      whereParts.push(`(employment_status = 'fired' AND dismissal_date IS NOT NULL
+         AND date_trunc('month', dismissal_date::date)::date = ANY($${params.length}::date[]))`);
+    } else {
+      whereParts.push("employment_status = 'fired'");
+    }
   }
 }

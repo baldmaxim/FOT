@@ -686,7 +686,9 @@ const resolvePayrollFioMode = async (
   if (!fio || fio.fuzzy.length === 0) return 'exact';
   const params = baseParams.slice(0, 8);
   const whereParts: string[] = [];
-  appendPayrollColumnFilters(whereParts, params, filters, { exclude: options.exclude });
+  appendPayrollColumnFilters(whereParts, params, filters, {
+    exclude: options.exclude, firedMonths: options.workedIn?.months,
+  });
   appendCalcFilters(whereParts, params, options.calcFilters);
   let calcMonthsParam: string | undefined;
   if (options.workedIn) {
@@ -850,7 +852,7 @@ const list = async (req: AuthenticatedRequest, res: Response): Promise<void> => 
     params.push(parsed.page_size, offset, legacyAfter?.name ?? null, legacyAfter?.id ?? null);
 
     const whereParts: string[] = [];
-    appendPayrollColumnFilters(whereParts, params, filtersResult.filters);
+    appendPayrollColumnFilters(whereParts, params, filtersResult.filters, { firedMonths: workedIn?.months });
     appendCalcFilters(whereParts, params, calc.filters);
     if (parsed.employee_id !== undefined) {
       params.push(parsed.employee_id);
@@ -993,7 +995,7 @@ const columnValues = async (req: AuthenticatedRequest, res: Response): Promise<v
       exclude: column, workedIn, contractMonths, calcFilters: calc.filters,
     });
     const whereParts: string[] = [];
-    appendPayrollColumnFilters(whereParts, params, filtersResult.filters, { exclude: column });
+    appendPayrollColumnFilters(whereParts, params, filtersResult.filters, { exclude: column, firedMonths: workedIn?.months });
     appendCalcFilters(whereParts, params, calc.filters);
     let calcMonthsParam: string | undefined;
     if (workedIn) {
