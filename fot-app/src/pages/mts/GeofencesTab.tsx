@@ -195,6 +195,8 @@ export const GeofencesTab: FC = () => {
       setPendingRing(null);
       setPendingName('');
       setSelectedId(g.id);
+      // Открытой карточке — имя новой зоны, а не черновик предыдущей (иначе «Сохранить имя» переименует).
+      setRenameDraft(name);
       setFeedback({ ok: true, msg: `Геозона «${name}» создана` });
     } catch (e) {
       setFeedback({ ok: false, msg: errText(e, 'Не удалось создать (нужен 2FA)') });
@@ -206,7 +208,10 @@ export const GeofencesTab: FC = () => {
     setFeedback(null);
     try {
       await deleteMutation.mutateAsync(g.id);
-      if (selectedId === g.id) setSelectedId(null);
+      if (selectedId === g.id) {
+        setSelectedId(null);
+        setRenameDraft('');
+      }
       if (editingGeometryId === g.id) { setEditingGeometryId(null); setEditedRing(null); }
       setFeedback({ ok: true, msg: 'Удалено' });
     } catch (e) {
