@@ -3205,8 +3205,10 @@ export const TimesheetPage: FC = () => {
             // «Просмотр табеля»: корректировки видны и такой роли — только на чтение.
             hideCorrectionTab={!canEditTimesheet && !modalViewOnly}
             allowAttachmentsOnCreate
-            // «Файлы дня»: файл/фото к дню без корректировки — только кадровый админ и админ.
-            showDayFiles={canManageAsHrAdmin('/timesheet-hr')}
+            // «Файлы дня»: файл/фото к дню без корректировки — кадровый админ, админ и табельщица
+            // с правкой табеля (у сотрудника «только просмотр» — нет). Сервер гардит так же.
+            showDayFiles={canManageAsHrAdmin('/timesheet-hr')
+              || (isTimekeeperRole && canEditPage('/timesheet') && !modalViewOnly)}
             viewOnly={modalViewOnly}
             onDelete={
               modalViewOnly ? undefined

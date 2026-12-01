@@ -1,8 +1,9 @@
 import { Router, type NextFunction, type Response } from 'express';
-import { requirePageAccess } from '../middleware/auth.js';
+import { requireAnyPageAccess } from '../middleware/auth.js';
 import { acceptMemoFile } from '../middleware/blacklistMemoUpload.js';
 import { noStore } from '../middleware/noStore.js';
-import { canManageAsHrAdmin } from '../services/access-control.service.js';
+import { canManageAsHrAdmin, resolveEffectivePageAccess } from '../services/access-control.service.js';
+import { isTimekeeper } from '../services/timekeeper-scope.service.js';
 import { timesheetDayFilesController } from '../controllers/timesheet-day-files.controller.js';
 import type { AuthenticatedRequest } from '../types/index.js';
 
@@ -13,27 +14,34 @@ const router = Router();
 // загрузки список, снятый при открытии окна: файл «не прикреплялся», и его грузили по 2–3 раза.
 router.use(noStore);
 
-// «Файлы дня» видит и ведёт только кадровый админ (и системный админ). Гард стоит ДО приёма
-// файла: без права 25 МБ не читаются в память.
-const requireHrAdmin = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+// «Файлы дня» ведут кадровый админ (и системный админ) и табельщица с правкой табеля; остальным
+// ролям с правкой табеля — 403. Сотрудник — только из скоупа (canWriteEmployeeInScope в контроллере).
+// Гард стоит ДО приёма файла: без права 25 МБ не читаются в память.
+const requireDayFilesAccess = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     if (await canManageAsHrAdmin(req, '/timesheet-hr')) {
       next();
       return;
     }
-    res.status(403).json({ success: false, error: 'Файлы дня доступны только кадровому админу' });
+    if (isTimekeeper(req) && (await resolveEffectivePageAccess(req, '/timesheet', 'edit'))) {
+      next();
+      return;
+    }
+    res.status(403).json({ success: false, error: 'Файлы дня доступны кадровому админу и табельщице' });
   } catch (err) {
     next(err);
   }
 };
 
+const DAY_FILES_PAGES = ['/timesheet-hr', '/timesheet'];
+
 // GET /api/timesheet/day-files?employee_id=&work_date=
-router.get('/', requirePageAccess('/timesheet-hr', 'view'), requireHrAdmin, timesheetDayFilesController.list);
+router.get('/', requireAnyPageAccess(DAY_FILES_PAGES, 'view'), requireDayFilesAccess, timesheetDayFilesController.list);
 
 // POST /api/timesheet/day-files (multipart `file` + `employee_id` + `work_date`)
-router.post('/', requirePageAccess('/timesheet-hr', 'edit'), requireHrAdmin, acceptMemoFile, timesheetDayFilesController.upload);
+router.post('/', requireAnyPageAccess(DAY_FILES_PAGES, 'edit'), requireDayFilesAccess, acceptMemoFile, timesheetDayFilesController.upload);
 
 // DELETE /api/timesheet/day-files/:documentId
-router.delete('/:documentId', requirePageAccess('/timesheet-hr', 'edit'), requireHrAdmin, timesheetDayFilesController.remove);
+router.delete('/:documentId', requireAnyPageAccess(DAY_FILES_PAGES, 'edit'), requireDayFilesAccess, timesheetDayFilesController.remove);
 
 export default router;

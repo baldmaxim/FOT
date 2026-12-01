@@ -3,15 +3,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import express, { type Response } from 'express';
 import request from 'supertest';
 
-const { scopeMock, hrAdminMock } = vi.hoisted(() => ({
+const { scopeMock, hrAdminMock, pageAccessMock, anyPageAccessMock } = vi.hoisted(() => ({
   scopeMock: vi.fn(async () => true),
   hrAdminMock: vi.fn(async () => true),
+  pageAccessMock: vi.fn(async () => true),
+  anyPageAccessMock: vi.fn(() => (_req: unknown, _res: unknown, next: () => void) => next()),
 }));
 vi.mock('../services/data-scope.service.js', () => ({ canWriteEmployeeInScope: scopeMock }));
-vi.mock('../services/access-control.service.js', () => ({ canManageAsHrAdmin: hrAdminMock }));
-vi.mock('../middleware/auth.js', () => ({
-  requirePageAccess: () => (_req: unknown, _res: unknown, next: () => void) => next(),
+vi.mock('../services/access-control.service.js', () => ({
+  canManageAsHrAdmin: hrAdminMock,
+  resolveEffectivePageAccess: pageAccessMock,
 }));
+vi.mock('../middleware/auth.js', () => ({ requireAnyPageAccess: anyPageAccessMock }));
 
 const { r2Mock } = vi.hoisted(() => ({
   r2Mock: {
@@ -50,6 +53,9 @@ vi.mock('../services/timesheet-day-files.service.js', () => ({
 import { timesheetDayFilesController } from './timesheet-day-files.controller.js';
 import dayFilesRouter from '../routes/timesheet-day-files.routes.js';
 
+// Права страниц роутер берёт при импорте — снимок до vi.clearAllMocks() в beforeEach.
+const ROUTE_PAGE_ACCESS_CALLS = anyPageAccessMock.mock.calls.map(call => [...call]);
+
 type ResMock = Response & { statusCode: number; body: unknown };
 const makeRes = (): ResMock => {
   const res = {} as ResMock;
@@ -79,6 +85,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   scopeMock.mockResolvedValue(true);
   hrAdminMock.mockResolvedValue(true);
+  pageAccessMock.mockResolvedValue(true);
   r2Mock.isEnabledAsync.mockResolvedValue(true);
   svc.employeeExists.mockResolvedValue(true);
   svc.findSameDayFile.mockResolvedValue(null);
@@ -247,15 +254,81 @@ describe('timesheetDayFilesController.remove', () => {
 });
 
 describe('маршруты /day-files', () => {
-  const makeApp = () => {
+  const makeApp = (user: Record<string, unknown> = { id: 'hr-user' }) => {
     const app = express();
     app.use((req, _res, next) => {
-      (req as unknown as { user: unknown }).user = { id: 'hr-user' };
+      (req as unknown as { user: unknown }).user = user;
       next();
     });
     app.use('/day-files', dayFilesRouter);
     return app;
   };
+
+  const TIMEKEEPER = { id: 'tk-user', role_code: 'timekeeper' };
+
+  const postFile = (app: express.Express) => request(app)
+    .post('/day-files')
+    .field('employee_id', '10')
+    .field('work_date', '2026-10-18')
+    .attach('file', Buffer.from('%PDF-1.4'), { filename: 'a.pdf', contentType: 'application/pdf' });
+
+  it('права страниц: просмотр — /timesheet-hr или /timesheet, загрузка и удаление — правка одной из них', () => {
+    expect(ROUTE_PAGE_ACCESS_CALLS).toEqual([
+      [['/timesheet-hr', '/timesheet'], 'view'],
+      [['/timesheet-hr', '/timesheet'], 'edit'],
+      [['/timesheet-hr', '/timesheet'], 'edit'],
+    ]);
+  });
+
+  it('табельщица с правкой табеля: список и загрузка', async () => {
+    hrAdminMock.mockResolvedValue(false);
+    svc.listDayFiles.mockResolvedValue([]);
+    svc.createDayFile.mockResolvedValue({ file: CREATED, created: true });
+
+    const list = await request(makeApp(TIMEKEEPER)).get('/day-files?employee_id=10&work_date=2026-10-18');
+    expect(list.status).toBe(200);
+
+    const res = await postFile(makeApp(TIMEKEEPER));
+    expect(res.status).toBe(200);
+    expect(pageAccessMock).toHaveBeenCalledWith(expect.anything(), '/timesheet', 'edit');
+    expect(svc.createDayFile.mock.calls[0][0]).toMatchObject({ employeeId: 10, uploadedBy: 'tk-user' });
+    expect(scopeMock).toHaveBeenCalledWith(expect.anything(), 10);
+  });
+
+  it('табельщица удаляет файл дня своего сотрудника', async () => {
+    hrAdminMock.mockResolvedValue(false);
+    svc.loadDayFileLink.mockResolvedValue({ employeeId: 10, workDate: '2026-10-18' });
+    svc.deleteDayFile.mockResolvedValue({ deleted: true, r2Key: 'documents/10/key.pdf', fileName: 'a.pdf' });
+    const res = await request(makeApp(TIMEKEEPER)).delete('/day-files/501');
+    expect(res.status).toBe(200);
+    expect(svc.deleteDayFile).toHaveBeenCalledWith(501);
+  });
+
+  it('табельщица: сотрудник не из её скоупа → 403, файл не сохраняется', async () => {
+    hrAdminMock.mockResolvedValue(false);
+    scopeMock.mockResolvedValue(false);
+    const res = await postFile(makeApp(TIMEKEEPER));
+    expect(res.status).toBe(403);
+    expect(r2Mock.uploadObject).not.toHaveBeenCalled();
+    expect(svc.createDayFile).not.toHaveBeenCalled();
+  });
+
+  it('табельщица без правки табеля → 403', async () => {
+    hrAdminMock.mockResolvedValue(false);
+    pageAccessMock.mockResolvedValue(false);
+    const res = await postFile(makeApp(TIMEKEEPER));
+    expect(res.status).toBe(403);
+    expect(svc.createDayFile).not.toHaveBeenCalled();
+  });
+
+  it('другая роль с правкой табеля (не табельщица) → 403', async () => {
+    hrAdminMock.mockResolvedValue(false);
+    const manager = makeApp({ id: 'mgr-user', role_code: 'manager' });
+    expect((await postFile(manager)).status).toBe(403);
+    expect((await request(manager).get('/day-files?employee_id=10&work_date=2026-10-18')).status).toBe(403);
+    expect(svc.createDayFile).not.toHaveBeenCalled();
+    expect(svc.listDayFiles).not.toHaveBeenCalled();
+  });
 
   it('без права кадрового админа → 403, файл не принимается', async () => {
     hrAdminMock.mockResolvedValue(false);
