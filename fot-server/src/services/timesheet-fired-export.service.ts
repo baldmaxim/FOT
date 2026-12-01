@@ -4,6 +4,7 @@ import { firedHiddenSql } from './timesheet-fired-cutoff.service.js';
 
 // Вкладка «Уволенные» в «Табели HR». С 01.09.2026 уволенный в месяце увольнения не попадает в общий
 // «Единый файл для 1С» (firedEligibleSql) — его дни до увольнения выгружаются отсюда отдельным файлом.
+// Сотрудников «Подрядных организаций» на вкладке нет (решение 01.12.2026).
 
 export interface IFiredInMonthEmployee {
   employee_id: number;
@@ -13,8 +14,6 @@ export interface IFiredInMonthEmployee {
   /** Отдел, откуда уволен (уволенный сейчас сидит в «Уволенных»). */
   department_id: string;
   department_name: string;
-  /** Отдел увольнения — в разделе «Подрядные организации»: по умолчанию в файл не отмечается. */
-  is_contractor: boolean;
 }
 
 interface IFiredRow {
@@ -64,7 +63,8 @@ const collator = new Intl.Collator('ru');
 
 /**
  * Уволенные в месяце, начинающемся monthStart ('YYYY-MM-01'), в пределах доступных отделов
- * (скоуп — по отделу увольнения). Без определившегося отдела в список не попадают.
+ * (скоуп — по отделу увольнения). Без определившегося отдела и из «Подрядных организаций»
+ * (раздел — как в выгрузке сотрудников, вместе с закрытыми организациями) в список не попадают.
  */
 export async function listFiredInMonth(
   monthStart: string,
@@ -82,13 +82,13 @@ export async function listFiredInMonth(
     const departmentId = row.department_id;
     if (!departmentId) continue;
     if (allowed && !allowed.has(departmentId)) continue;
+    if (placer.place(departmentId).section === 'contractors') continue;
     result.push({
       employee_id: Number(row.employee_id),
       full_name: row.full_name,
       dismissal_date: row.dismissal_date,
       department_id: departmentId,
       department_name: placer.byId.get(departmentId)?.name ?? '',
-      is_contractor: placer.place(departmentId).section === 'contractors',
     });
   }
   return result.sort((a, b) => collator.compare(a.full_name, b.full_name) || a.employee_id - b.employee_id);

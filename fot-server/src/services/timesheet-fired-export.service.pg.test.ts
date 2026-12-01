@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 // Список вкладки «Уволенные» на настоящем PostgreSQL: уволенные в месяце (с 01.09.2026 их нет в общем
-// «Едином 1С»), отдел — из события увольнения, подрядчики помечены. Запускается только при FOT_TEST_PG_URL.
+// «Едином 1С»), отдел — из события увольнения, без «Подрядных организаций». Запускается только при FOT_TEST_PG_URL.
 
 const PG_URL = process.env.FOT_TEST_PG_URL;
 const SCHEMA = 'fired_export_list_test';
@@ -41,7 +41,7 @@ const CONTRACTOR_ORG = '00000000-0000-0000-0000-0000000000c1';
 const ARCHIVE = '00000000-0000-0000-0000-0000000000a1';
 
 const SU10_FIRED = 1;       // два события на дату: позднее — без отдела
-const CONTRACTOR = 2;       // уволен из закрытой подрядной организации
+const CONTRACTOR = 2;       // уволен из закрытой подрядной организации — на вкладке его нет
 const FIRED_OCTOBER = 3;
 const ACTIVE = 4;
 const ARCHIVED = 5;
@@ -127,24 +127,15 @@ describe.skipIf(!PG_URL)('уволенные в месяце для вкладк
     await pg.pool?.end();
   });
 
-  it('ноябрь — только уволенные в месяце, с отделом увольнения и признаком подрядчика', async () => {
+  it('ноябрь — только уволенные в месяце, с отделом увольнения, без подрядчиков', async () => {
     const list = await listFiredInMonth('2026-11-01', 'all');
     expect(list).toEqual([
-      {
-        employee_id: CONTRACTOR,
-        full_name: 'Алиев Али',
-        dismissal_date: '2026-11-10',
-        department_id: CONTRACTOR_ORG,
-        department_name: 'ЭНТЕР КОНСТРАКШН ООО',
-        is_contractor: true,
-      },
       {
         employee_id: SU10_FIRED,
         full_name: 'Борисов Борис',
         dismissal_date: '2026-11-05',
         department_id: BRIGADE,
         department_name: 'бр.Тестовая',
-        is_contractor: false,
       },
       {
         employee_id: FALLBACK,
@@ -152,7 +143,6 @@ describe.skipIf(!PG_URL)('уволенные в месяце для вкладк
         dismissal_date: '2026-11-15',
         department_id: BRIGADE,
         department_name: 'бр.Тестовая',
-        is_contractor: false,
       },
     ]);
   });
@@ -160,7 +150,8 @@ describe.skipIf(!PG_URL)('уволенные в месяце для вкладк
   it('скоуп отделов — по отделу увольнения', async () => {
     const list = await listFiredInMonth('2026-11-01', [BRIGADE]);
     expect(list.map(item => item.employee_id)).toEqual([SU10_FIRED, FALLBACK]);
-    expect(await listFiredInMonth('2026-11-01', [CONTRACTOR_ORG])).toHaveLength(1);
+    // Подрядная организация в доступе — всё равно пусто: подрядчиков на вкладке нет.
+    expect(await listFiredInMonth('2026-11-01', [CONTRACTOR_ORG])).toEqual([]);
     expect(await listFiredInMonth('2026-11-01', [BRIGADE_2])).toEqual([]);
   });
 

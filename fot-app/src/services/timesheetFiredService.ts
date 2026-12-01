@@ -8,8 +8,6 @@ export interface IFiredInMonthEmployee {
   dismissal_date: string;
   department_id: string;
   department_name: string;
-  /** Отдел увольнения — в «Подрядных организациях»: по умолчанию в файл не отмечается. */
-  is_contractor: boolean;
 }
 
 interface IListResponse {

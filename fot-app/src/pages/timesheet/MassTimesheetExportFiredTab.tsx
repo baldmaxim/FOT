@@ -42,7 +42,7 @@ interface IMassTimesheetExportFiredTabProps {
 
 /**
  * «Уволенные»: уволенные в месяце (с 01.09.2026 их нет в общем «Едином файле для 1С») и единый файл по
- * выбранным. При открытии месяца отмечены все, кроме подрядчиков.
+ * выбранным. Подрядных организаций в списке нет; при открытии месяца отмечены все.
  */
 export const MassTimesheetExportFiredTab: FC<IMassTimesheetExportFiredTabProps> = ({
   year,
@@ -70,7 +70,7 @@ export const MassTimesheetExportFiredTab: FC<IMassTimesheetExportFiredTabProps> 
     if (!data || isCurrentSelection) return;
     onSelectionChange({
       month: monthStr,
-      ids: new Set(data.filter(employee => !employee.is_contractor).map(employee => employee.employee_id)),
+      ids: new Set(data.map(employee => employee.employee_id)),
       departmentId: '',
     });
   }, [data, isCurrentSelection, monthStr, onSelectionChange]);

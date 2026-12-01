@@ -42,13 +42,12 @@ import { exportTimesheetFiredUnified, listTimesheetFired } from './timesheet-fir
 const BRIGADE = '00000000-0000-0000-0000-0000000000b1';
 const OTHER = '00000000-0000-0000-0000-0000000000b2';
 
-const fired = (employeeId: number, departmentId: string, isContractor = false) => ({
+const fired = (employeeId: number, departmentId: string) => ({
   employee_id: employeeId,
   full_name: `Сотрудник ${employeeId}`,
   dismissal_date: '2026-11-05',
   department_id: departmentId,
   department_name: 'бр.Тестовая',
-  is_contractor: isContractor,
 });
 
 const makeRes = () => {
@@ -79,7 +78,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.accessible.mockResolvedValue('all');
   h.monthAllowed.mockReturnValue(true);
-  h.listFired.mockResolvedValue([fired(1, BRIGADE), fired(2, BRIGADE), fired(3, OTHER, true)]);
+  h.listFired.mockResolvedValue([fired(1, BRIGADE), fired(2, BRIGADE), fired(3, OTHER)]);
   h.supervisors.mockResolvedValue(new Set<number>());
   h.buildUnified.mockResolvedValue({
     buffer: Buffer.from('xlsx'),
