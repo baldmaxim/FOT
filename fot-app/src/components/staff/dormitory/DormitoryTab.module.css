@@ -17,8 +17,9 @@
 }
 
 /*
- * Вкладки и один выбор месяца на все три: на телефоне месяц — строкой под вкладками (у вкладок своя линия), с 769px —
- * справа от вкладок, линия — у всей строки.
+ * Вкладки и один выбор месяцев на все три: на телефоне — строкой под вкладками (у вкладок своя линия), с 769px —
+ * справа от вкладок, линия — у всей строки. Кнопка выбора (MonthsPicker) — в виде прежнего селекта месяца: рамка и
+ * фон поля; селектор с .tabsRow специфичнее компактного .trigger самого MonthsPicker.
  */
 .tabsRow {
   flex: 0 0 auto;
@@ -28,11 +29,14 @@
 }
 .tabsRow .tabsInRow { margin-bottom: 8px; }
 
-.monthSelect {
+.tabsRow .monthsPicker {
   box-sizing: border-box;
   align-self: flex-start;
+  gap: 8px;
   min-width: 180px;
+  max-width: 100%;
   min-height: 44px;
+  margin: 0;
   padding: 0 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -41,9 +45,10 @@
   font-family: inherit;
   font-size: 16px;
   font-weight: 500;
+  transition: background-color 150ms ease-out;
 }
-.monthSelect:hover:not(:disabled) { background: var(--bg-secondary); }
-.monthSelect:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tabsRow .monthsPicker:hover:not(:disabled) { border-color: var(--border); background: var(--bg-secondary); }
+.tabsRow .monthsPicker:focus-visible { border-color: var(--border); outline: 2px solid var(--accent); outline-offset: 1px; }
 
 @media (min-width: 769px) {
   .tabsRow {
@@ -53,7 +58,7 @@
     border-bottom: 1px solid var(--border);
   }
   .tabsRow .tabsInRow { flex: 1 1 auto; min-width: 0; margin-bottom: 0; border-bottom: none; }
-  .monthSelect { align-self: center; min-height: 36px; font-size: 14px; }
+  .tabsRow .monthsPicker { flex: 0 1 auto; align-self: center; max-width: 360px; min-height: 36px; font-size: 14px; }
 }
 
 /* ФИО — ссылкой на карточку: две строки, как текст ячейки; тап-цель — вся ячейка по высоте строки. */
@@ -244,5 +249,6 @@
 @media (prefers-reduced-motion: reduce) {
   .toggle,
   .monthButton,
-  .filesButton { transition: none; }
+  .filesButton,
+  .tabsRow .monthsPicker { transition: none; }
 }

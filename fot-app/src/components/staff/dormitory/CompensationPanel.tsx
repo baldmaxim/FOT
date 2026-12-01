@@ -11,14 +11,14 @@ import {
   dormitoryService,
   type ICompensationMonthRow,
 } from '../../../services/dormitoryService';
-import { getMonthLabel } from '../../../utils/calendarUtils';
 import { formatDate } from '../../../utils/formatMoney';
+import { compensationMonthRows, compensationRowKey, housingPeriodLabel } from '../../../utils/housingMonths';
 import {
   buildCompensationArchiveExport,
   buildCompensationExport,
   COMPENSATION_ARCHIVE_COLUMNS,
-  COMPENSATION_COLUMNS,
   compensationArchiveRows,
+  compensationColumns,
   compensationTone,
   compensationTotals,
   dismissedTone,
@@ -28,19 +28,20 @@ import {
 } from '../../../utils/housingTables';
 import { moscowTodayIso } from '../../../utils/moscowDate';
 import { parseOneOf } from '../../../utils/sessionState';
-import type { ITableView } from '../../../utils/tableView';
+import type { IRegistryRowGroup, ITableView } from '../../../utils/tableView';
 import { RegistryPanel } from '../../ui/registry/RegistryPanel';
 import { CompensationFilesModal } from './CompensationFilesModal';
 import { CompensationPauseModal, type CompensationPauseAction } from './CompensationPauseModal';
 import styles from './DormitoryTab.module.css';
 import { DormitoryStayModal } from './DormitoryStayModal';
 import { useEmployeeCardCell } from './useEmployeeCardCell';
+import { useHousingMonthQueries } from './useHousingMonthQueries';
 
 interface ICompensationPanelProps {
   canEdit: boolean;
-  /** Выбранный месяц (YYYY-MM) — общий выбор вкладок «Проживания». */
-  month: string;
-  /** Возврат из карточки сотрудника — сюда (вкладка и месяц). */
+  /** Выбранные месяцы (YYYY-MM) — общий выбор вкладок «Проживания». */
+  months: string[];
+  /** Возврат из карточки сотрудника — сюда (вкладка и месяцы). */
   cardBackPath: string;
   onChanged: () => void;
 }
@@ -67,11 +68,13 @@ const PAUSE_LABELS: Record<CompensationPauseAction, string> = {
   resume: 'Возобновить или завершить компенсацию…',
 };
 
-const rowKey = (row: ICompensationMonthRow): number => row.id;
 const rowName = (row: ICompensationMonthRow): string => row.full_name;
 const archiveKey = (row: ICompensationArchiveRow): number => row.id;
 const archiveName = (row: ICompensationArchiveRow): string => row.full_name;
 const BY_END: ITableView = { sort: 'check_out', dir: 'desc', filters: {} };
+
+/** Несколько месяцев: строки сотрудника подряд, ФИО — один раз (отдел и должность — на конец каждого месяца). */
+const BY_EMPLOYEE: IRegistryRowGroup<ICompensationMonthRow> = { key: row => row.employee_id, columns: ['full_name'] };
 
 type CompensationMode = 'list' | 'archive';
 const parseMode = parseOneOf<CompensationMode>(['list', 'archive']);
@@ -84,27 +87,28 @@ const parseMode = parseOneOf<CompensationMode>(['list', 'archive']);
  * «Зарплата» (630 ₽/день); уволенные подсвечены (галочка «Уволенные» скрывает), в бригаде — жёлтым. С правом правки —
  * «Добавить сотрудника», клик по строке и ✎ (даты, «Обновление документов», комментарий, файлы, «Приостановить…» /
  * «Возобновить…»), галочка «Приостановлена», 🗑 — ошибочная запись (с днями в закрытых месяцах сервер не удалит).
- * 📎N — файлы сотрудника на просмотр. «Архив» (24.11.2026) — компенсации, закончившиеся в выбранном месяце (без
+ * 📎N — файлы сотрудника на просмотр. «Архив» (24.11.2026) — компенсации, закончившиеся в выбранных месяцах (без
  * приостановленных), только просмотр.
+ * Несколько месяцев (01.12.2026): строка = сотрудник × месяц — документ каждого месяца подряд, столбец «Месяц», ФИО
+ * один раз на сотрудника, «Итого» — за период; дни и сумма — те же, что за месяц один. Месяцы грузятся по одному.
  */
-export const CompensationPanel: FC<ICompensationPanelProps> = ({ canEdit, month, cardBackPath, onChanged }) => {
+export const CompensationPanel: FC<ICompensationPanelProps> = ({ canEdit, months, cardBackPath, onChanged }) => {
   const toast = useToast();
   const cardCell = useEmployeeCardCell<ICompensationMonthRow>(cardBackPath);
   const [editor, setEditor] = useState<Editor>(null);
-  const [busyId, setBusyId] = useState<number | null>(null);
-  const [year, monthNumber] = month.split('-').map(Number);
-  const monthLabel = getMonthLabel(year, monthNumber);
+  // Ключ строки (запись:месяц): запись с паузой есть в нескольких месяцах.
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const monthLabel = housingPeriodLabel(months);
   const today = moscowTodayIso();
+  const multiMonth = months.length > 1;
+  const columns = useMemo(() => compensationColumns(multiMonth), [multiMonth]);
 
   const [mode, setMode] = useSessionState<CompensationMode>('housing.compensation.mode', 'list', { parse: parseMode });
   const archive = mode === 'archive';
 
-  const query = useQuery({
-    queryKey: [...DORMITORY_COMPENSATION_KEY, month],
-    queryFn: ({ signal }) => dormitoryService.listCompensation(month, signal),
-    staleTime: 0,
-    enabled: !archive,
-  });
+  // Прежний запрос за каждый месяц (кэш помесячный), месяцы — по одному: расчёт месяца тяжёлый.
+  const query = useHousingMonthQueries(DORMITORY_COMPENSATION_KEY, months, dormitoryService.listCompensation, !archive);
+  const rows = useMemo(() => (query.results ? compensationMonthRows(query.results) : undefined), [query.results]);
   const archiveQuery = useQuery({
     queryKey: DORMITORY_ALL_STAYS_KEY,
     queryFn: ({ signal }) => dormitoryService.list(signal),
@@ -112,8 +116,8 @@ export const CompensationPanel: FC<ICompensationPanelProps> = ({ canEdit, month,
     enabled: archive,
   });
   const archiveRows = useMemo(
-    () => (archiveQuery.data ? compensationArchiveRows(archiveQuery.data, month, today) : undefined),
-    [archiveQuery.data, month, today],
+    () => (archiveQuery.data ? compensationArchiveRows(archiveQuery.data, months, today) : undefined),
+    [archiveQuery.data, months, today],
   );
   const archiveCardCell = useEmployeeCardCell<ICompensationArchiveRow>(cardBackPath);
 
@@ -132,7 +136,7 @@ export const CompensationPanel: FC<ICompensationPanelProps> = ({ canEdit, month,
         <input
           type="checkbox"
           checked={checked}
-          disabled={!canEdit || action === null || busyId !== null}
+          disabled={!canEdit || action === null || busyKey !== null}
           onChange={() => { if (action) setEditor({ mode: 'pause', stay: row, action }); }}
           aria-label={`${checked ? 'Возобновить' : 'Приостановить'} компенсацию: ${row.full_name}`}
         />
@@ -158,16 +162,16 @@ export const CompensationPanel: FC<ICompensationPanelProps> = ({ canEdit, month,
   const listCells = { ...cardCell, paused_from: pausedCell, files: filesCell };
 
   const remove = async (row: ICompensationMonthRow) => {
-    if (busyId !== null) return;
+    if (busyKey !== null) return;
     if (!window.confirm(`Удалить компенсацию: ${row.full_name}, с ${formatDate(row.check_in)}? Окончание ставят в ✎.`)) return;
-    setBusyId(row.id);
+    setBusyKey(compensationRowKey(row));
     try {
       await dormitoryService.remove(row.id);
       onChanged();
     } catch (err) {
       toast.error(err instanceof ApiError && err.message ? err.message : 'Не удалось удалить');
     } finally {
-      setBusyId(null);
+      setBusyKey(null);
     }
   };
 
@@ -215,14 +219,16 @@ export const CompensationPanel: FC<ICompensationPanelProps> = ({ canEdit, month,
   return (
     <>
       <RegistryPanel
-        key="list"
+        // Другие столбцы («Месяц») — заново; сортировка, фильтры и поиск — из sessionStorage (viewKey).
+        key={multiMonth ? 'list-months' : 'list'}
         label={`Компенсация аренды — ${monthLabel}`}
-        columns={COMPENSATION_COLUMNS}
-        rows={query.data}
+        columns={columns}
+        rows={rows}
         isLoading={query.isLoading}
         isError={query.isError}
-        onRetry={() => { void query.refetch(); }}
-        rowKey={rowKey}
+        onRetry={query.retry}
+        rowKey={compensationRowKey}
+        {...(multiMonth ? { groupRows: BY_EMPLOYEE } : {})}
         rowLabel={rowName}
         searchText={rowName}
         fioSearch
@@ -233,14 +239,14 @@ export const CompensationPanel: FC<ICompensationPanelProps> = ({ canEdit, month,
         isDismissed={isDismissedStay}
         cellRenderers={listCells}
         totals={compensationTotals}
-        buildExport={buildCompensationExport(monthLabel)}
+        buildExport={buildCompensationExport(monthLabel, columns)}
         sendExport={dormitoryService.exportTable}
         onAdd={canEdit ? () => setEditor({ mode: 'add' }) : undefined}
         onEdit={canEdit ? row => setEditor({ mode: 'edit', stay: row }) : undefined}
         // Клик по строке — то же окно, что ✎ (26.11.2026).
         onRowClick={canEdit ? row => setEditor({ mode: 'edit', stay: row }) : undefined}
         onDelete={canEdit ? row => { void remove(row); } : undefined}
-        busyKey={busyId}
+        busyKey={busyKey}
         rowTone={row => compensationTone(row, today)}
       />
 

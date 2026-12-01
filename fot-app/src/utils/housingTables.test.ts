@@ -5,10 +5,12 @@ import {
   APARTMENT_ARCHIVE_COLUMNS,
   apartmentTitle,
   buildCompensationExport,
+  closedInAnyMonth,
   closedInMonth,
   COMPENSATION_ARCHIVE_COLUMNS,
   COMPENSATION_COLUMNS,
   compensationArchiveRows,
+  compensationColumns,
   compensationTone,
   compensationTotals,
   dismissedTone,
@@ -19,10 +21,11 @@ import {
   housingBackPath,
   housingMonthOptions,
   livesOn,
-  parseSavedHousingMonth,
+  parseSavedHousingMonths,
   pausedFromOf,
   readHousingReturn,
   stripHousingReturn,
+  touchesAnyMonth,
   touchesMonth,
 } from './housingTables';
 
@@ -146,7 +149,7 @@ describe('«Проживание»: архив за месяц, «Возобно
     const resumed = stay({ id: 11, kind: 'apartment', check_in: '2026-10-20', check_out: '2026-11-15', resumed_from_id: 10 });
     const pausedNow = stay({ id: 12, kind: 'apartment', check_in: '2026-09-01', check_out: '2026-11-05', suspended: true });
     const dormitory = stay({ id: 13, check_out: '2026-11-03' });
-    const rows = compensationArchiveRows([paused, resumed, pausedNow, dormitory], '2026-11', '2026-11-24');
+    const rows = compensationArchiveRows([paused, resumed, pausedNow, dormitory], ['2026-11'], '2026-11-24');
     expect(rows.map(row => [row.id, row.compensation_start])).toEqual([[11, '2026-09-01']]);
     expect(COMPENSATION_ARCHIVE_COLUMNS.find(column => column.key === 'check_in')!.text(rows[0])).toBe('01.09.2026');
     expect(APARTMENT_ARCHIVE_COLUMNS.map(column => column.label)).toEqual(
@@ -154,26 +157,36 @@ describe('«Проживание»: архив за месяц, «Возобно
     );
   });
 
-  it('сохранённый месяц — только в том календарном месяце, когда выбран; потом — текущий', () => {
+  it('сохранённые месяцы — только в том календарном месяце, когда выбраны; потом — текущий', () => {
     const options = housingMonthOptions('2026-11');
-    expect(parseSavedHousingMonth({ month: '2026-10', savedIn: '2026-11' }, '2026-11', options))
-      .toEqual({ month: '2026-10', savedIn: '2026-11' });
+    expect(parseSavedHousingMonths({ months: ['2026-11', '2026-09', '2026-11'], savedIn: '2026-11' }, '2026-11', options))
+      .toEqual({ months: ['2026-09', '2026-11'], savedIn: '2026-11' });
     // Вкладку открыли уже в декабре — выбор ноября не действует.
-    expect(parseSavedHousingMonth({ month: '2026-10', savedIn: '2026-11' }, '2026-12', housingMonthOptions('2026-12'))).toBeNull();
-    expect(parseSavedHousingMonth({ month: '2025-01', savedIn: '2026-11' }, '2026-11', options)).toBeNull();
-    expect(parseSavedHousingMonth('2026-10', '2026-11', options)).toBeNull();
+    expect(parseSavedHousingMonths({ months: ['2026-10'], savedIn: '2026-11' }, '2026-12', housingMonthOptions('2026-12'))).toBeNull();
+    expect(parseSavedHousingMonths({ months: ['2025-01'], savedIn: '2026-11' }, '2026-11', options)).toBeNull();
+    expect(parseSavedHousingMonths({ months: ['2026-10', 5], savedIn: '2026-11' }, '2026-11', options)).toBeNull();
+    expect(parseSavedHousingMonths({ months: [], savedIn: '2026-11' }, '2026-11', options)).toBeNull();
+    expect(parseSavedHousingMonths({ months: null, savedIn: '2026-11' }, '2026-11', options)).toBeNull();
+    // Прежняя форма (один месяц) — не наша.
+    expect(parseSavedHousingMonths({ month: '2026-10', savedIn: '2026-11' }, '2026-11', options)).toBeNull();
+    expect(parseSavedHousingMonths('2026-10', '2026-11', options)).toBeNull();
   });
 
-  it('адрес возврата: вкладка, месяц, окно квартиры — читается один раз и убирается, чужие параметры целы', () => {
-    const path = housingBackPath('apartment', '2026-11', 7);
-    expect(path).toBe('/staff-control?tab=dormitory&housing=apartment&month=2026-11&apartment=7');
+  it('адрес возврата: вкладка, месяцы, окно квартиры — читается один раз и убирается, чужие параметры целы', () => {
+    const path = housingBackPath('apartment', ['2026-11', '2026-09'], 7);
+    expect(path).toBe('/staff-control?tab=dormitory&housing=apartment&months=2026-09,2026-11&apartment=7');
     const params = new URLSearchParams(path.split('?')[1]);
-    expect(readHousingReturn(params)).toEqual({ housing: 'apartment', month: '2026-11', apartment: 7 });
-    expect(readHousingReturn(new URLSearchParams('tab=roster&housing=dormitory'))).toEqual({ housing: null, month: null, apartment: null });
+    expect(readHousingReturn(params)).toEqual({ housing: 'apartment', months: ['2026-09', '2026-11'], apartment: 7 });
+    expect(housingBackPath('dormitory', ['2026-11'])).toBe('/staff-control?tab=dormitory&housing=dormitory&months=2026-11');
+    // Прежний адрес (?month=) — один месяц.
+    expect(readHousingReturn(new URLSearchParams('tab=dormitory&housing=compensation&month=2026-10')).months).toEqual(['2026-10']);
+    expect(readHousingReturn(new URLSearchParams('tab=roster&housing=dormitory'))).toEqual({ housing: null, months: null, apartment: null });
+    expect(readHousingReturn(new URLSearchParams('tab=dormitory&months=')).months).toBeNull();
     expect(readHousingReturn(new URLSearchParams('tab=dormitory&apartment=abc')).apartment).toBeNull();
 
     params.set('q', 'Иванов');
     expect(stripHousingReturn(params)?.toString()).toBe('q=%D0%98%D0%B2%D0%B0%D0%BD%D0%BE%D0%B2');
+    expect(stripHousingReturn(new URLSearchParams('tab=dormitory&month=2026-10&q=1'))?.toString()).toBe('q=1');
     expect(stripHousingReturn(new URLSearchParams('q=1'))).toBeNull();
   });
 });
@@ -208,7 +221,44 @@ describe('«Компенсация аренды»: «Обновление док
 
   it('архив: «Начало» — справочное первой записи цепочки, если есть', () => {
     const ended = stay({ id: 20, kind: 'apartment', check_in: '2026-11-01', since_on: '2023-04-19', check_out: '2026-11-20' });
-    expect(compensationArchiveRows([ended], '2026-11', '2026-11-26').map(item => item.compensation_start)).toEqual(['2023-04-19']);
+    expect(compensationArchiveRows([ended], ['2026-11'], '2026-11-26').map(item => item.compensation_start)).toEqual(['2023-04-19']);
+  });
+});
+
+describe('«Проживание»: несколько месяцев (01.12.2026)', () => {
+  it('жил хоть день в любом из месяцев; выехал в любом из них — «Архив»', () => {
+    const september = { check_in: '2026-09-01', check_out: '2026-10-01' };
+    expect(touchesAnyMonth(september, ['2026-09', '2026-11'])).toBe(true);
+    expect(touchesAnyMonth(september, ['2026-10', '2026-11'])).toBe(false);
+    expect(touchesAnyMonth({ check_in: '2026-12-01', check_out: null }, ['2026-11'])).toBe(false);
+    const today = '2026-12-01';
+    expect(closedInAnyMonth({ check_out: '2026-10-15' }, ['2026-09', '2026-10'], today)).toBe(true);
+    expect(closedInAnyMonth({ check_out: '2026-10-15' }, ['2026-09', '2026-11'], today)).toBe(false);
+    expect(closedInAnyMonth({ check_out: null }, ['2026-09', '2026-10'], today)).toBe(false);
+  });
+
+  it('архив компенсации за два месяца — закончившиеся в любом из них', () => {
+    const october = stay({ id: 30, kind: 'apartment', check_in: '2026-09-01', check_out: '2026-10-20' });
+    const november = stay({ id: 31, kind: 'apartment', check_in: '2026-09-01', check_out: '2026-11-10' });
+    const september = stay({ id: 32, kind: 'apartment', check_in: '2026-09-01', check_out: '2026-09-15' });
+    expect(compensationArchiveRows([october, november, september], ['2026-10', '2026-11'], '2026-12-01').map(row => row.id))
+      .toEqual([30, 31]);
+  });
+
+  it('«Месяц» — только при нескольких месяцах, сразу после «Сотрудника»; в xlsx — те же столбцы', () => {
+    expect(compensationColumns(false)).toBe(COMPENSATION_COLUMNS);
+    const withMonth = compensationColumns(true);
+    expect(withMonth.map(column => column.label).slice(0, 3)).toEqual(['Сотрудник', 'Месяц', 'Должность']);
+    expect(withMonth).toHaveLength(COMPENSATION_COLUMNS.length + 1);
+    const row: ICompensationMonthRow = {
+      ...stay({ kind: 'apartment' }), month: '2026-09', month_amount: '18900.00', worked_days: 21, weekend_days: 9,
+    };
+    const month = withMonth[1];
+    expect(month.text(row)).toBe('Сентябрь 2026');
+    expect(month.sortValue(row)).toBe('2026-09');
+    const snapshot = buildCompensationExport('Сентябрь 2026 — ноябрь 2026', withMonth)([row]);
+    expect(snapshot.columns.map(column => column.label).slice(0, 3)).toEqual(['№', 'Сотрудник', 'Месяц']);
+    expect(buildCompensationExport('Ноябрь 2026')([]).columns.map(column => column.label)).not.toContain('Месяц');
   });
 });
 

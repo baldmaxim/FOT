@@ -10,18 +10,18 @@ import {
   type IApartmentResident,
   type ICompanyApartment,
 } from '../../../services/dormitoryService';
-import { getMonthLabel } from '../../../utils/calendarUtils';
+import { housingPeriodLabel } from '../../../utils/housingMonths';
 import {
   APARTMENT_ARCHIVE_COLUMNS,
   APARTMENT_COLUMNS,
   apartmentTitle,
   buildApartmentArchiveExport,
   buildApartmentsExport,
-  closedInMonth,
+  closedInAnyMonth,
   dismissedTone,
   housingBackPath,
   isDismissedStay,
-  touchesMonth,
+  touchesAnyMonth,
 } from '../../../utils/housingTables';
 import { parseOneOf } from '../../../utils/sessionState';
 import type { ITableView } from '../../../utils/tableView';
@@ -35,8 +35,8 @@ interface IApartmentsPanelProps {
   canEdit: boolean;
   /** Подсказки общежитий — для «Переселить» из квартиры в общежитие. */
   addresses: readonly string[];
-  /** Выбранный месяц (YYYY-MM): жильцы, поиск и «Архив» — за него. */
-  month: string;
+  /** Выбранные месяцы (YYYY-MM): жильцы, поиск и «Архив» — за них (хоть день в любом). */
+  months: string[];
   /** Возврат из карточки сотрудника в окно квартиры (?apartment=): открыть его, если квартира есть в списке. */
   initialOpenedId: number | null;
   onChanged: () => void;
@@ -56,18 +56,17 @@ const BY_CHECK_OUT: ITableView = { sort: 'check_out', dir: 'desc', filters: {} }
  * Вкладка «Квартира» (миграция 371) — как «Учёт квартир» 1С: строка — служебная квартира (общий № на всех её жильцов),
  * столбцы №, Квартиры, Комнат, Мест, Цена, Оплачено по. Клик по строке — жильцы и история квартиры. Поиск — по адресу
  * и ФИО жильцов. С правом правки — «Добавить квартиру», ✎, 🗑 (только квартира без жильцов и истории). «Архив»
- * (24.11.2026) — выехавшие в выбранном месяце из всех квартир, только просмотр.
+ * (24.11.2026) — выехавшие в выбранных месяцах из всех квартир, только просмотр.
  */
-export const ApartmentsPanel: FC<IApartmentsPanelProps> = ({ canEdit, addresses, month, initialOpenedId, onChanged }) => {
+export const ApartmentsPanel: FC<IApartmentsPanelProps> = ({ canEdit, addresses, months, initialOpenedId, onChanged }) => {
   const toast = useToast();
   const [editor, setEditor] = useState<Editor>(null);
   const [openedId, setOpenedId] = useState<number | null>(initialOpenedId);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [mode, setMode] = useSessionState<ApartmentsMode>('housing.apartments.mode', 'list', { parse: parseMode });
   const archive = mode === 'archive';
-  const [year, monthNumber] = month.split('-').map(Number);
-  const monthLabel = getMonthLabel(year, monthNumber);
-  const archiveCardCell = useEmployeeCardCell<IApartmentResident>(housingBackPath('apartment', month));
+  const monthLabel = housingPeriodLabel(months);
+  const archiveCardCell = useEmployeeCardCell<IApartmentResident>(housingBackPath('apartment', months));
 
   const query = useQuery({
     queryKey: DORMITORY_APARTMENTS_KEY,
@@ -87,19 +86,19 @@ export const ApartmentsPanel: FC<IApartmentsPanelProps> = ({ canEdit, addresses,
     return map;
   }, [data]);
 
-  /** «Архив»: жильцы служебных квартир, выехавшие в выбранном месяце. */
+  /** «Архив»: жильцы служебных квартир, выехавшие в выбранных месяцах. */
   const archiveRows = useMemo(
-    () => (data ? data.residents.filter(resident => resident.apartment_id && closedInMonth(resident, month, data.today)) : undefined),
-    [data, month],
+    () => (data ? data.residents.filter(resident => resident.apartment_id && closedInAnyMonth(resident, months, data.today)) : undefined),
+    [data, months],
   );
 
-  /** Поиск: адрес, пометка и ФИО живших в месяце — «Гладкая» найдёт Ляпидевского 12-58. */
+  /** Поиск: адрес, пометка и ФИО живших в выбранных месяцах — «Гладкая» найдёт Ляпидевского 12-58. */
   const searchText = useCallback((apartment: ICompanyApartment): string => {
     const names = (residentsByApartment.get(apartment.id) ?? [])
-      .filter(resident => touchesMonth(resident, month))
+      .filter(resident => touchesAnyMonth(resident, months))
       .map(resident => resident.full_name);
     return [apartmentTitle(apartment), ...names].join(' ');
-  }, [month, residentsByApartment]);
+  }, [months, residentsByApartment]);
 
   // Квартиры с этим id нет (удалили, нет доступа) — окно не открывается.
   const opened = openedId === null ? null : data?.apartments.find(apartment => apartment.id === openedId) ?? null;
@@ -199,8 +198,8 @@ export const ApartmentsPanel: FC<IApartmentsPanelProps> = ({ canEdit, addresses,
           apartment={opened}
           residents={residentsByApartment.get(opened.id) ?? []}
           today={data.today}
-          month={month}
-          cardBackPath={housingBackPath('apartment', month, opened.id)}
+          months={months}
+          cardBackPath={housingBackPath('apartment', months, opened.id)}
           apartments={data.apartments}
           addresses={addresses}
           canEdit={canEdit}

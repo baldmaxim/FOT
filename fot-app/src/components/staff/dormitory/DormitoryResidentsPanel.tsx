@@ -1,5 +1,4 @@
 import { useId, useMemo, useState, type FC } from 'react';
-import { useQuery } from '@tanstack/react-query';
 
 import { ApiError } from '../../../api/client';
 import { useToast } from '../../../contexts/ToastContext';
@@ -9,17 +8,17 @@ import {
   dormitoryService,
   type IDormitoryResident,
 } from '../../../services/dormitoryService';
-import { getMonthLabel } from '../../../utils/calendarUtils';
 import { formatDate } from '../../../utils/formatMoney';
+import { housingPeriodLabel, mergeMonthResidents } from '../../../utils/housingMonths';
 import {
   buildDormitoryArchiveExport,
   buildDormitoryResidentsExport,
-  closedInMonth,
+  closedInAnyMonth,
   dismissedTone,
   DORMITORY_ARCHIVE_COLUMNS,
   dormitoryResidentColumns,
   isDismissedStay,
-  touchesMonth,
+  touchesAnyMonth,
 } from '../../../utils/housingTables';
 import { parseOneOf, parseString } from '../../../utils/sessionState';
 import type { ITableView } from '../../../utils/tableView';
@@ -30,13 +29,14 @@ import { DormitoryStayModal } from './DormitoryStayModal';
 import styles from './DormitoryTab.module.css';
 import { StayMoveModal } from './StayMoveModal';
 import { useEmployeeCardCell } from './useEmployeeCardCell';
+import { useHousingMonthQueries } from './useHousingMonthQueries';
 
 interface IDormitoryResidentsPanelProps {
   canEdit: boolean;
   addresses: readonly string[];
-  /** Выбранный месяц (YYYY-MM): в таблице — жившие в нём хоть день. */
-  month: string;
-  /** Возврат из карточки сотрудника — сюда (вкладка и месяц). */
+  /** Выбранные месяцы (YYYY-MM): в таблице — жившие хоть день в любом из них. */
+  months: string[];
+  /** Возврат из карточки сотрудника — сюда (вкладка и месяцы). */
   cardBackPath: string;
   onChanged: () => void;
 }
@@ -60,48 +60,46 @@ const BY_CHECK_OUT: ITableView = { sort: 'check_out', dir: 'desc', filters: {} }
 const sameAddress = (a: string | null, b: string): boolean => (a ?? '').trim().toLowerCase() === b.trim().toLowerCase();
 
 /**
- * Вкладка «Общежитие» (миграция 371) — как отчёт 1С «Проживающие в общежитии последний вход (СКД)»: за выбранный месяц
- * — все, кто жил в нём хоть день; селект общежития (с числом живших в месяце; «Все общежития» — плюс столбец
+ * Вкладка «Общежитие» (миграция 371) — как отчёт 1С «Проживающие в общежитии последний вход (СКД)»: за выбранные
+ * месяцы — все, кто жил хоть день в любом из них (сведения записи — за самый поздний такой месяц, mergeMonthResidents);
+ * селект общежития (с числом живших в выбранных месяцах; «Все общежития» — плюс столбец
  * «Общежитие»), поиск по ФИО — по всем; №, Подразделение организации, Сотрудник (ссылка на карточку), Дата въезда,
  * Дата выезда, Паспорт (полный — с правкой «Реквизитов» или «Проживания»), Крайний проход (до конца месяца), Крайний проход на объекте,
  * Начальник участка, Комментарий; ширина столбцов — как в Excel. «Архив» (24.11.2026, было «История» — все
- * закончившиеся) — выехавшие в выбранном месяце, с комментарием. «История взысканий» (миграция 378) — отдельный список
+ * закончившиеся) — выехавшие в выбранных месяцах, с комментарием. «История взысканий» (миграция 378) — отдельный список
  * и «Чёрный список» пропусков. «Справочник» — справочник общежитий (миграция 377): при заселении и переселении
  * общежитие выбирают из него. С правом правки — «Заселить» (с комментарием и предупреждением о взысканиях), клик по
  * строке и ✎ (даты, выезд, комментарий, «Переселить в другое общежитие…»), 🗑 — ошибочная запись. Уволенные подсвечены, галочка
  * «Уволенные» в фильтре «Сотрудника» их скрывает. Режим, общежитие, поиск и фильтры переживают уход в карточку.
  */
 export const DormitoryResidentsPanel: FC<IDormitoryResidentsPanelProps> = ({
-  canEdit, addresses, month, cardBackPath, onChanged,
+  canEdit, addresses, months, cardBackPath, onChanged,
 }) => {
   const toast = useToast();
   const selectId = useId();
   const [savedPlace, setPlace] = useSessionState<string>('housing.dormitory.place', ALL, { parse: parseString });
   const [mode, setMode] = useSessionState<ResidentsMode>('housing.dormitory.mode', 'current', { parse: parseMode });
   const archive = mode === 'archive';
-  const [year, monthNumber] = month.split('-').map(Number);
-  const monthLabel = getMonthLabel(year, monthNumber);
+  const monthLabel = housingPeriodLabel(months);
   const [directoryOpen, setDirectoryOpen] = useState(false);
   const [editor, setEditor] = useState<Editor>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
 
-  const query = useQuery({
-    queryKey: [...DORMITORY_RESIDENTS_KEY, month],
-    queryFn: ({ signal }) => dormitoryService.listResidents(month, signal),
-    staleTime: 0,
-  });
+  // Прежний запрос за каждый месяц (кэш помесячный), месяцы — по одному.
+  const query = useHousingMonthQueries(DORMITORY_RESIDENTS_KEY, months, dormitoryService.listResidents);
+  const data = useMemo(() => (query.results ? mergeMonthResidents(query.results) : undefined), [query.results]);
   const cardCell = useEmployeeCardCell<IDormitoryResident>(cardBackPath);
-  const today = query.data?.today ?? '';
-  const all = useMemo(() => query.data?.residents ?? [], [query.data]);
+  const today = data?.today ?? '';
+  const all = useMemo(() => data?.residents ?? [], [data]);
 
-  /** Жили в выбранном месяце хоть день. */
-  const current = useMemo(() => all.filter(resident => touchesMonth(resident, month)), [all, month]);
-  /** «Архив»: выехавшие в выбранном месяце (не позже сегодня). */
-  const archived = useMemo(() => all.filter(resident => closedInMonth(resident, month, today)), [all, month, today]);
+  /** Жили хоть день в любом из выбранных месяцев. */
+  const current = useMemo(() => all.filter(resident => touchesAnyMonth(resident, months)), [all, months]);
+  /** «Архив»: выехавшие в выбранных месяцах (не позже сегодня). */
+  const archived = useMemo(() => all.filter(resident => closedInAnyMonth(resident, months, today)), [all, months, today]);
 
   /**
-   * Общежития с числом живших в месяце — по написанию первой записи, без учёта регистра. Каждая запись — один раз:
-   * закончившаяся в выбранном месяце есть и в нём, и в «Архиве».
+   * Общежития с числом живших в выбранных месяцах — по написанию первой записи, без учёта регистра. Каждая запись —
+   * один раз: закончившаяся в выбранном месяце есть и в нём, и в «Архиве».
    */
   const places = useMemo(() => {
     const counts = new Map<string, { label: string; count: number }>();
@@ -110,18 +108,18 @@ export const DormitoryResidentsPanel: FC<IDormitoryResidentsPanelProps> = ({
       if (!label) continue;
       const key = label.toLowerCase();
       const entry = counts.get(key) ?? { label, count: 0 };
-      if (touchesMonth(resident, month)) entry.count += 1;
+      if (touchesAnyMonth(resident, months)) entry.count += 1;
       counts.set(key, entry);
     }
     return [...counts.values()].sort((a, b) => a.label.localeCompare(b.label, 'ru'));
-  }, [all, month]);
+  }, [all, months]);
 
   // Сохранённое общежитие, которого больше нет в списке (переименовали, нет записей в охвате), — «Все общежития».
-  const place = savedPlace === ALL || !query.data || places.some(item => item.label === savedPlace) ? savedPlace : ALL;
+  const place = savedPlace === ALL || !data || places.some(item => item.label === savedPlace) ? savedPlace : ALL;
   const source = archive ? archived : current;
   const rows = useMemo(
-    () => (query.data ? (place === ALL ? source : source.filter(resident => sameAddress(resident.address, place))) : undefined),
-    [query.data, place, source],
+    () => (data ? (place === ALL ? source : source.filter(resident => sameAddress(resident.address, place))) : undefined),
+    [data, place, source],
   );
   const withPlace = place === ALL;
   const title = place === ALL ? 'Общежития' : place;
@@ -193,7 +191,7 @@ export const DormitoryResidentsPanel: FC<IDormitoryResidentsPanelProps> = ({
           rows={rows}
           isLoading={query.isLoading}
           isError={query.isError}
-          onRetry={() => { void query.refetch(); }}
+          onRetry={query.retry}
           rowKey={residentKey}
           rowLabel={residentName}
           searchText={residentName}

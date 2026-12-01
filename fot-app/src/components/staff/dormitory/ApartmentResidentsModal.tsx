@@ -17,7 +17,7 @@ import {
   buildApartmentResidentsExport,
   dismissedTone,
   isDismissedStay,
-  touchesMonth,
+  touchesAnyMonth,
 } from '../../../utils/housingTables';
 import { parseOneOf } from '../../../utils/sessionState';
 import type { ITableView } from '../../../utils/tableView';
@@ -44,9 +44,9 @@ interface IApartmentResidentsModalProps {
   /** Все записи квартиры в охвате (сейчас, будущие и история). */
   residents: readonly IApartmentResident[];
   today: string;
-  /** Выбранный месяц (YYYY-MM): «Проживающие» — жившие в нём хоть день. */
-  month: string;
-  /** Возврат из карточки сотрудника — на вкладку «Квартира», этот месяц и в это окно. */
+  /** Выбранные месяцы (YYYY-MM): «Проживающие» — жившие хоть день в любом из них. */
+  months: string[];
+  /** Возврат из карточки сотрудника — на вкладку «Квартира», эти месяцы и в это окно. */
   cardBackPath: string;
   /** Для «Переселить»: другие квартиры и подсказки общежитий. */
   apartments: readonly ICompanyApartment[];
@@ -63,13 +63,13 @@ const BY_CHECK_IN: ITableView = { sort: 'check_in', dir: 'asc', filters: {} };
 const BY_CHECK_OUT: ITableView = { sort: 'check_out', dir: 'desc', filters: {} };
 
 /**
- * Клик по квартире на вкладке «Квартира» (миграция 371): «Проживающие» за выбранный месяц — как вкладка 1С (сотрудник
+ * Клик по квартире на вкладке «Квартира» (миграция 371): «Проживающие» за выбранные месяцы — как вкладка 1С (сотрудник
  * — ссылка на карточку, въезд, телефоны, «Платно» галочкой, отпуск, должность, объект; сведения — только у живущих
  * сегодня) и «История» — кто жил и когда. С правом правки: «Заселить», ✎ (даты,
  * выезд, «Переселить…»), 🗑 — ошибочная запись. Уволенные подсвечены.
  */
 export const ApartmentResidentsModal: FC<IApartmentResidentsModalProps> = ({
-  apartment, residents, today, month, cardBackPath, apartments, addresses, canEdit, onClose, onChanged,
+  apartment, residents, today, months, cardBackPath, apartments, addresses, canEdit, onClose, onChanged,
 }) => {
   const cardCell = useEmployeeCardCell<IApartmentResident>(cardBackPath);
   const toast = useToast();
@@ -83,7 +83,7 @@ export const ApartmentResidentsModal: FC<IApartmentResidentsModalProps> = ({
   const [busyId, setBusyId] = useState<number | null>(null);
   const title = `Кв. ${apartmentTitle(apartment)}`;
 
-  const current = useMemo(() => residents.filter(resident => touchesMonth(resident, month)), [residents, month]);
+  const current = useMemo(() => residents.filter(resident => touchesAnyMonth(resident, months)), [residents, months]);
   const history = useMemo(
     () => residents.filter(resident => resident.check_out !== null && resident.check_out <= today),
     [residents, today],

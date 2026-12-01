@@ -7,6 +7,7 @@ import type {
   IDormitoryResident,
   IDormitoryStay,
 } from '../services/dormitoryService';
+import { getMonthLabel } from './calendarUtils';
 import { formatDate } from './formatMoney';
 import { moscowTodayIso, shiftMonth } from './moscowDate';
 import { formatPayrollMoney } from './payrollFormat';
@@ -73,53 +74,74 @@ export const closedInMonth = (stay: Pick<IDormitoryStay, 'check_out'>, month: st
     && stay.check_out <= today
 );
 
+/** Жил хоть день в любом из выбранных месяцев (выбор нескольких месяцев, 01.12.2026). */
+export const touchesAnyMonth = (
+  stay: Pick<IDormitoryStay, 'check_in' | 'check_out'>,
+  months: ReadonlyArray<string>,
+): boolean => months.some(month => touchesMonth(stay, month));
+
+/** «Архив» нескольких месяцев: выехал в любом из них (не позже сегодня). */
+export const closedInAnyMonth = (
+  stay: Pick<IDormitoryStay, 'check_out'>,
+  months: ReadonlyArray<string>,
+  today: string,
+): boolean => months.some(month => closedInMonth(stay, month, today));
+
 /** Вкладки «Проживания». */
 export type HousingTab = 'apartment' | 'dormitory' | 'compensation';
 
-/** Параметры адреса возврата из карточки сотрудника: читаются один раз и убираются. */
-const HOUSING_RETURN_PARAMS = ['tab', 'housing', 'month', 'apartment'] as const;
+/** Параметры адреса возврата из карточки сотрудника: читаются один раз и убираются (month — прежний адрес). */
+const HOUSING_RETURN_PARAMS = ['tab', 'housing', 'month', 'months', 'apartment'] as const;
 
 export interface IHousingReturn {
   housing: string | null;
-  month: string | null;
+  /** Выбранные месяцы (YYYY-MM); нет — null. Проверка по месяцам выбора — у вкладки. */
+  months: string[] | null;
   /** Окно жильцов этой квартиры; нет или не число — null. */
   apartment: number | null;
 }
 
-/** Адрес возврата в «Проживание»: вкладка, месяц и — из окна квартиры — сама квартира. */
-export const housingBackPath = (housing: HousingTab, month: string, apartmentId: number | null = null): string => (
-  `/staff-control?tab=dormitory&housing=${housing}&month=${month}${apartmentId !== null ? `&apartment=${apartmentId}` : ''}`
+/** Адрес возврата в «Проживание»: вкладка, месяцы и — из окна квартиры — сама квартира. */
+export const housingBackPath = (
+  housing: HousingTab,
+  months: ReadonlyArray<string>,
+  apartmentId: number | null = null,
+): string => (
+  `/staff-control?tab=dormitory&housing=${housing}&months=${[...months].sort().join(',')}`
+  + `${apartmentId !== null ? `&apartment=${apartmentId}` : ''}`
 );
 
-/** Выбранный месяц «Проживания» в sessionStorage — вместе с текущим месяцем на момент выбора. */
-export interface ISavedHousingMonth {
-  month: string;
+/** Выбранные месяцы «Проживания» в sessionStorage — вместе с текущим месяцем на момент выбора. */
+export interface ISavedHousingMonths {
+  months: string[];
   savedIn: string;
 }
 
 /**
- * Сохранённый месяц действует только в том календарном месяце, когда его выбрали: после смены месяца (вкладка браузера
- * или PWA открыты с прошлого месяца) раздел открывается на текущем, как раньше. Чужая форма или месяца нет в выборе —
- * null.
+ * Сохранённый выбор действует только в том календарном месяце, когда его сделали: после смены месяца (вкладка браузера
+ * или PWA открыты с прошлого месяца) раздел открывается на текущем, как раньше. Чужая форма, пустой выбор или месяц не
+ * из выбора — null. Месяцы — по порядку, без повторов.
  */
-export const parseSavedHousingMonth = (
+export const parseSavedHousingMonths = (
   raw: unknown,
   currentMonth: string,
   options: ReadonlyArray<string>,
-): ISavedHousingMonth | null => {
+): ISavedHousingMonths | null => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const { month, savedIn } = raw as Record<string, unknown>;
-  if (typeof month !== 'string' || savedIn !== currentMonth || !options.includes(month)) return null;
-  return { month, savedIn };
+  const { months, savedIn } = raw as Record<string, unknown>;
+  if (savedIn !== currentMonth || !Array.isArray(months) || months.length === 0) return null;
+  if (!months.every((month): month is string => typeof month === 'string' && options.includes(month))) return null;
+  return { months: [...new Set(months)].sort(), savedIn };
 };
 
-/** Что пришло в адресе возврата (только вкладка «Проживание», ?tab=dormitory). */
+/** Что пришло в адресе возврата (только вкладка «Проживание», ?tab=dormitory); прежний адрес — ?month=. */
 export const readHousingReturn = (params: URLSearchParams): IHousingReturn => {
-  if (params.get('tab') !== 'dormitory') return { housing: null, month: null, apartment: null };
+  if (params.get('tab') !== 'dormitory') return { housing: null, months: null, apartment: null };
   const apartment = Number(params.get('apartment'));
+  const months = (params.get('months') ?? params.get('month') ?? '').split(',').filter(Boolean);
   return {
     housing: params.get('housing'),
-    month: params.get('month'),
+    months: months.length > 0 ? months : null,
     apartment: Number.isInteger(apartment) && apartment > 0 ? apartment : null,
   };
 };
@@ -548,6 +570,28 @@ export const COMPENSATION_COLUMNS: ReadonlyArray<IRegistryColumn<ICompensationMo
   },
 ];
 
+/**
+ * «Месяц» строки компенсации — только при выборе нескольких месяцев (01.12.2026): строка = сотрудник × месяц, как
+ * документ 1С за каждый месяц подряд. «Ноябрь 2026»; сортировка и фильтр — по месяцу.
+ */
+export const COMPENSATION_MONTH_COLUMN: IRegistryColumn<ICompensationMonthRow> = {
+  key: 'month',
+  label: 'Месяц',
+  type: 'text',
+  width: 136,
+  nowrap: true,
+  text: row => {
+    const [year, month] = row.month.split('-').map(Number);
+    return getMonthLabel(year, month);
+  },
+  sortValue: row => row.month,
+};
+
+/** Столбцы «Компенсации аренды»: несколько месяцев — «Месяц» сразу после «Сотрудника». */
+export const compensationColumns = (withMonth: boolean): ReadonlyArray<IRegistryColumn<ICompensationMonthRow>> => (
+  withMonth ? [COMPENSATION_COLUMNS[0], COMPENSATION_MONTH_COLUMN, ...COMPENSATION_COLUMNS.slice(1)] : COMPENSATION_COLUMNS
+);
+
 /** Период в бригаде строки: «с 16.11.2026» или «01.10–11.11.2026»; нет — null. */
 const brigadeHint = (row: ICompensationMonthRow): string | null => {
   if (!row.brigade_from) return null;
@@ -578,7 +622,10 @@ export const compensationTotals = (rows: ReadonlyArray<ICompensationMonthRow>) =
   };
 };
 
-export const buildCompensationExport = (monthLabel: string) => (
+export const buildCompensationExport = (
+  monthLabel: string,
+  columns: ReadonlyArray<IRegistryColumn<ICompensationMonthRow>> = COMPENSATION_COLUMNS,
+) => (
   rows: ReadonlyArray<ICompensationMonthRow>,
   totals?: Readonly<Record<string, string | number | null>>,
 ): ITableExportSnapshot => {
@@ -587,7 +634,7 @@ export const buildCompensationExport = (monthLabel: string) => (
     title: 'Компенсация аренды',
     subtitle: `${monthLabel}. Дата выгрузки: ${isoDate.split('-').reverse().join('.')}`,
     fileName: `Компенсация аренды_${monthLabel}_${isoDate}.xlsx`,
-    columns: COMPENSATION_COLUMNS,
+    columns,
     rows,
     isMuted: isDismissedRow,
     ...(totals ? { totals } : {}),
@@ -601,12 +648,13 @@ export interface ICompensationArchiveRow extends IDormitoryStay {
 }
 
 /**
- * «Архив» «Компенсации аренды» за месяц: компенсации (вид apartment), закончившиеся в месяце (closedInMonth), без
- * приостановленных — они остаются в списке месяца. Начало — первой записи цепочки по resumed_from_id.
+ * «Архив» «Компенсации аренды» за выбранные месяцы: компенсации (вид apartment), закончившиеся в любом из них
+ * (closedInAnyMonth), без приостановленных — они остаются в списке месяца. Начало — первой записи цепочки по
+ * resumed_from_id.
  */
 export const compensationArchiveRows = (
   stays: ReadonlyArray<IDormitoryStay>,
-  month: string,
+  months: ReadonlyArray<string>,
   today: string,
 ): ICompensationArchiveRow[] => {
   const byId = new Map(stays.map(stay => [stay.id, stay]));
@@ -623,7 +671,7 @@ export const compensationArchiveRows = (
     return current.since_on ?? current.check_in;
   };
   return stays
-    .filter(stay => stay.kind === 'apartment' && !stay.suspended && closedInMonth(stay, month, today))
+    .filter(stay => stay.kind === 'apartment' && !stay.suspended && closedInAnyMonth(stay, months, today))
     .map(stay => ({ ...stay, compensation_start: chainStart(stay) }));
 };
 

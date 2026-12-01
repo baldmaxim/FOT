@@ -14,14 +14,14 @@ import { dormitoryAddressOptions } from '../../../utils/dormitoryStayForm';
 import {
   housingBackPath,
   housingMonthOptions,
-  parseSavedHousingMonth,
+  parseSavedHousingMonths,
   readHousingReturn,
   stripHousingReturn,
   type HousingTab,
-  type ISavedHousingMonth,
+  type ISavedHousingMonths,
 } from '../../../utils/housingTables';
 import { moscowTodayIso } from '../../../utils/moscowDate';
-import { MonthSelect } from '../../ui/MonthSelect';
+import { MonthsPicker } from '../../ui/MonthsPicker';
 import { RegistryTabs, type IRegistryTab } from '../../ui/registry/RegistryTabs';
 import tabStyles from '../../ui/registry/RegistryTabs.module.css';
 import { ApartmentsPanel } from './ApartmentsPanel';
@@ -44,10 +44,11 @@ const isFlatAddress = (address: string): boolean => /^\s*кв[.\s]/i.test(addres
 /**
  * «Управление кадрами» → «Проживание» (миграции 314, 320, 371, 374): вкладки «Квартира» (служебные квартиры компании,
  * как «Учёт квартир» 1С), «Общежитие» (как отчёт «Проживающие в общежитии последний вход (СКД)») и «Компенсация
- * аренды» (630 ₽/день — те же записи, что «Доплата → Квартира» «Зарплаты»). Один выбор месяца на все вкладки — справа
- * от вкладок (на телефоне — строкой ниже). Вкладка и месяц живут в sessionStorage (useSessionState): переживают уход в
- * карточку сотрудника и смену вкладок раздела. Адрес возврата из карточки (?tab=dormitory&housing=…&month=…&apartment=…)
- * важнее сохранённого, читается один раз и убирается — старый месяц из адреса не перебьёт выбранный позже. Вкладка
+ * аренды» (630 ₽/день — те же записи, что «Доплата → Квартира» «Зарплаты»). Один выбор месяцев на все вкладки — справа
+ * от вкладок (на телефоне — строкой ниже), как в «Зарплата → Расчёты» (01.12.2026): один или несколько, последний не
+ * снять, «Очистить» — текущий месяц. Вкладка и месяцы живут в sessionStorage (useSessionState): переживают уход в
+ * карточку сотрудника и смену вкладок раздела. Адрес возврата из карточки (?tab=dormitory&housing=…&months=…&apartment=…)
+ * важнее сохранённого, читается один раз и убирается — старые месяцы из адреса не перебьют выбранные позже. Вкладка
  * загружается при первом открытии и дальше остаётся смонтированной; таблица прокручивается внутри — шапка закреплена.
  */
 export const DormitoryTab: FC = () => {
@@ -64,19 +65,19 @@ export const DormitoryTab: FC = () => {
     parse: parseHousingTab,
     override: parseHousingTab(returned.housing),
   });
-  // Месяц хранится с месяцем выбора: после смены календарного месяца раздел открывается на текущем.
-  const [savedMonth, setSavedMonth] = useSessionState<ISavedHousingMonth>(
-    'housing.month',
-    { month: currentMonth, savedIn: currentMonth },
+  // Месяцы хранятся с месяцем выбора: после смены календарного месяца раздел открывается на текущем.
+  const [savedMonths, setSavedMonths] = useSessionState<ISavedHousingMonths>(
+    'housing.months',
+    { months: [currentMonth], savedIn: currentMonth },
     {
-      parse: raw => parseSavedHousingMonth(raw, currentMonth, monthOptions),
-      override: returned.month && monthOptions.includes(returned.month)
-        ? { month: returned.month, savedIn: currentMonth }
-        : null,
+      parse: raw => parseSavedHousingMonths(raw, currentMonth, monthOptions),
+      override: parseSavedHousingMonths({ months: returned.months, savedIn: currentMonth }, currentMonth, monthOptions),
     },
   );
-  const month = savedMonth.month;
-  const setMonth = (next: string) => setSavedMonth({ month: next, savedIn: currentMonth });
+  const months = savedMonths.months;
+  const setMonths = (next: string[]) => {
+    if (next.length > 0) setSavedMonths({ months: next, savedIn: currentMonth });
+  };
   const [visited, setVisited] = useState<ReadonlySet<HousingTab>>(() => new Set([tab]));
 
   // Параметры возврата прочитаны — убрать из адреса (replace): окно квартиры не откроется само при следующем заходе.
@@ -112,8 +113,8 @@ export const DormitoryTab: FC = () => {
     void queryClient.invalidateQueries({ queryKey: PAYROLL_TERMS_PREFIX });
   };
 
-  /** Адрес возврата из карточки сотрудника: эта вкладка и месяц. */
-  const cardBackPath = (key: HousingTab) => housingBackPath(key, month);
+  /** Адрес возврата из карточки сотрудника: эта вкладка и месяцы. */
+  const cardBackPath = (key: HousingTab) => housingBackPath(key, months);
 
   const tabId = (key: HousingTab) => `${baseId}-tab-${key}`;
   const panelId = (key: HousingTab) => `${baseId}-panel-${key}`;
@@ -139,7 +140,15 @@ export const DormitoryTab: FC = () => {
           label="Разделы проживания"
           className={styles.tabsInRow}
         />
-        <MonthSelect value={month} options={monthOptions} onChange={setMonth} className={styles.monthSelect} />
+        <MonthsPicker
+          value={months}
+          options={monthOptions}
+          onChange={setMonths}
+          allowAll={false}
+          resetValue={[currentMonth]}
+          ariaLabel="Месяцы «Проживания»"
+          className={styles.monthsPicker}
+        />
       </div>
 
       <div {...panelProps('apartment')}>
@@ -147,7 +156,7 @@ export const DormitoryTab: FC = () => {
           <ApartmentsPanel
             canEdit={canEdit}
             addresses={addresses}
-            month={month}
+            months={months}
             initialOpenedId={returned.apartment}
             onChanged={refresh}
           />
@@ -158,7 +167,7 @@ export const DormitoryTab: FC = () => {
           <DormitoryResidentsPanel
             canEdit={canEdit}
             addresses={addresses}
-            month={month}
+            months={months}
             cardBackPath={cardBackPath('dormitory')}
             onChanged={refresh}
           />
@@ -168,7 +177,7 @@ export const DormitoryTab: FC = () => {
         {visited.has('compensation') && (
           <CompensationPanel
             canEdit={canEdit}
-            month={month}
+            months={months}
             cardBackPath={cardBackPath('compensation')}
             onChanged={refresh}
           />
