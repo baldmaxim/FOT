@@ -72,7 +72,8 @@ export const PAYROLL_CALC_HEADER_TITLES: Partial<Record<PayrollTableColumn, stri
   calc_remainder: 'Сколько осталось доплатить: «Сумма» минус «Выплаты на карту». Выплат нет — вся «Сумма»; '
     + 'минус — выплачено больше расчёта',
   calc_net: 'Автоматический расчёт ФОТ, без НДФЛ — как «Сумма» в «Табель → Зарплата»: начислено по табелю '
-    + '+ отпускные и больничные (1С) + доплаты − удержания (ФОТ)',
+    + '+ отпускные и больничные (1С) + доплаты − удержания (ФОТ). У ГПХ — выплаты на карту (1С) за месяц, '
+    + 'выплат нет — расчёт ФОТ',
   card_payouts: 'Из 1С: ведомости выплаты по месяцу начисления, по видам выплаты',
   deductions: 'Из 1С: статьи удержаний за выбранные месяцы',
 };
@@ -127,6 +128,18 @@ export const calcIssuesNote = (calc: IPayrollCalcColumns | null | undefined): st
   return `Неполный расчёт: ${months
     .map(month => `${formatAccrualMonthLabel(month, withYear).toLowerCase()} — ${byMonth.get(month)!.join(', ')}`)
     .join('; ')}`;
+};
+
+/**
+ * Для «Суммы» и «Остатка»: месяцы ГПХ, посчитанные по ведомостям 1С, неполнотой расчёта ФОТ их не помечают (⚠ и
+ * «выработка не внесена» — только по остальным месяцам).
+ */
+export const calcWithoutGphPaid = (
+  calc: IPayrollCalcColumns | null | undefined,
+): IPayrollCalcColumns | null | undefined => {
+  const paid = calc?.gph_paid_months;
+  if (!calc || !paid || paid.length === 0) return calc;
+  return { ...calc, incomplete: calc.incomplete.filter(item => !paid.includes(item.month)) };
 };
 
 /** Подпись «выработка не внесена» под «Начислено по табелю» и «Суммой»: хоть в одном месяце выработки бригады нет. */

@@ -8,6 +8,8 @@ const calcService = vi.hoisted(() => ({ getPayoutForEmployees: vi.fn(), getPreli
 vi.mock('./payroll-calc.service.js', () => calcService);
 const termsService = vi.hoisted(() => ({ getTermsForPeriod: vi.fn() }));
 vi.mock('./payroll-terms.service.js', () => termsService);
+const pg = vi.hoisted(() => ({ query: vi.fn() }));
+vi.mock('../../config/postgres.js', () => pg);
 
 import { performance } from 'node:perf_hooks';
 
@@ -16,6 +18,7 @@ import {
   calcColumnsServerTiming,
   emptyCalcColumnsTiming,
   getCalcColumns,
+  gphMonths,
   pickRateAsOf,
   sumCalcColumns,
 } from './payroll-calc-columns.service.js';
@@ -93,6 +96,7 @@ describe('sumCalcColumns', () => {
       deductions: '3500.00',
       deductions_by_kind: [{ kind_id: 1, kind: 'Питание', amount: '3500.00' }],
       net: '426383.93',
+      gph_paid_months: [],
       open_months: [],
       preliminary: [],
       incomplete: [],
@@ -286,6 +290,61 @@ describe('sumCalcColumns', () => {
   });
 });
 
+describe('sumCalcColumns: ГПХ — «Сумма» из ведомостей 1С', () => {
+  it('месяц ГПХ с ведомостями — «Сумма» = ведомости, начислено по табелю — как посчитано', () => {
+    const october = closed({ lines: [{ code: 'contract', amount: '500000.00' }], net: '500000.00' });
+
+    expect(sumCalcColumns([['2026-10', october]], new Map([['2026-10', '673781.00']]))).toMatchObject({
+      timesheet: '500000.00', net: '673781.00', gph_paid_months: ['2026-10'],
+    });
+  });
+
+  it('ведомостей за месяц нет — расчёт ФОТ; вперемешку — сумма по месяцам', () => {
+    const result = sumCalcColumns([
+      ['2026-09', closed({ net: '160000.00' })],
+      ['2026-10', closed({ net: '160000.00' })],
+    ], new Map([['2026-10', '201057.00']]));
+
+    expect(result).toMatchObject({ net: '361057.00', gph_paid_months: ['2026-10'] });
+  });
+
+  it('незакрытый и неполный месяц ГПХ с ведомостями — «Сумма» известна, причины остаются', () => {
+    const result = sumCalcColumns([
+      ['2026-10', closed({ net: null, missing: ['no_terms'] })],
+      ['2026-11', { state: 'not_closed', reason: 'not_covered' }],
+      ['2026-12', undefined],
+    ], new Map([['2026-10', '673781.00'], ['2026-11', '673780.00'], ['2026-12', '100.00']]));
+
+    expect(result).toMatchObject({
+      net: '1347661.00',
+      gph_paid_months: ['2026-10', '2026-11', '2026-12'],
+      open_months: ['2026-11'],
+      incomplete: [{ month: '2026-10', reasons: ['no_terms'] }],
+    });
+  });
+
+  it('неполный месяц без ведомостей по-прежнему обнуляет «Сумму»', () => {
+    expect(sumCalcColumns([
+      ['2026-09', closed({ net: null, missing: ['no_terms'] })],
+      ['2026-10', closed({ net: '1.00' })],
+    ], new Map([['2026-10', '5.00']])).net).toBeNull();
+  });
+});
+
+describe('gphMonths', () => {
+  it('версия ГПХ задевает месяц хоть одним днём; трудовой — нет', () => {
+    const rows = [
+      terms({ contract_type: 'gph', effective_from: '2026-08-05', effective_to: '2026-09-30' }),
+      terms({ contract_type: 'labor', effective_from: '2026-10-01', effective_to: '2026-10-31' }),
+      terms({ contract_type: 'gph', effective_from: '2026-11-30', effective_to: null }),
+    ];
+
+    expect(gphMonths(rows, ['2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12']))
+      .toEqual(['2026-08', '2026-09', '2026-11', '2026-12']);
+    expect(gphMonths([terms({ contract_type: 'labor' })], ['2026-10'])).toEqual([]);
+  });
+});
+
 describe('pickRateAsOf', () => {
   it('переход оклад → почасовая: ставка на конец последнего месяца, вид — почасовая', () => {
     const rate = pickRateAsOf([
@@ -324,6 +383,37 @@ describe('getCalcColumns', () => {
       rate: { amount: '250000.00', calc_type: 'salary', as_of: '2026-09-30' },
       timesheet: '300.00',
     });
+  });
+
+  it('ГПХ: ведомости — одним запросом только по месяцам ГПХ; без ГПХ запроса нет', async () => {
+    calcService.getPayoutForEmployees.mockImplementation(async () => new Map<number, PayrollCalc>([
+      [7, closed({ net: '160000.00' })],
+      [8, closed({ net: '90000.00' })],
+    ]));
+    termsService.getTermsForPeriod.mockResolvedValue(new Map([
+      [7, [
+        terms({ monthly_salary: '160000.00' as unknown as number, effective_to: '2026-09-30' }),
+        terms({ monthly_salary: '160000.00' as unknown as number, effective_from: '2026-10-01', contract_type: 'gph' }),
+      ]],
+      [8, [terms({ monthly_salary: '90000.00' as unknown as number })]],
+    ]));
+    // Ведомость сентября у 7 — трудовой месяц: в «Сумму» не идёт, даже если пришла.
+    pg.query.mockResolvedValue([
+      { employee_id: 7, month: '2026-10', amount: '201057.00' },
+      { employee_id: 7, month: '2026-09', amount: '1.00' },
+    ]);
+
+    const result = await getCalcColumns([7, 8], ['2026-09', '2026-10'], req);
+
+    expect(pg.query).toHaveBeenCalledTimes(1);
+    expect(pg.query.mock.calls[0][1]).toEqual([[7], ['2026-10-01']]);
+    expect(result.get(7)).toMatchObject({ net: '361057.00', gph_paid_months: ['2026-10'] });
+    expect(result.get(8)).toMatchObject({ net: '180000.00', gph_paid_months: [] });
+
+    pg.query.mockClear();
+    termsService.getTermsForPeriod.mockResolvedValue(new Map([[8, [terms({ monthly_salary: '90000.00' as unknown as number })]]]));
+    await getCalcColumns([8], ['2026-10'], req);
+    expect(pg.query).not.toHaveBeenCalled();
   });
 
   it('preliminary — предварительный расчёт; без него — закрытый, как раньше', async () => {

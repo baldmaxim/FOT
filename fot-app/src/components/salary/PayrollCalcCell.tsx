@@ -8,6 +8,7 @@ import {
   calcBrigadeOutputSub,
   calcIssuesNote,
   calcSumAmount,
+  calcWithoutGphPaid,
   cardPayoutLines,
   cardPayoutsTotal,
   formatCalcRate,
@@ -105,12 +106,14 @@ export const PayrollCalcCell: FC<IPayrollCalcCellProps> = ({ column, row, classN
       );
     }
     default: {
-      const note = calcIssuesNote(row.calc);
       const amount = calcSumAmount(row, column);
       const isResult = column === 'calc_net' || column === 'calc_remainder';
+      // «Сумма» месяцев ГПХ — ведомости 1С: их неполнота расчёта ФОТ к «Сумме» и «Остатку» не относится.
+      const issuesCalc = isResult ? calcWithoutGphPaid(row.calc) : row.calc;
+      const note = calcIssuesNote(issuesCalc);
       // Выработка бригады не введена — подпись под «Начислено по табелю» (и его «Основным»), «Суммой» и «Остатком» (без ⚠).
       const outputSub = column === 'calc_timesheet' || column === 'calc_timesheet_base' || isResult
-        ? calcBrigadeOutputSub(row.calc)
+        ? calcBrigadeOutputSub(issuesCalc)
         : null;
       // Вторая строка: выработка не внесена, вид проживания, из чего переработка.
       const sub = outputSub ?? (amount === null ? null

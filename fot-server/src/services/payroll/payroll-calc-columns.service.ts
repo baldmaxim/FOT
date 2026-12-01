@@ -15,9 +15,13 @@
  *
  * Из 1С (там, где ФОТ сумму не считает) — перерасчёт (статья «Оплачено», SQL списка) и «Выплаты на карту» —
  * ведомости выплаты (миграция 328) по каждому способу выплаты 1С, как есть.
+ *
+ * ГПХ (решение пользователя 01.12.2026): в месяце, который задевает версия условий с договором ГПХ, «Сумма» месяца —
+ * все ведомости выплаты 1С за этот месяц (те же, что в «Выплатах на карту»); ведомостей за месяц нет — расчёт ФОТ.
  */
 import { performance } from 'node:perf_hooks';
 
+import { query } from '../../config/postgres.js';
 import type { AuthenticatedRequest } from '../../types/index.js';
 import {
   getPayoutForEmployees,
@@ -96,6 +100,8 @@ export interface ICalcColumns {
    * одного месяца неизвестен (сумму строки ФОТ не посчитал): частичная сумма за итог не выдаётся.
    */
   net: string | null;
+  /** Месяцы ГПХ (YYYY-MM), где «Сумма» месяца — ведомости выплаты 1С, а не расчёт ФОТ. */
+  gph_paid_months: string[];
   /** Месяцы с незакрытым табелем без суммы (YYYY-MM); месяц, где сотрудник не работал, сюда не входит. */
   open_months: string[];
   /** Месяцы, посчитанные предварительно (табель не закрыт): as_of — по какой день взят живой табель. */
@@ -123,9 +129,14 @@ const LINE_COLUMN: Record<PayrollCalcLineCode, CalcSumKey> = {
 const addCents = (sum: number | null, amount: string): number => (sum ?? 0) + toCents(amount);
 const toAmount = (cents: number | null): string | null => (cents === null ? null : centsToAmount(cents));
 
-/** Суммы ФОТ и полнота строки по месяцам (по возрастанию); undefined — сотрудника нет в расчёте месяца. */
+/**
+ * Суммы ФОТ и полнота строки по месяцам (по возрастанию); undefined — сотрудника нет в расчёте месяца. gphPaid —
+ * ведомости 1С месяцев ГПХ (YYYY-MM → сумма): «Сумма» такого месяца — они, даже если табель не закрыт или расчёт
+ * неполный.
+ */
 export const sumCalcColumns = (
   byMonth: ReadonlyArray<readonly [string, PayrollCalcWithPreliminary | undefined]>,
+  gphPaid: ReadonlyMap<string, string> = new Map(),
 ): Omit<ICalcColumns, 'rate'> => {
   const sums: Record<CalcSumKey | 'deductions' | 'net', number | null> = {
     timesheet: null, overtime: null, travel: null, vacation: null, sick_leave: null, housing: null, supplements: null,
@@ -142,9 +153,15 @@ export const sumCalcColumns = (
   const openMonths: string[] = [];
   const preliminary: ICalcColumns['preliminary'] = [];
   const incomplete: ICalcColumns['incomplete'] = [];
+  const gphPaidMonths: string[] = [];
   let netUnknown = false;
 
   for (const [month, calc] of byMonth) {
+    const paid = gphPaid.get(month);
+    if (paid !== undefined) {
+      gphPaidMonths.push(month);
+      sums.net = addCents(sums.net, paid);
+    }
     if (!calc) continue;
     if (calc.state === 'not_closed') {
       if (calc.reason !== 'no_period') openMonths.push(month);
@@ -176,8 +193,11 @@ export const sumCalcColumns = (
         cents: (byKind?.cents ?? 0) + toCents(deduction.amount),
       });
     }
-    if (calc.net === null || reasons.has('unknown_amount')) netUnknown = true;
-    else sums.net = addCents(sums.net, calc.net);
+    // «Сумма» месяца ГПХ с ведомостями уже взята из них.
+    if (paid === undefined) {
+      if (calc.net === null || reasons.has('unknown_amount')) netUnknown = true;
+      else sums.net = addCents(sums.net, calc.net);
+    }
     for (const allowance of calc.rate_allowances) {
       if (allowance.code === 'housing') housingKinds.add('apartment');
       else if (allowance.code === 'dormitory_allowance') housingKinds.add('dormitory');
@@ -205,6 +225,7 @@ export const sumCalcColumns = (
       .map(([kindId, { kind, cents }]) => ({ kind_id: kindId, kind, amount: centsToAmount(cents) }))
       .sort((a, b) => a.kind.localeCompare(b.kind, 'ru') || a.kind_id - b.kind_id),
     net: netUnknown ? null : toAmount(sums.net),
+    gph_paid_months: gphPaidMonths,
     open_months: openMonths,
     preliminary,
     incomplete,
@@ -226,7 +247,52 @@ export const pickRateAsOf = (terms: readonly IPayrollTerms[], asOf: string): ICa
   return amount === null || amount === undefined ? null : { amount: String(amount), calc_type: row.calc_type, as_of: asOf };
 };
 
-/** Столбцы ФОТ строк порции за месяцы YYYY-MM; больше CALC_COLUMNS_MAX_MONTHS — пустая карта. */
+/**
+ * Месяцы ГПХ сотрудника среди months (YYYY-MM): версия условий с договором ГПХ задевает месяц — начата до его конца и
+ * не закрыта до начала (то же правило, что у пометки «ГПХ» под ФИО, payrollGphInMonthsSql).
+ */
+export const gphMonths = (terms: readonly IPayrollTerms[], months: readonly string[]): string[] => months.filter(month => (
+  terms.some(row => row.contract_type === 'gph'
+    && String(row.effective_from) <= lastDayOfMonth(month)
+    && (row.effective_to === null || String(row.effective_to) >= `${month}-01`))
+));
+
+/**
+ * Строки ведомостей выплаты 1С (FROM … WHERE): сотрудники employeeWhere за месяцы monthsParam (date[] первых чисел;
+ * NULL — все) по месяцу начисления строки. Один источник «Выплат на карту» и «Суммы» месяцев ГПХ — у ГПХ
+ * «Остаток к выплате» за месяц 0.
+ */
+const payoutLinesSql = (employeeWhere: string, monthsParam: string): string => `FROM payroll_1c_payout_lines l
+                            JOIN payroll_1c_payout_documents d ON d.id = l.document_id
+                           WHERE ${employeeWhere}
+                             AND (${monthsParam}::date[] IS NULL OR ${PAYOUT_LINE_MONTH_SQL} = ANY(${monthsParam}::date[]))`;
+
+/**
+ * Ведомости выплаты 1С за месяцы ГПХ: сотрудник → (YYYY-MM → сумма, NUMERIC текстом). Те же строки, что в «Выплатах на
+ * карту» (cardPayoutsJoinSql): по месяцу начисления строки, все способы выплаты. Месяца без ведомостей в карте нет.
+ */
+const loadGphPaid = async (
+  byEmployee: ReadonlyMap<number, readonly string[]>,
+): Promise<Map<number, Map<string, string>>> => {
+  const result = new Map<number, Map<string, string>>();
+  const ids = [...byEmployee.keys()];
+  if (ids.length === 0) return result;
+  const months = [...new Set([...byEmployee.values()].flat())].map(month => `${month}-01`);
+  const rows = await query<{ employee_id: number; month: string; amount: string }>(
+    `SELECT l.employee_id, to_char(${PAYOUT_LINE_MONTH_SQL}, 'YYYY-MM') AS month, SUM(l.amount)::text AS amount
+       ${payoutLinesSql('l.employee_id = ANY($1::int[])', '$2')}
+      GROUP BY 1, 2`,
+    [ids, months],
+  );
+  for (const row of rows) {
+    if (!byEmployee.get(row.employee_id)?.includes(row.month)) continue;
+    const employee = result.get(row.employee_id) ?? new Map<string, string>();
+    employee.set(row.month, row.amount);
+    result.set(row.employee_id, employee);
+  }
+  return result;
+};
+
 /** Время расчёта столбцов, мс: шаги getPayoutForEmployees, сложенные по месяцам (они идут по очереди), и всего. */
 export interface ICalcColumnsTiming extends IPayoutMetrics {
   rateMs: number;
@@ -283,11 +349,17 @@ export const getCalcColumns = async (
   const asOf = lastDayOfMonth(sorted[sorted.length - 1]);
   const rateStarted = performance.now();
   const terms = await getTermsForPeriod([...employeeIds], `${sorted[0]}-01`, asOf);
+  const gphByEmployee = new Map<number, string[]>();
+  for (const employeeId of employeeIds) {
+    const months = gphMonths(terms.get(employeeId) ?? [], sorted);
+    if (months.length > 0) gphByEmployee.set(employeeId, months);
+  }
+  const gphPaid = await loadGphPaid(gphByEmployee);
   timing.rateMs += performance.now() - rateStarted;
   for (const employeeId of employeeIds) {
     result.set(employeeId, {
       rate: pickRateAsOf(terms.get(employeeId) ?? [], asOf),
-      ...sumCalcColumns(sorted.map(month => [month, calcs.get(month)?.get(employeeId)] as const)),
+      ...sumCalcColumns(sorted.map(month => [month, calcs.get(month)?.get(employeeId)] as const), gphPaid.get(employeeId)),
     });
   }
   timing.totalMs += performance.now() - started;
@@ -323,10 +395,7 @@ export const cardPayoutsJoinSql = (monthsParam: string): string => `
                   SELECT json_agg(json_build_object('method', c.payment_method, 'amount', c.amount::text)
                                   ORDER BY c.payment_method) AS card_payouts_raw
                     FROM (SELECT d.payment_method, SUM(l.amount) AS amount
-                            FROM payroll_1c_payout_lines l
-                            JOIN payroll_1c_payout_documents d ON d.id = l.document_id
-                           WHERE l.employee_id = page.employee_id
-                             AND (${monthsParam}::date[] IS NULL OR ${PAYOUT_LINE_MONTH_SQL} = ANY(${monthsParam}::date[]))
+                            ${payoutLinesSql('l.employee_id = page.employee_id', monthsParam)}
                            GROUP BY d.payment_method) c
                 ) card ON TRUE`;
 

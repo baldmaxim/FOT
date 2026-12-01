@@ -6,6 +6,7 @@ import {
   calcIssuesNote,
   calcRemainderAmount,
   calcSumAmount,
+  calcWithoutGphPaid,
   cardPayoutLines,
   cardPayoutsTotal,
   emptyPayrollColumns,
@@ -200,6 +201,31 @@ describe('ячейки состава зарплаты', () => {
     expect(calcIssuesNote(error)).toBe('Неполный расчёт: сентябрь — ошибка расчёта бригады');
     expect(calcBrigadeOutputSub(error)).toBeNull();
     expect(calcBrigadeOutputSub(calc({ timesheet: '1000.00' }))).toBeNull();
+  });
+
+  it('ГПХ: «Сумма» из ведомостей 1С — ⚠ и «выработка не внесена» у «Суммы» только по остальным месяцам', () => {
+    const item = calc({
+      net: '673781.00',
+      gph_paid_months: ['2026-10'],
+      incomplete: [
+        { month: '2026-09', reasons: ['no_norm'] },
+        { month: '2026-10', reasons: ['no_terms', 'brigade_output'] },
+      ],
+    });
+    expect(calcIssuesNote(calcWithoutGphPaid(item))).toBe('Неполный расчёт: сентябрь — нет нормы');
+    expect(calcBrigadeOutputSub(calcWithoutGphPaid(item))).toBeNull();
+    // Остальные столбцы ФОТ помечаются, как раньше.
+    expect(calcIssuesNote(item)).toBe('Неполный расчёт: сентябрь — нет нормы; октябрь — нет условий оплаты');
+    // Старый бэкенд без поля — без изменений.
+    const legacy = calc({ incomplete: [{ month: '2026-10', reasons: ['no_terms'] }] });
+    expect(calcWithoutGphPaid(legacy)).toBe(legacy);
+    // Остаток = «Сумма» − выплаты: у ГПХ за месяц — 0.
+    const paid = row({
+      calc: item,
+      card_payouts_by_method: [{ method: 'Вознаграждение сотрудникам по договорам ГПХ', amount: '673781.00' }],
+    });
+    expect(calcSumAmount(paid, 'calc_net')).toBe('673781.00');
+    expect(calcSumAmount(paid, 'calc_remainder')).toBe('0.00');
   });
 
   it('выработка не введена — «Начислено по табелю» и «Сумма» не скрываются, хотя сумм нет', () => {
