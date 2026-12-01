@@ -5,14 +5,14 @@ import type { Response } from 'express';
 // неизвестную; capability отдаёт оба права. Сервисы замоканы — SQL проверяет payroll-1c-payouts.api.pg.test.ts.
 
 const mocks = vi.hoisted(() => ({
-  canImportPayouts1c: vi.fn(),
+  canEditPayouts1c: vi.fn(),
   canViewPayouts1cJournal: vi.fn(),
   listPayoutJournal: vi.fn(),
   getPayoutJournalDoc: vi.fn(),
 }));
 
 vi.mock('../services/payroll/payroll-1c-payouts.access.js', () => ({
-  canImportPayouts1c: mocks.canImportPayouts1c,
+  canEditPayouts1c: mocks.canEditPayouts1c,
   canViewPayouts1cJournal: mocks.canViewPayouts1cJournal,
 }));
 vi.mock('../services/payroll/payroll-1c-payouts.journal.js', () => ({
@@ -39,7 +39,7 @@ const makeRes = () => {
 describe('payroll-1c-payouts.controller — журнал', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.canImportPayouts1c.mockResolvedValue(false);
+    mocks.canEditPayouts1c.mockResolvedValue(false);
     mocks.canViewPayouts1cJournal.mockResolvedValue(true);
     mocks.listPayoutJournal.mockResolvedValue([{ id: 1 }]);
   });
@@ -47,7 +47,7 @@ describe('payroll-1c-payouts.controller — журнал', () => {
   it('capability — оба права', async () => {
     const res = makeRes();
     await payroll1cPayoutsController.capability(makeReq(), res);
-    expect(res.payload).toEqual({ success: true, data: { can_import: false, can_view_journal: true } });
+    expect(res.payload).toEqual({ success: true, data: { can_edit: false, can_view_journal: true } });
   });
 
   it('без всего штата — 403, сервис не вызывается', async () => {

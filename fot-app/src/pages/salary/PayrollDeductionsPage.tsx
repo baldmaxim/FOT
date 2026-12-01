@@ -24,8 +24,6 @@ import styles from './PayrollDeductionsPage.module.css';
 
 const PayrollSummaryModal = lazy(() => import('../../components/salary/summary/PayrollSummaryModal')
   .then(m => ({ default: m.PayrollSummaryModal })));
-const Payroll1cImportModal = lazy(() => import('../../components/salary/Payroll1cImportModal')
-  .then(m => ({ default: m.Payroll1cImportModal })));
 const Payroll1cJournalModal = lazy(() => import('../../components/salary/Payroll1cJournalModal')
   .then(m => ({ default: m.Payroll1cJournalModal })));
 const Payroll1cPayoutsModal = lazy(() => import('../../components/salary/Payroll1cPayoutsModal')
@@ -78,9 +76,8 @@ interface ICardPayoutsWindow {
  * суммы за месяцы, выбранные рядом со «Сводом»: «Остаток к выплате» («Сумма» ФОТ минус «Выплаты на карту»), состав
  * зарплаты и удержания 1С, снизу — «Итого» по всей выборке. Клик по сумме «Удержания (1С)» — окно со статьями.
  * Рядом с шестерёнкой — «Свод» с выбором месяцев («Оплачено» по объектам) и «Справочник»: виды удержаний,
- * ставки и таблицы. «Загрузить из 1С» — ведомость выплаты (миграция 328), только тем, кому сервер разрешает
- * загрузку (вся «Зарплата»); «Ведомости 1С» — журнал всех ведомостей (тоже весь штат). Клик по «Выплатам на карту
- * (1С)» — ведомости сотрудника за месяцы таблицы. Клик по строке — окно с карточкой сотрудника: там вносятся компенсации, доплаты и удержания.
+ * ставки и таблицы. «Ведомости 1С» — журнал всех ведомостей (весь штат); с правкой «Расчётов» в нём ✎ шапки и строк
+ * ведомости (миграция 388). Клик по «Выплатам на карту (1С)» — ведомости сотрудника за месяцы таблицы. Клик по строке — окно с карточкой сотрудника: там вносятся компенсации, доплаты и удержания.
  * ФИО в окне — табель сотрудника; на возврате из табеля окно открывается снова, месяцы таблицы — прежние.
  */
 export const PayrollDeductionsPage: FC<IPayrollDeductionsPageProps> = ({
@@ -98,13 +95,11 @@ export const PayrollDeductionsPage: FC<IPayrollDeductionsPageProps> = ({
   const dictionaryButtonRef = useRef<HTMLButtonElement>(null);
   const [summaryOpen, setSummaryOpen] = useState(false);
   const summaryButtonRef = useRef<HTMLButtonElement>(null);
-  const [importOpen, setImportOpen] = useState(false);
-  const importButtonRef = useRef<HTMLButtonElement>(null);
   const [journalOpen, setJournalOpen] = useState(false);
   const journalButtonRef = useRef<HTMLButtonElement>(null);
   const [cardPayouts, setCardPayouts] = useState<ICardPayoutsWindow | null>(null);
-  // Кнопка — по той же проверке, что у загрузки на сервере: нет права — нет кнопки.
-  const importCapability = useQuery({
+  // Кнопка «Ведомости 1С» и ✎ в журнале — по тем же проверкам, что у сервера: нет права — нет кнопки.
+  const payoutsCapability = useQuery({
     queryKey: PAYOUTS_1C_KEYS.capability,
     queryFn: ({ signal }) => payroll1cPayoutsService.capability(signal),
     enabled: active,
@@ -156,7 +151,6 @@ export const PayrollDeductionsPage: FC<IPayrollDeductionsPageProps> = ({
     if (!active) {
       setDictionaryOpen(false);
       setSummaryOpen(false);
-      setImportOpen(false);
       setJournalOpen(false);
       setEmployee(null);
       setPaidItems(null);
@@ -172,10 +166,6 @@ export const PayrollDeductionsPage: FC<IPayrollDeductionsPageProps> = ({
   const closeSummary = () => {
     setSummaryOpen(false);
     summaryButtonRef.current?.focus();
-  };
-  const closeImport = () => {
-    setImportOpen(false);
-    importButtonRef.current?.focus();
   };
   const closeJournal = () => {
     setJournalOpen(false);
@@ -260,18 +250,7 @@ export const PayrollDeductionsPage: FC<IPayrollDeductionsPageProps> = ({
             >
               Справочник
             </button>
-            {importCapability.data?.can_import === true && (
-              <button
-                ref={importButtonRef}
-                type="button"
-                className={styles.dictionaryButton}
-                aria-haspopup="dialog"
-                onClick={() => setImportOpen(true)}
-              >
-                Загрузить из 1С
-              </button>
-            )}
-            {importCapability.data?.can_view_journal === true && (
+            {payoutsCapability.data?.can_view_journal === true && (
               <button
                 ref={journalButtonRef}
                 type="button"
@@ -288,17 +267,12 @@ export const PayrollDeductionsPage: FC<IPayrollDeductionsPageProps> = ({
 
       {dictionaryOpen && <PayrollDictionaryModal onClose={closeDictionary} />}
 
-      {importOpen && (
-        <Suspense fallback={null}>
-          <Payroll1cImportModal onClose={closeImport} />
-        </Suspense>
-      )}
-
       {journalOpen && (
         <Suspense fallback={null}>
           <Payroll1cJournalModal
             initialMonths={summaryMonths}
             monthOptions={journalMonthOptions}
+            canEdit={payoutsCapability.data?.can_edit === true}
             onClose={closeJournal}
             onOpenEmployee={(employeeId, month) => { void openEmployeeFromJournal(employeeId, month); }}
           />

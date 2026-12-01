@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 
-/** ИНН СУ-10 — единственная организация, чьи ведомости принимает кнопка «Загрузить из 1С» и реестр ФСС. */
+/** ИНН СУ-10: разбор файла ведомости (parsePayout1cXml) и реестр ФСС принимают только его. */
 export const PAYOUTS_1C_ORGANIZATION_INN = '7736255508';
 
 /** ИНН АО «Служба механизации» (СМ). */

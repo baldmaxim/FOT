@@ -17,7 +17,7 @@ export const rowsOf = async <T>(client: PoolClient, sql: string, params: unknown
 export const centsText = (cents: number): string => (cents / 100).toFixed(2);
 export const toCents = (amount: string): number => Math.round(Number(amount) * 100);
 
-/** Ключ блокировки ведомости по ГУИДу — тот же, что у кнопки «Загрузить из 1С». */
+/** Ключ блокировки ведомости по ГУИДу — тот же у правки в «Ведомостях 1С» (388). */
 export const payoutGuidLockKey = (guid: string): string => `payroll_1c_payout:${guid}`;
 
 /** Блокировки без ожидания (ключи отсортированы): не взята хоть одна — false. */
@@ -95,7 +95,11 @@ export const loadDocsByGuid = async (client: PoolClient, guids: readonly string[
   return new Map(found.map(row => [row.guid, toStored(row)]));
 };
 
-/** Ведомости с той же организацией, номером и датой под другим ГУИДом — по ГУИДу пришедшей. */
+/**
+ * Ведомости с той же организацией, номером и датой под другим ГУИДом — по ГУИДу пришедшей. Реквизиты правили в
+ * «Ведомостях 1С» (388) — ведомость находится и по прежним (source_*): иначе 1С прислала бы её как новую, вторая копия.
+ * Совпало у двух — берётся та, у которой совпали нынешние.
+ */
 export const loadDocsByNumber = async (
   client: PoolClient, docs: ReadonlyArray<Pick<IPayoutApiDocument, 'guid' | 'organizationInn' | 'docNumber' | 'docDate'>>,
 ): Promise<Map<string, IStoredPayoutDoc>> => {
@@ -103,7 +107,11 @@ export const loadDocsByNumber = async (
     client,
     `SELECT s.*, q.guid AS incoming FROM unnest($1::text[], $2::text[], $3::date[], $4::uuid[]) AS q(inn, num, dt, guid)
        JOIN LATERAL (${STORED_DOC_SQL}
-              WHERE d.organization_inn = q.inn AND d.doc_number = q.num AND d.doc_date = q.dt AND d.doc_guid <> q.guid) s ON true`,
+              WHERE d.doc_guid <> q.guid
+                AND ((d.organization_inn = q.inn AND d.doc_number = q.num AND d.doc_date = q.dt)
+                  OR (d.source_organization_inn = q.inn AND d.source_doc_number = q.num AND d.source_doc_date = q.dt))
+              ORDER BY (d.organization_inn = q.inn AND d.doc_number = q.num AND d.doc_date = q.dt) DESC, d.id
+              LIMIT 1) s ON true`,
     [docs.map(doc => doc.organizationInn), docs.map(doc => doc.docNumber), docs.map(doc => doc.docDate), docs.map(doc => doc.guid)],
   );
   return new Map(found.map(row => [String(row.incoming), toStored(row)]));
@@ -203,7 +211,10 @@ export const assertDocTotals = async (client: PoolClient, documentId: number, ex
   return !!check && toCents(check.total) === toCents(check.doc_total) && Number(check.count) === expectedLines;
 };
 
-/** Запись журнала загрузок (payroll_1c_payout_imports) для действия API. */
+/**
+ * Запись журнала загрузок (payroll_1c_payout_imports) для действия API. manual — действие вызвала правка в «Ведомостях 1С»
+ * (снятие и возврат «ЗП к выплате» после неё): источник manual и кто правил.
+ */
 export const writeApiJournal = async (client: PoolClient, input: {
   documentId: number;
   action: 'new' | 'replace' | 'restore' | 'cancel' | 'rollback' | 'adopt' | 'supersede';
@@ -217,6 +228,7 @@ export const writeApiJournal = async (client: PoolClient, input: {
   amountsCents: ReadonlyMap<string, number>;
   keyId: string | null;
   batchId: string | null;
+  manual?: { userId: string | null };
 }): Promise<void> => {
   let matched = 0;
   let unmatched = 0;
@@ -229,13 +241,17 @@ export const writeApiJournal = async (client: PoolClient, input: {
     `INSERT INTO payroll_1c_payout_imports (document_id, action, revision_before, revision_after, content_hash_before,
        content_hash_after, previous_header, previous_lines, source_format, file_name, file_sha256, lines_matched,
        lines_unmatched, amount_matched, amount_unmatched, imported_by, data_api_key_id, batch_id)
-     VALUES ($1, $2, $3, $3 + 1, $4, $5, $6::jsonb, $7::jsonb, 'api', 'API 1С', $8, $9, $10, $11::numeric, $12::numeric, NULL, $13::uuid, $14::uuid)`,
+     VALUES ($1, $2, $3, $3 + 1, $4, $5, $6::jsonb, $7::jsonb, $15, $16, $8, $9, $10, $11::numeric, $12::numeric, $17::uuid, $13::uuid, $14::uuid)`,
     [input.documentId, input.action, input.revisionBefore, input.contentHashBefore, input.contentHashAfter,
       input.previousHeader ? JSON.stringify(input.previousHeader) : null,
       input.previousLines ? JSON.stringify(input.previousLines) : null,
       input.bodySha256,
       input.targets.filter(target => target.employeeId !== null).length,
       input.targets.filter(target => target.employeeId === null).length,
-      centsText(matched), centsText(unmatched), input.keyId, input.batchId],
+      centsText(matched), centsText(unmatched), input.keyId, input.batchId,
+      input.manual ? 'manual' : 'api', input.manual ? PAYOUT_MANUAL_FILE_NAME : 'API 1С', input.manual?.userId ?? null],
   );
 };
+
+/** Подпись правки из портала в журнале загрузок (file_name). */
+export const PAYOUT_MANUAL_FILE_NAME = 'Ведомости 1С';

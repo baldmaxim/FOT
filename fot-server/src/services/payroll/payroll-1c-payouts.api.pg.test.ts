@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 // надгробие неизвестного ГУИДа; ведомость из файла — «уже загружена», конфликт денег, отмена не своей; триггер против
 // правки ведомости API в обход API; dry-run и запись без версии; откат выгрузки; «занято»; журнал ведомостей и окно
 // сотрудника (одна ведомость — одна строка); ведомость из файла → под API (решения ФОТ, отмена, возврат, откат);
-// «ЗП к выплате» снимается и возвращается. Сотрудники строк замоканы
+// «ЗП к выплате» снимается и возвращается; правка в «Ведомостях 1С» (388) и версии из 1С. Сотрудники строк замоканы
 // (resolvePayoutApiLines — свой тест). Запускается только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД.
 
 const PG_URL = process.env.FOT_TEST_PG_URL;
@@ -23,6 +23,15 @@ vi.mock('../../config/postgres.js', async () => {
   };
 });
 
+// Правка сотрудника строки проверяет его допустимость в месяце — здесь все допустимы (сама проверка — payroll-1c-payouts.pg.test.ts).
+vi.mock('./payroll-1c-payouts.matching.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('./payroll-1c-payouts.matching.js')>()),
+  loadPayoutEligibility: vi.fn(async (ids: number[]) => new Map(ids.map(id => [id, {
+    id, full_name: `Сотрудник ${id}`, employment_status: 'active', hire_date: null, dismissal_date: null, org_department_id: null,
+    eligible: true, department: null, departmentNames: [], workedInMonth: true,
+  }]))),
+}));
+
 vi.mock('./payroll-1c-payouts.api-lines.js', () => ({
   resolvePayoutApiLines: vi.fn(async (doc: { lines: Array<{ lineKey: string; idFot: number | null }> }) => doc.lines.map(line => (
     line.idFot !== null
@@ -32,6 +41,7 @@ vi.mock('./payroll-1c-payouts.api-lines.js', () => ({
 }));
 
 import { applyPayoutsApi, cancelPayoutsApi, PayoutApiError } from './payroll-1c-payouts.api.service.js';
+import { editPayoutHeader, editPayoutLine } from './payroll-1c-payouts.edit.js';
 import { rollbackPayoutApiBatch } from './payroll-1c-payouts.api-rollback.js';
 import { getPayoutJournalDoc, listPayoutJournal } from './payroll-1c-payouts.journal.js';
 import { parsePayout1cApiXml } from './payroll-1c-payouts.month-xml.js';
@@ -93,7 +103,7 @@ describe.skipIf(!PG_URL)('payroll-1c-payouts.api — PostgreSQL', () => {
     await sql('CREATE TABLE employee_hr_profiles (employee_id int PRIMARY KEY, passdesk_id_all uuid)');
     await sql('INSERT INTO employees VALUES (1), (2)');
     for (const name of ['328_payroll_1c_payouts.sql', '366_payroll_1c_payouts_sm_inn.sql', '367_payroll_payouts_brigade_sheet.sql',
-      '379_payroll_1c_payouts_api.sql', '379_payroll_1c_payouts_api.sql']) {
+      '379_payroll_1c_payouts_api.sql', '379_payroll_1c_payouts_api.sql', '388_payroll_1c_payouts_manual_edit.sql']) {
       await sql(read(name));
     }
   });
@@ -225,10 +235,10 @@ describe.skipIf(!PG_URL)('payroll-1c-payouts.api — PostgreSQL', () => {
 
     const docs = await listPayoutJournal(['2026-12']);
     expect(docs.map(doc => [doc.doc_number, doc.state])).toEqual([['0000-005002', 'cancelled'], ['0000-005001', 'active']]);
-    expect(docs[0]).toMatchObject({ total_amount: '200.00', lines: 0, lines_amount: '0', payment_method: 'Отпуска', version: '2', names: '' });
+    expect(docs[0]).toMatchObject({ total_amount: '200.00', lines: 0, lines_amount: '0', payment_method: 'Отпуска', version: '2', names: '', revision: 2 });
     expect(docs[1]).toMatchObject({
       period_month: '2026-12', organization_inn: '7736255508', total_amount: '180.00', lines_amount: '180.00', lines: 3,
-      employees: 1, unmatched_lines: 1, unmatched_amount: '30.00', comment: 'Премия за ноябрь', origin: 'api', version: '1',
+      employees: 1, unmatched_lines: 1, unmatched_amount: '30.00', comment: 'Премия за ноябрь', origin: 'api', version: '1', revision: 1,
     });
     // ФИО строк для поиска на экране: из 1С и сотрудника ФОТ, без повторов.
     expect(docs[1].names.split(' · ').sort()).toEqual(['Иванов Иван', 'Иванов Иван Иванович', 'Неизвестный Н']);
@@ -348,5 +358,126 @@ describe.skipIf(!PG_URL)('payroll-1c-payouts.api — PostgreSQL', () => {
     expect(await toPayLines()).toEqual([{ employee_id: 1, amount: '144880.00' }, { employee_id: 2, amount: '100.00' }]);
     expect((await sql(`SELECT action FROM payroll_1c_payout_imports WHERE document_id = $1 ORDER BY id`, [toPay.id])).map(row => row.action))
       .toEqual(['supersede', 'restore', 'supersede', 'restore']);
+  });
+
+  it('правка в «Ведомостях 1С»: та же версия и то же содержимое из 1С — правка остаётся; новая — данные 1С, месяц из ФОТ', async () => {
+    const GE = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1';
+    const docE = (version: number, ivanov = '1000.00', comment = 'Аванс') => xmlDoc({ guid: GE, version, number: '0000-006001', comment, lines: [
+      { name: 'Иванов Иван', amount: ivanov, idFot: 1, basis: 'аванс' }, { name: 'Пётр Неизвестный', amount: '500.00' },
+    ] });
+    await post(xml(docE(1)));
+    const [{ id }] = await sql('SELECT id::int AS id FROM payroll_1c_payout_documents WHERE doc_guid = $1::uuid', [GE]);
+    const docE1 = async () => (await sql(
+      'SELECT revision, comment, total_amount::text AS total FROM payroll_1c_payout_documents WHERE id = $1', [id]))[0];
+    const linesE = async () => sql(
+      `SELECT full_name_1c, amount::text AS amount, employee_id, resolution, period_month::text AS period_month
+         FROM payroll_1c_payout_lines WHERE document_id = $1 ORDER BY line_no`, [id]);
+
+    // В обход правки и API ведомость из API по-прежнему не меняется.
+    await expect(sql('UPDATE payroll_1c_payout_lines SET amount = 1 WHERE document_id = $1', [id])).rejects.toThrow('пришла из 1С по API');
+
+    // Строка без сотрудника: сумма 500 → 600 и месяц — октябрь; шапка — комментарий.
+    const line2 = { full_name_1c: 'Пётр Неизвестный', employee_id: null, month: '2026-10', amount: '600.00', basis: null };
+    expect(await editPayoutLine({ documentId: id, lineNo: 2, expectedRevision: 1, fields: line2, userId: null }))
+      .toMatchObject({ action: 'edited', revision: 2 });
+    const header = { doc_date: '2026-11-20', doc_number: '0000-006001', organization_inn: '7736255508', period_month: '2026-11',
+      payment_method: 'Аванс', comment: 'Аванс (испр.)' };
+    expect(await editPayoutHeader({ documentId: id, expectedRevision: 2, fields: header, userId: null }))
+      .toMatchObject({ action: 'edited', revision: 3, changes: ['комментарий'] });
+    const edited = [
+      { full_name_1c: 'Иванов Иван', amount: '1000.00', employee_id: 1, resolution: 'auto_id_fot', period_month: null },
+      { full_name_1c: 'Пётр Неизвестный', amount: '600.00', employee_id: null, resolution: 'unmatched', period_month: '2026-10-01' },
+    ];
+    expect(await linesE()).toEqual(edited);
+    expect(await docE1()).toEqual({ revision: 3, comment: 'Аванс (испр.)', total: '1600.00' });
+
+    // Та же версия и новая версия с тем же содержимым — ведомость не трогается.
+    expect((await post(xml(docE(1))))[0].action).toBe('unchanged');
+    expect((await post(xml(docE(2))))[0].action).toBe('unchanged');
+    expect(await linesE()).toEqual(edited);
+    expect(await docE1()).toEqual({ revision: 3, comment: 'Аванс (испр.)', total: '1600.00' });
+
+    // Откат первой выгрузки после правки — отказ (ревизия изменилась).
+    const [firstBatch] = await sql(`SELECT batch_id::text AS id FROM payroll_1c_payout_api_batches
+                                     WHERE changes @> $1::jsonb ORDER BY received_at LIMIT 1`, [JSON.stringify([{ guid: GE, action: 'new' }])]);
+    await expect(rollbackPayoutApiBatch({ batchId: firstBatch.id, by: 'Тест', apply: true })).rejects.toThrow('Откат невозможен');
+
+    // Новая версия с другим содержимым: суммы и комментарий из 1С, месяц строки, выбранный в ФОТ, остаётся.
+    expect((await post(xml(docE(3, '1100.00', 'Аванс v3'))))[0].action).toBe('replace');
+    expect(await linesE()).toEqual([
+      { full_name_1c: 'Иванов Иван', amount: '1100.00', employee_id: 1, resolution: 'auto_id_fot', period_month: null },
+      { full_name_1c: 'Пётр Неизвестный', amount: '500.00', employee_id: null, resolution: 'unmatched', period_month: '2026-10-01' },
+    ]);
+    expect(await docE1()).toEqual({ revision: 4, comment: 'Аванс v3', total: '1600.00' });
+    expect(await journal(GE)).toEqual(['new', 'edit', 'edit', 'replace']);
+  });
+
+  it('правка вида ведомости API снимает и возвращает строку «ЗП к выплате» (сверка по состоянию)', async () => {
+    const [toPay] = await sql(`SELECT id::int AS id FROM payroll_1c_payout_documents WHERE origin = 'to_pay'`);
+    const toPayLines = async () => (await sql('SELECT employee_id FROM payroll_1c_payout_lines WHERE document_id = $1 ORDER BY line_no', [toPay.id]))
+      .map(row => row.employee_id);
+    expect(await toPayLines()).toEqual([1, 2]);
+    const GT = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2';
+    await post(xml(xmlDoc({ guid: GT, version: 1, number: '0000-006002', month: 10, method: 'Аванс', lines: [{ name: 'Иванов Иван', amount: '10.00', idFot: 1 }] })));
+    const [{ id }] = await sql('SELECT id::int AS id FROM payroll_1c_payout_documents WHERE doc_guid = $1::uuid', [GT]);
+    const header = (method: string) => ({ doc_date: '2026-11-20', doc_number: '0000-006002', organization_inn: '7736255508',
+      period_month: '2026-10', payment_method: method, comment: null });
+
+    const premium = await editPayoutHeader({ documentId: id, expectedRevision: 1, fields: header('Премии'), userId: null });
+    expect(premium.warnings).toEqual([expect.stringContaining('снята строка Иванов Иван 144880.00 за 2026-10')]);
+    expect(await toPayLines()).toEqual([2]);
+    const back = await editPayoutHeader({ documentId: id, expectedRevision: 2, fields: header('Аванс'), userId: null });
+    expect(back.warnings).toEqual([expect.stringContaining('возвращена строка Иванов Иван 144880.00')]);
+    expect(await toPayLines()).toEqual([1, 2]);
+    expect((await sql(`SELECT action, source_format FROM payroll_1c_payout_imports WHERE document_id = $1 ORDER BY id DESC LIMIT 2`, [toPay.id])))
+      .toEqual([{ action: 'restore', source_format: 'manual' }, { action: 'supersede', source_format: 'manual' }]);
+  });
+
+  it('правка сотрудника строки — решение ФОТ: новая версия из 1С сохраняет выбранного и «без сотрудника» (ID_FOT главнее)', async () => {
+    const GK = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee3';
+    const docK = (version: number, comment: string) => xmlDoc({ guid: GK, version, number: '0000-006003', comment, lines: [
+      { name: 'Пётр Неизвестный', amount: '500.00' }, { name: 'Иванов Иван', amount: '700.00', idFot: 1 },
+    ] });
+    await post(xml(docK(1, 'v1')));
+    const [{ id }] = await sql('SELECT id::int AS id FROM payroll_1c_payout_documents WHERE doc_guid = $1::uuid', [GK]);
+    const linesK = async () => sql(
+      'SELECT employee_id, resolution FROM payroll_1c_payout_lines WHERE document_id = $1 ORDER BY line_no', [id]);
+    const line = (name: string, amount: string, employeeId: number | null) => ({ full_name_1c: name, employee_id: employeeId, month: '2026-11', amount, basis: null });
+    await editPayoutLine({ documentId: id, lineNo: 1, expectedRevision: 1, fields: line('Пётр Неизвестный', '500.00', 2), userId: null });
+    await editPayoutLine({ documentId: id, lineNo: 2, expectedRevision: 2, fields: line('Иванов Иван', '700.00', null), userId: null });
+    expect(await linesK()).toEqual([{ employee_id: 2, resolution: 'confirmed' }, { employee_id: null, resolution: 'unmatched' }]);
+
+    // Новая версия (другой комментарий — другое содержимое): выбранный в ФОТ остаётся; у второй 1С прислала ID_FOT — он главнее.
+    expect((await post(xml(docK(2, 'v2'))))[0].action).toBe('replace');
+    expect(await linesK()).toEqual([{ employee_id: 2, resolution: 'confirmed' }, { employee_id: 1, resolution: 'auto_id_fot' }]);
+  });
+
+  it('правка номера ведомости из файла (свой ГУИД): 1С находит её и по прежнему номеру, и по исправленному — без второй копии', async () => {
+    const insertFile = async (guid: string, number: string) => {
+      const [row] = await sql(`INSERT INTO payroll_1c_payout_documents (doc_guid, doc_number, doc_date, period_month, payment_method,
+                   organization_inn, total_amount, content_hash, revision, origin)
+                 VALUES ($1::uuid, $2, '2026-11-20', '2026-11-01', 'Аванс', '7736255508', 40, $3, 1, 'file') RETURNING id`, [guid, number, HASH]);
+      await sql(`INSERT INTO payroll_1c_payout_lines (document_id, line_no, line_key, full_name_1c, amount, employee_id, resolution)
+                 VALUES ($1, 1, $2, 'Иванов Иван', 40, 1, 'auto_id_all')`, [row.id, `k-${number}`]);
+      return Number(row.id);
+    };
+    const header = (number: string) => ({ doc_date: '2026-11-20', doc_number: number, organization_inn: '7736255508', period_month: '2026-11',
+      payment_method: 'Аванс', comment: null });
+    const apiDoc = (guid: string, number: string) => xmlDoc({ guid, version: 1, number, lines: [{ name: 'Иванов Иван', amount: '40.00', idFot: 1 }] });
+    const count = async (numbers: string[]) => (await sql(
+      'SELECT count(*)::int AS n FROM payroll_1c_payout_documents WHERE doc_number = ANY($1::text[])', [numbers]))[0].n;
+
+    // Номер исправили на другой — 1С присылает прежний номер: та же ведомость переходит под API.
+    const a = await insertFile('eeeeeeee-eeee-4eee-8eee-eeeeeeeee0a1', '0000-007101');
+    await editPayoutHeader({ documentId: a, expectedRevision: 1, fields: header('0000-007199'), userId: null });
+    expect((await sql('SELECT source_doc_number FROM payroll_1c_payout_documents WHERE id = $1', [a]))[0].source_doc_number).toBe('0000-007101');
+    expect((await post(xml(apiDoc('eeeeeeee-eeee-4eee-8eee-eeeeeeeee0b1', '0000-007101'))))[0].action).toBe('adopted');
+    expect(await count(['0000-007101', '0000-007199'])).toBe(1);
+
+    // Опечатку в номере исправили на номер 1С — 1С присылает исправленный: тоже та же ведомость.
+    const b = await insertFile('eeeeeeee-eeee-4eee-8eee-eeeeeeeee0a2', '0000-00711');
+    await editPayoutHeader({ documentId: b, expectedRevision: 1, fields: header('0000-007111'), userId: null });
+    expect((await post(xml(apiDoc('eeeeeeee-eeee-4eee-8eee-eeeeeeeee0b2', '0000-007111'))))[0].action).toBe('adopted');
+    expect(await count(['0000-00711', '0000-007111'])).toBe(1);
   });
 });

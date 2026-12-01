@@ -2,11 +2,11 @@ import { apiClient } from '../api/client';
 import type { ITableExportSnapshot } from '../utils/tableView';
 
 /**
- * Ведомости выплаты из 1С (миграции 328, 379): загрузка файлом с предпросмотром, ведомости сотрудника и журнал всех
- * ведомостей. Суммы — «Выплаты на карту (1С)» «Расчётов», из «Суммы» вычитаются в «Остаток к выплате».
+ * Ведомости выплаты из 1С (миграции 328, 379, 388): ведомости сотрудника, журнал всех ведомостей и его правка. Суммы —
+ * «Выплаты на карту (1С)» «Расчётов», из «Суммы» вычитаются в «Остаток к выплате».
  */
 
-/** Откуда ведомость: по API из 1С, файлом («Загрузить из 1С»), из регистра ЗУП, генератором, ведомостью бригады, «ЗП к выплате» ЗУП2. */
+/** Откуда ведомость: по API из 1С, файлом (до 388), из регистра ЗУП, генератором, ведомостью бригады, «ЗП к выплате» ЗУП2. */
 export type PayoutOrigin = 'api' | 'file' | 'register' | 'generator' | 'brigade_sheet' | 'to_pay';
 
 /**
@@ -55,6 +55,8 @@ export interface IPayoutJournalDoc {
   /** cancelled — распроведена или удалена в 1С: строк нет, суммы не учитываются. */
   state: 'active' | 'cancelled';
   version: string | null;
+  /** Ревизия ведомости: правка отправляет ту, что видел пользователь (изменили — 409). */
+  revision: number;
   updated_at: string;
 }
 
@@ -78,62 +80,49 @@ export interface IPayoutJournalLine {
 }
 
 export interface IPayoutsCapability {
-  can_import: boolean;
+  /** ✎ в журнале «Ведомости 1С»: правка «Расчётов» и весь штат. */
+  can_edit: boolean;
   /** Журнал «Ведомости 1С» — весь штат. */
   can_view_journal: boolean;
 }
 
-export interface IPayoutCandidate {
-  employee_id: number;
+export type PayoutResolution = 'auto_id_fot' | 'auto_id_all' | 'confirmed' | 'unmatched';
+
+/** Шапка ведомости в окне правки: период — YYYY-MM, пустой комментарий — null. */
+export interface IPayoutHeaderPayload {
+  doc_date: string;
+  doc_number: string;
+  organization_inn: string;
+  period_month: string;
+  payment_method: string;
+  comment: string | null;
+}
+
+/** Строка ведомости в окне правки: месяц — YYYY-MM, сумма — рубли строкой «1234.50», employee_id null — без сотрудника. */
+export interface IPayoutLinePayload {
+  full_name_1c: string;
+  employee_id: number | null;
+  month: string;
+  amount: string;
+  basis: string | null;
+}
+
+export interface IPayoutEditResult {
+  /** unchanged — те же значения: ничего не записано. */
+  action: 'edited' | 'unchanged';
+  revision: number;
+  changes: string[];
+  /** Снятые или возвращённые строки «ЗП к выплате». */
+  warnings: string[];
+}
+
+/** Сотрудник для строки ведомости; eligible = false — в месяце строки у подрядчика, выбрать нельзя. */
+export interface IPayoutEmployeeOption {
+  id: number;
   full_name: string;
   department: string | null;
-  worked_in_month: boolean;
-  by_id_all: boolean;
-  brigade_match: boolean;
-}
-
-export type PayoutResolution = 'auto_id_fot' | 'auto_id_all' | 'confirmed' | 'unmatched';
-export type PayoutPreviewStatus = 'new' | 'unchanged' | 'enrich' | 'changed';
-export type PayoutImportAction = 'new' | 'replace' | 'enrich' | 'relink' | 'unchanged';
-
-export interface IPayoutPreviewLine {
-  fingerprint: string;
-  line_no: number;
-  full_name: string;
-  brigade: string | null;
-  amount: string;
-  auto_employee_id: number | null;
-  current_employee_id: number | null;
-  current_resolution: PayoutResolution | null;
-  candidates: IPayoutCandidate[];
-}
-
-export interface IPayoutPreview {
-  format: 'zup2' | 'external';
-  document: {
-    doc_guid: string;
-    doc_number: string;
-    zup2_number: string | null;
-    doc_date: string;
-    period_month: string;
-    payment_method: string;
-    salary_project: string | null;
-    total_amount: string;
-  };
-  status: PayoutPreviewStatus;
-  expected_revision: number;
-  incoming_content_hash: string;
-  changes: { header: Array<{ field: string; before: string | null; after: string | null }>; added: string[]; removed: string[] } | null;
-  enrich_fields: string[];
-  lines: IPayoutPreviewLine[];
-}
-
-export interface IPayoutImportResult {
-  action: PayoutImportAction;
-  document_id: number | null;
-  revision: number;
-  lines_matched: number;
-  lines_unmatched: number;
+  dismissed: boolean;
+  eligible: boolean;
 }
 
 interface IApiResponse<T> { success: boolean; data: T }
@@ -146,14 +135,8 @@ export const PAYOUTS_1C_KEYS = {
   employee: (employeeId: number, from: string, to: string) => ['payroll-1c-payouts', 'employee', employeeId, from, to] as const,
 };
 
-const fileForm = (file: File): FormData => {
-  const form = new FormData();
-  form.append('file', file, file.name);
-  return form;
-};
-
 export const payroll1cPayoutsService = {
-  /** Видна ли кнопка «Загрузить из 1С» — та же проверка, что у загрузки. */
+  /** Виден ли журнал «Ведомости 1С» и ✎ в нём — те же проверки, что у сервера. */
   capability: async (signal?: AbortSignal): Promise<IPayoutsCapability> =>
     (await apiClient.get<IApiResponse<IPayoutsCapability>>('/payroll/1c-payouts/capability', { signal })).data,
 
@@ -182,24 +165,24 @@ export const payroll1cPayoutsService = {
   months: async (signal?: AbortSignal): Promise<string[]> =>
     (await apiClient.get<IApiResponse<string[]>>('/payroll/1c-payouts/months', { signal })).data,
 
-  preview: async (file: File): Promise<IPayoutPreview> => {
-    const res = await apiClient.post<IApiResponse<IPayoutPreview>>('/payroll/1c-payouts/preview', fileForm(file));
-    return res.data;
-  },
+  /** Правка шапки ведомости (expected_revision — ревизия, которую видел пользователь). */
+  editHeader: async (id: number, expectedRevision: number, payload: IPayoutHeaderPayload): Promise<IPayoutEditResult> =>
+    (await apiClient.patch<IApiResponse<IPayoutEditResult>>(
+      `/payroll/1c-payouts/documents/${id}`,
+      { expected_revision: expectedRevision, ...payload },
+    )).data,
 
-  /** choices: fingerprint строки → сотрудник; null — «Без сотрудника». */
-  importFile: async (file: File, params: {
-    preview: IPayoutPreview;
-    confirmReplace: boolean;
-    choices: Record<string, number | null>;
-  }): Promise<IPayoutImportResult> => {
-    const form = fileForm(file);
-    form.append('incoming_content_hash', params.preview.incoming_content_hash);
-    form.append('expected_revision', String(params.preview.expected_revision));
-    form.append('confirm_replace', params.confirmReplace ? 'true' : 'false');
-    form.append('choices', JSON.stringify(params.choices));
-    const res = await apiClient.post<IApiResponse<IPayoutImportResult>>('/payroll/1c-payouts/import', form);
-    return res.data;
+  /** Правка строки ведомости. */
+  editLine: async (id: number, lineNo: number, expectedRevision: number, payload: IPayoutLinePayload): Promise<IPayoutEditResult> =>
+    (await apiClient.patch<IApiResponse<IPayoutEditResult>>(
+      `/payroll/1c-payouts/documents/${id}/lines/${lineNo}`,
+      { expected_revision: expectedRevision, ...payload },
+    )).data,
+
+  /** Сотрудники для строки ведомости по ФИО (от 2 символов), месяц — YYYY-MM строки. */
+  searchEmployees: async (term: string, month: string, signal?: AbortSignal): Promise<IPayoutEmployeeOption[]> => {
+    const search = new URLSearchParams({ q: term, month });
+    return (await apiClient.get<IApiResponse<IPayoutEmployeeOption[]>>(`/payroll/1c-payouts/employees?${search.toString()}`, { signal })).data;
   },
 
   /** Перечисленное сотруднику за месяцы начисления from — to (YYYY-MM). */

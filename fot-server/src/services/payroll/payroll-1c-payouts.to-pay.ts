@@ -47,11 +47,15 @@ const bumpRevision = async (client: PoolClient, documentId: number): Promise<{ r
   return { revision: Number(row.revision), contentHash: row.content_hash };
 };
 
-/** Привести строки «ЗП к выплате» в соответствие с ведомостями API. Возвращает, что снято и что возвращено. */
+/**
+ * Привести строки «ЗП к выплате» в соответствие с ведомостями API. Возвращает, что снято и что возвращено. manual —
+ * сверку вызвала правка в «Ведомостях 1С» (миграция 388): в журнале — её источник и автор.
+ */
 export const reconcileToPayLines = async (client: PoolClient, ctx: {
   batchId: string | null;
   keyId: string | null;
   bodySha: string;
+  manual?: { userId: string | null };
 }): Promise<IToPayChange[]> => {
   const docs = await rowsOf<{ id: string; doc_number: string; period_month: string }>(
     client,
@@ -134,7 +138,7 @@ export const reconcileToPayLines = async (client: PoolClient, ctx: {
     await writeApiJournal(client, {
       documentId, action, revisionBefore: revision, contentHashBefore: contentHash, contentHashAfter: contentHash,
       previousHeader: null, previousLines: action === 'supersede' ? lines : [], bodySha256: ctx.bodySha,
-      targets: [], amountsCents: new Map(), keyId: ctx.keyId, batchId: ctx.batchId,
+      targets: [], amountsCents: new Map(), keyId: ctx.keyId, batchId: ctx.batchId, manual: ctx.manual,
     });
   }
   return changes;

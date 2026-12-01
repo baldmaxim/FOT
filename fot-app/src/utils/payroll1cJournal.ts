@@ -67,8 +67,6 @@ export const PAYOUT_JOURNAL_COLUMNS: ReadonlyArray<IRegistryColumn<IPayoutJourna
     exportValue: doc => (doc.unmatched_lines === 0 ? null : doc.unmatched_amount) },
   { key: 'comment', label: 'Комментарий', type: 'text',
     text: doc => doc.comment ?? '—', sortValue: doc => doc.comment },
-  { key: 'origin', label: 'Откуда', type: 'text', width: 170, nowrap: true,
-    text: doc => PAYOUT_ORIGIN_LABELS[doc.origin] ?? doc.origin, sortValue: doc => PAYOUT_ORIGIN_LABELS[doc.origin] ?? doc.origin },
   { key: 'state', label: 'Состояние', type: 'text', width: 160, nowrap: true,
     title: 'Отменена в 1С — ведомость распровели или удалили: её суммы не учитываются',
     text: doc => PAYOUT_STATE_LABELS[doc.state], sortValue: doc => PAYOUT_STATE_LABELS[doc.state] },
@@ -91,19 +89,19 @@ export const payoutJournalSearchText = (doc: IPayoutJournalListDoc): string => (
   [doc.doc_number, doc.zup2_number, doc.names].filter(Boolean).join(' · ')
 );
 
-/** Столбцы состава ведомости. */
+/** Столбцы состава ведомости. Ширины — чтобы на 1280 со столбцом ✎ таблица помещалась в окно без прокрутки. */
 export const PAYOUT_LINE_COLUMNS: ReadonlyArray<IRegistryColumn<IPayoutJournalLine>> = [
   { key: 'full_name_1c', label: 'ФИО в 1С', type: 'text',
     text: line => line.full_name_1c, sortValue: line => line.full_name_1c },
-  { key: 'employee_name', label: 'Сотрудник ФОТ', type: 'text', width: 220,
+  { key: 'employee_name', label: 'Сотрудник ФОТ', type: 'text', width: 200,
     text: line => line.employee_name ?? '—', sortValue: line => line.employee_name },
-  { key: 'month', label: 'Месяц', type: 'text', width: 130, nowrap: true,
+  { key: 'month', label: 'Месяц', type: 'text', width: 120, nowrap: true,
     text: line => monthLabel(line.month), sortValue: line => line.month },
   { key: 'amount', label: 'Сумма', type: 'money', width: 130, nowrap: true, numeric: true,
     text: line => money(line.amount), sortValue: line => toCents(line.amount), exportValue: line => line.amount },
-  { key: 'basis', label: 'Основание', type: 'text', width: 220,
+  { key: 'basis', label: 'Основание', type: 'text', width: 180,
     text: line => line.basis ?? '—', sortValue: line => line.basis },
-  { key: 'resolution', label: 'Как найден', type: 'text', width: 170, nowrap: true,
+  { key: 'resolution', label: 'Как найден', type: 'text', width: 160, nowrap: true,
     title: 'Как строка 1С привязана к сотруднику ФОТ',
     text: line => PAYOUT_RESOLUTION_LABELS[line.resolution] ?? line.resolution,
     sortValue: line => PAYOUT_RESOLUTION_LABELS[line.resolution] ?? line.resolution },

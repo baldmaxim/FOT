@@ -1,5 +1,6 @@
 import { useMemo, useState, type FC } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { Pencil } from 'lucide-react';
 
 import {
   PAYOUTS_1C_KEYS,
@@ -11,7 +12,6 @@ import { formatDate } from '../../utils/formatMoney';
 import { formatAccrualMonthLabel } from '../../utils/payrollAccruals';
 import {
   PAYOUT_LINE_COLUMNS,
-  PAYOUT_ORIGIN_LABELS,
   PAYOUT_STATE_LABELS,
   payoutLinesTotals,
   payoutOrganizationLabel,
@@ -19,12 +19,18 @@ import {
 import { formatPaidAmount } from '../../utils/payrollPaid';
 import { buildExportTable, type ITableView } from '../../utils/tableView';
 import { RegistryPanel } from '../ui/registry/RegistryPanel';
+import { Payroll1cHeaderForm } from './Payroll1cHeaderForm';
+import { Payroll1cLineForm } from './Payroll1cLineForm';
 import { PayrollRegistryModal } from './registry/PayrollRegistryModal';
 import styles from './Payroll1cJournal.module.css';
 
 interface IPayroll1cDocumentModalProps {
   /** Строка журнала: шапка видна сразу, строки догружаются. */
   doc: IPayoutJournalDoc;
+  /** «Изменить» шапку и ✎ у строк (миграция 388): правка «Расчётов» и весь штат. */
+  canEdit?: boolean;
+  /** Виды ведомостей журнала — подсказки поля «Вид». */
+  methodOptions?: readonly string[];
   onClose: () => void;
   /** Клик по сотруднику ФОТ: его карточка «Расчётов» за месяц строки. */
   onOpenEmployee?: (employeeId: number, month: string) => void;
@@ -38,11 +44,16 @@ const sendExport = payroll1cPayoutsService.exportJournal;
 
 /**
  * «Ведомости 1С» → ведомость: строки в порядке 1С — ФИО в 1С, сотрудник ФОТ, месяц начисления, сумма, основание и как
- * строка привязана (ID_FOT, код физлица, ФИО, без сотрудника); сотрудник ФОТ — ссылка на его карточку. Над таблицей — вид, организация, откуда, состояние и
- * комментарий. Отменённая в 1С — без строк.
+ * строка привязана (ID_FOT, код физлица, ФИО, без сотрудника); сотрудник ФОТ — ссылка на его карточку. Над таблицей —
+ * вид, организация, период, сумма, состояние и комментарий. Отменённая в 1С — без строк. canEdit — «Изменить» шапку
+ * (то же окно, что ✎ в журнале) и ✎ строки.
  */
-export const Payroll1cDocumentModal: FC<IPayroll1cDocumentModalProps> = ({ doc, onClose, onOpenEmployee }) => {
+export const Payroll1cDocumentModal: FC<IPayroll1cDocumentModalProps> = ({
+  doc, canEdit = false, methodOptions = [], onClose, onOpenEmployee,
+}) => {
   const [filterOpen, setFilterOpen] = useState(false);
+  const [editing, setEditing] = useState<IPayoutJournalLine | null>(null);
+  const [editingHeader, setEditingHeader] = useState(false);
   const query = useQuery({
     queryKey: PAYOUTS_1C_KEYS.journalDoc(doc.id),
     queryFn: ({ signal }) => payroll1cPayoutsService.journalDoc(doc.id, signal),
@@ -85,12 +96,25 @@ export const Payroll1cDocumentModal: FC<IPayroll1cDocumentModalProps> = ({ doc, 
   } : undefined), [onOpenEmployee]);
 
   return (
-    <PayrollRegistryModal title={title} onClose={onClose} closeOnEscape={!filterOpen} backLabel="Назад к ведомостям">
+    <PayrollRegistryModal
+      title={title}
+      onClose={onClose}
+      closeOnEscape={!filterOpen && editing === null && !editingHeader}
+      backLabel="Назад к ведомостям"
+    >
       <div className={styles.docInfo}>
-        <p className={styles.docLine}>
-          {subtitle} · {PAYOUT_ORIGIN_LABELS[header.origin] ?? header.origin}
-          {header.version !== null && ` (версия ${header.version})`}
-        </p>
+        <div className={styles.docHead}>
+          <p className={styles.docLine}>
+            {subtitle}
+            {header.version !== null && ` · версия ${header.version}`}
+          </p>
+          {canEdit && header.state !== 'cancelled' && (
+            <button type="button" className={styles.docEdit} aria-haspopup="dialog" onClick={() => setEditingHeader(true)}>
+              <Pencil size={14} aria-hidden="true" />
+              Изменить
+            </button>
+          )}
+        </div>
         {header.state === 'cancelled' && (
           <p className={styles.warn} role="status">
             {PAYOUT_STATE_LABELS.cancelled}: ведомость распровели или удалили, её суммы не учитываются.
@@ -114,9 +138,22 @@ export const Payroll1cDocumentModal: FC<IPayroll1cDocumentModalProps> = ({ doc, 
         sendExport={sendExport}
         totals={payoutLinesTotals}
         cellRenderers={cellRenderers}
+        onEdit={canEdit && header.state !== 'cancelled' ? setEditing : undefined}
         raisedFilters
         onFilterOpenChange={setFilterOpen}
       />
+      {editingHeader && (
+        <Payroll1cHeaderForm doc={header} methodOptions={methodOptions} onClose={() => setEditingHeader(false)} />
+      )}
+      {editing && (
+        <Payroll1cLineForm
+          documentId={header.id}
+          revision={header.revision}
+          docPeriod={header.period_month}
+          line={editing}
+          onClose={() => setEditing(null)}
+        />
+      )}
     </PayrollRegistryModal>
   );
 };

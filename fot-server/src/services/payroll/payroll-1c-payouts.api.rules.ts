@@ -16,6 +16,7 @@
 import { createHash } from 'node:crypto';
 
 import { canonicalJson } from '../../utils/canonical-json.js';
+import { MANUAL_UNMATCHED_REASON } from './payroll-1c-payouts.edit.rules.js';
 import type { IPayoutApiDocument } from './payroll-1c-payouts.month-xml.js';
 
 export type PayoutApiAction = 'new' | 'replace' | 'restore' | 'unchanged' | 'stale' | 'already_loaded' | 'adopted';
@@ -192,7 +193,8 @@ const ymOf = (date: string): string => date.slice(0, 7);
  *  - пара строк — по line_key (ФИО + сумма + номер среди одинаковых), затем по «сотрудник + сумма»;
  *  - перенос месяца строки (367) остаётся у пары; ведомость целиком перенесена в ФОТ в другой месяц (storedPeriod ≠
  *    период 1С при adopt) — этот месяц у всех строк без своего переноса;
- *  - сотрудник, выбранный в ФОТ (resolution confirmed), остаётся, если 1С не прислала ID_FOT; ID_FOT главнее;
+ *  - сотрудник, выбранный в ФОТ (resolution confirmed), остаётся, если 1С не прислала ID_FOT; ID_FOT главнее; так же
+ *    «без сотрудника», выбранное в «Ведомостях 1С» (388, причина MANUAL_UNMATCHED_REASON);
  *  - у переноса нет пары (в 1С сумма изменилась) — предупреждение; у ручного выбора — если сотрудник после замены
  *    остался без строк в ведомости (строки разбиты иначе, но человек тот же — без предупреждения).
  * Месяц строки, совпавший с периодом 1С, — без переноса (NULL).
@@ -222,7 +224,9 @@ export const carryFotDecisions = (input: {
   const lines = new Map<string, ICarriedLine>();
   for (const target of input.targets) {
     const old = pairs.get(target.lineKey) ?? null;
-    const keepEmployee = old !== null && old.resolution === 'confirmed' && old.employee_id !== null && target.resolution !== 'auto_id_fot';
+    const manualDecision = old !== null && ((old.resolution === 'confirmed' && old.employee_id !== null)
+      || (old.resolution === 'unmatched' && old.resolution_reason === MANUAL_UNMATCHED_REASON));
+    const kept = manualDecision && target.resolution !== 'auto_id_fot' ? old : null;
     let periodMonth: string | null = null;
     let periodMonthReason: string | null = null;
     if (old?.period_month) {
@@ -237,9 +241,9 @@ export const carryFotDecisions = (input: {
       periodMonthReason = null;
     }
     lines.set(target.lineKey, {
-      employeeId: keepEmployee ? old.employee_id : target.employeeId,
-      resolution: keepEmployee ? 'confirmed' : target.resolution,
-      reason: keepEmployee ? (old.resolution_reason ?? 'выбран в ФОТ') : target.reason,
+      employeeId: kept ? kept.employee_id : target.employeeId,
+      resolution: kept ? (kept.employee_id === null ? 'unmatched' : 'confirmed') : target.resolution,
+      reason: kept ? (kept.resolution_reason ?? 'выбран в ФОТ') : target.reason,
       periodMonth,
       periodMonthReason,
     });

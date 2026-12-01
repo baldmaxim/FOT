@@ -4,16 +4,15 @@ import request from 'supertest';
 import jwt from 'jsonwebtoken';
 
 /**
- * Ведомости выплаты из 1С (миграция 328): загрузка — только при правке «Расчётов» и всём штате «Зарплаты».
- * Права и приём файла настоящие (resolveEffectivePageAccess, canImportPayouts1c, multer), сервис — заглушка.
- * Без права — 403 ДО приёма файла (большой файл не даёт 413); кнопка (capability) и API решаются одной функцией.
- * Журнал «Ведомости 1С» (миграция 379) — только весь штат: частичному охвату 403 и кнопки нет.
+ * Ведомости выплаты из 1С: журнал «Ведомости 1С» (миграция 379) и его правка (388) — только весь штат «Зарплаты», правка —
+ * ещё и правка «Расчётов». Права настоящие (resolveEffectivePageAccess, canEditPayouts1c), сервис правки — заглушка:
+ * ✎ (capability) и API решаются одной функцией. Загрузки файлом («Загрузить из 1С») больше нет — 404.
  */
 
 const h = vi.hoisted(() => ({
   listedUserIds: new Set<string>(),
   scope: 'all' as string[] | 'all',
-  previews: [] as number[],
+  edits: [] as Array<{ documentId: number; lineNo?: number; expectedRevision: number }>,
 }));
 
 vi.mock('../config/postgres.js', () => ({
@@ -48,11 +47,15 @@ vi.mock('../services/hiring-access.service.js', () => ({
   isHiringRequesterRole: vi.fn(() => false),
 }));
 vi.mock('../services/object-kpi-roles-cache.service.js', () => ({ isEconomicsHead: vi.fn(async () => false) }));
-vi.mock('../services/payroll/payroll-1c-payouts.service.js', async importOriginal => ({
-  ...(await importOriginal<typeof import('../services/payroll/payroll-1c-payouts.service.js')>()),
-  previewPayouts1c: vi.fn(async (buffer: Buffer) => {
-    h.previews.push(buffer.length);
-    return { status: 'new' };
+vi.mock('../services/payroll/payroll-1c-payouts.edit.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../services/payroll/payroll-1c-payouts.edit.js')>()),
+  editPayoutHeader: vi.fn(async (input: { documentId: number; expectedRevision: number }) => {
+    h.edits.push({ documentId: input.documentId, expectedRevision: input.expectedRevision });
+    return { action: 'unchanged', revision: input.expectedRevision, changes: [], warnings: [] };
+  }),
+  editPayoutLine: vi.fn(async (input: { documentId: number; lineNo: number; expectedRevision: number }) => {
+    h.edits.push({ documentId: input.documentId, lineNo: input.lineNo, expectedRevision: input.expectedRevision });
+    return { action: 'unchanged', revision: input.expectedRevision, changes: [], warnings: [] };
   }),
 }));
 
@@ -79,55 +82,74 @@ const tokenFor = (userId: string, roleCode: string): string => jwt.sign(
   { expiresIn: '1h' },
 );
 
-const XML = Buffer.from('<?xml version="1.0" encoding="UTF-8"?><ЗУП_ВЫПЛАТЫ/>', 'utf8');
-const BIG = Buffer.alloc(6 * 1024 * 1024, 0x20);
-
 const capability = (userId: string, role: string) => request(app)
   .get('/api/payroll/1c-payouts/capability').set('Authorization', `Bearer ${tokenFor(userId, role)}`);
 const journal = (userId: string, role: string) => request(app)
   .get('/api/payroll/1c-payouts/documents?months=2026-11').set('Authorization', `Bearer ${tokenFor(userId, role)}`);
-const upload = (userId: string, role: string, file: Buffer, name = 'ведомость.xml') => request(app)
-  .post('/api/payroll/1c-payouts/preview')
-  .set('Authorization', `Bearer ${tokenFor(userId, role)}`)
-  .attach('file', file, name);
+const HEADER = {
+  expected_revision: 3, doc_date: '2026-11-20', doc_number: '0000-003001', organization_inn: '7736255508',
+  period_month: '2026-11', payment_method: 'Аванс', comment: null,
+};
+const LINE = { expected_revision: 3, full_name_1c: 'Иванов Иван', employee_id: 1, month: '2026-11', amount: '1000.50', basis: null };
+const editHeader = (userId: string, role: string, body: object = HEADER) => request(app)
+  .patch('/api/payroll/1c-payouts/documents/7').set('Authorization', `Bearer ${tokenFor(userId, role)}`).send(body);
+const editLine = (userId: string, role: string, body: object = LINE) => request(app)
+  .patch('/api/payroll/1c-payouts/documents/7/lines/2').set('Authorization', `Bearer ${tokenFor(userId, role)}`).send(body);
 
 beforeEach(() => {
   h.listedUserIds.clear();
   h.scope = 'all';
-  h.previews.length = 0;
+  h.edits.length = 0;
   invalidateRolePageAccessCache();
 });
 
-describe('ведомости выплаты из 1С: права и приём файла', () => {
-  it('не из списка «Зарплаты» — 403 и на кнопку, и на загрузку, даже большого файла', async () => {
+describe('ведомости выплаты из 1С: права журнала и правки', () => {
+  it('не из списка «Зарплаты» — 403 и на capability, и на журнал, и на правку', async () => {
     expect((await capability('outside', 'office')).status).toBe(403);
     expect((await journal('outside', 'office')).status).toBe(403);
-    expect((await upload('outside', 'office', BIG)).status).toBe(403);
-    expect(h.previews).toEqual([]);
+    expect((await editHeader('outside', 'office')).status).toBe(403);
+    expect((await editLine('outside', 'office')).status).toBe(403);
+    expect(h.edits).toEqual([]);
   });
 
-  it('из списка с частичным охватом (админ компании) — кнопок нет, журнал и загрузка 403 (загрузка — до приёма файла)', async () => {
+  it('из списка с частичным охватом (админ компании) — ни журнала, ни ✎: журнал и правка 403', async () => {
     h.listedUserIds.add('company-admin');
     h.scope = ['dep-1'];
     const cap = await capability('company-admin', 'admin');
     expect(cap.status).toBe(200);
-    expect(cap.body.data).toEqual({ can_import: false, can_view_journal: false });
+    expect(cap.body.data).toEqual({ can_edit: false, can_view_journal: false });
     expect((await journal('company-admin', 'admin')).status).toBe(403);
-    expect((await upload('company-admin', 'admin', BIG)).status).toBe(403);
-    expect(h.previews).toEqual([]);
+    expect((await editHeader('company-admin', 'admin')).status).toBe(403);
+    expect((await editLine('company-admin', 'admin')).status).toBe(403);
+    expect(h.edits).toEqual([]);
   });
 
-  it('из списка со всем штатом — кнопки есть, журнал открывается; больше 5 МБ — 413, не .xml — 400, .xml — предпросмотр', async () => {
+  it('из списка со всем штатом — журнал и ✎; правка проверяет ввод; загрузки файлом нет', async () => {
     h.listedUserIds.add('buh');
     const cap = await capability('buh', 'office');
-    expect(cap.body.data).toEqual({ can_import: true, can_view_journal: true });
+    expect(cap.body.data).toEqual({ can_edit: true, can_view_journal: true });
     const docs = await journal('buh', 'office');
     expect(docs.status).toBe(200);
     expect(docs.body.data).toEqual([]);
-    expect((await upload('buh', 'office', BIG)).status).toBe(413);
-    expect((await upload('buh', 'office', XML, 'ведомость.xlsx')).status).toBe(400);
-    const ok = await upload('buh', 'office', XML);
-    expect(ok.status).toBe(200);
-    expect(h.previews).toEqual([XML.length]);
+
+    expect((await editHeader('buh', 'office')).status).toBe(200);
+    expect((await editLine('buh', 'office')).status).toBe(200);
+    expect(h.edits).toEqual([{ documentId: 7, expectedRevision: 3 }, { documentId: 7, lineNo: 2, expectedRevision: 3 }]);
+
+    const bad = async (response: Promise<request.Response>) => {
+      const res = await response;
+      return [res.status, res.body.error];
+    };
+    expect(await bad(editLine('buh', 'office', { ...LINE, amount: '10.555' })))
+      .toEqual([400, 'Сумма — число, не больше двух знаков после запятой']);
+    expect(await bad(editLine('buh', 'office', { ...LINE, amount: '0' }))).toEqual([400, 'Сумма должна быть больше нуля']);
+    expect(await bad(editLine('buh', 'office', { ...LINE, full_name_1c: '  ' }))).toEqual([400, 'Заполните «ФИО в 1С»']);
+    expect(await bad(editHeader('buh', 'office', { ...HEADER, doc_date: '2026-02-30' }))).toEqual([400, 'Такой даты нет']);
+    expect(await bad(editHeader('buh', 'office', { ...HEADER, organization_inn: '1234567890' }))).toEqual([400, 'Выберите организацию']);
+    expect(await bad(editHeader('buh', 'office', { ...HEADER, expected_revision: undefined }))).toEqual([400, 'Required']);
+    expect(h.edits).toHaveLength(2);
+
+    expect((await request(app).post('/api/payroll/1c-payouts/preview')
+      .set('Authorization', `Bearer ${tokenFor('buh', 'office')}`)).status).toBe(404);
   });
 });

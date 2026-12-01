@@ -15,11 +15,13 @@ import {
   payoutJournalSearchText,
   payoutJournalTotals,
 } from '../../utils/payroll1cJournal';
+import { payoutMethodOptions } from '../../utils/payroll1cEdit';
 import { buildExportTable, type ITableView } from '../../utils/tableView';
 import { ModalShell } from '../ui/ModalShell';
 import { RegistryPanel } from '../ui/registry/RegistryPanel';
 import type { IRegistryRowTone } from '../ui/registry/RegistryTable';
 import { Payroll1cDocumentModal } from './Payroll1cDocumentModal';
+import { Payroll1cHeaderForm } from './Payroll1cHeaderForm';
 import modal from './PayrollModal.module.css';
 import styles from './Payroll1cJournal.module.css';
 
@@ -28,6 +30,8 @@ interface IPayroll1cJournalModalProps {
   initialMonths: string[];
   /** Месяцы, которые можно выбрать (по возрастанию). */
   monthOptions: string[];
+  /** ✎ у ведомостей и их строк (миграция 388): правка «Расчётов» и весь штат. */
+  canEdit?: boolean;
   onClose: () => void;
   /** Клик по сотруднику ФОТ в ведомости: его карточка «Расчётов» за месяц строки. */
   onOpenEmployee?: (employeeId: number, month: string) => void;
@@ -42,17 +46,22 @@ const docLabel = (doc: IPayoutJournalListDoc): string => `Ведомость №
 const sendExport = payroll1cPayoutsService.exportJournal;
 const CANCELLED_TONE: IRegistryRowTone = { tone: 'dismissed', hint: `${PAYOUT_STATE_LABELS.cancelled}: суммы не учитываются` };
 const rowTone = (doc: IPayoutJournalListDoc): IRegistryRowTone | null => (isCancelledPayout(doc) ? CANCELLED_TONE : null);
+/** Отменённую в 1С не правят: её суммы не учитываются, вернётся она новой версией из 1С. */
+const canEditDoc = (doc: IPayoutJournalListDoc): boolean => !isCancelledPayout(doc);
 
 /**
  * «Расчёты» → «Ведомости 1С»: все ведомости выплаты за выбранные месяцы, как журнал 1С (весь штат — кнопку видит только
- * он). Поиск — по номеру и ФИО строк, фильтры у столбцов (вид, период, организация, откуда, состояние), «Экспорт» —
- * видимые строки. Отменённые в 1С — бледнее, в «Итого» не входят. Клик по ведомости — её строки.
+ * он). Поиск — по номеру и ФИО строк, фильтры у столбцов (вид, период, организация, состояние), «Экспорт» — видимые
+ * строки. Отменённые в 1С — бледнее, в «Итого» не входят. Клик по ведомости — её строки; ✎ (canEdit) — шапка ведомости.
  */
-export const Payroll1cJournalModal: FC<IPayroll1cJournalModalProps> = ({ initialMonths, monthOptions, onClose, onOpenEmployee }) => {
+export const Payroll1cJournalModal: FC<IPayroll1cJournalModalProps> = ({
+  initialMonths, monthOptions, canEdit = false, onClose, onOpenEmployee,
+}) => {
   const titleId = useId();
   const [months, setMonths] = useState<string[]>(initialMonths);
   const [filterOpen, setFilterOpen] = useState(false);
   const [opened, setOpened] = useState<IPayoutJournalListDoc | null>(null);
+  const [editing, setEditing] = useState<IPayoutJournalListDoc | null>(null);
   const query = useQuery({
     queryKey: PAYOUTS_1C_KEYS.journal(months),
     queryFn: ({ signal }) => payroll1cPayoutsService.journal(months, signal),
@@ -63,6 +72,7 @@ export const Payroll1cJournalModal: FC<IPayroll1cJournalModalProps> = ({ initial
   });
   const tooMany = months.length > MAX_MONTHS;
   const period = formatPaidPeriod(months);
+  const methodOptions = useMemo(() => payoutMethodOptions(query.data), [query.data]);
   const buildExport = useMemo(
     () => (docs: ReadonlyArray<IPayoutJournalListDoc>, totals?: Readonly<Record<string, string | number | null>>) => buildExportTable({
       title: 'Ведомости 1С',
@@ -81,7 +91,7 @@ export const Payroll1cJournalModal: FC<IPayroll1cJournalModalProps> = ({ initial
       onClose={onClose}
       overlayClassName={modal.overlay}
       containerClassName={styles.container}
-      closeOnEscape={!filterOpen && opened === null}
+      closeOnEscape={!filterOpen && opened === null && editing === null}
       aria-labelledby={titleId}
     >
       {({ requestClose }) => (
@@ -121,12 +131,23 @@ export const Payroll1cJournalModal: FC<IPayroll1cJournalModalProps> = ({ initial
               totals={payoutJournalTotals}
               rowTone={rowTone}
               onRowClick={setOpened}
+              onEdit={canEdit ? setEditing : undefined}
+              canEditRow={canEditDoc}
               raisedFilters
               onFilterOpenChange={setFilterOpen}
             />
           </div>
 
-          {opened && <Payroll1cDocumentModal doc={opened} onClose={() => setOpened(null)} onOpenEmployee={onOpenEmployee} />}
+          {opened && (
+            <Payroll1cDocumentModal
+              doc={opened}
+              canEdit={canEdit}
+              methodOptions={methodOptions}
+              onClose={() => setOpened(null)}
+              onOpenEmployee={onOpenEmployee}
+            />
+          )}
+          {editing && <Payroll1cHeaderForm doc={editing} methodOptions={methodOptions} onClose={() => setEditing(null)} />}
         </>
       )}
     </ModalShell>

@@ -3,7 +3,6 @@ import { Router } from 'express';
 import { authenticate, requireAnyPageAccess, requirePageAccess } from '../middleware/auth.js';
 import { noStore } from '../middleware/noStore.js';
 import { serverTiming } from '../middleware/serverTiming.js';
-import { acceptPayout1cFile, requirePayouts1cImport } from '../middleware/payout1cUpload.js';
 import { acceptSupplementFiles } from '../middleware/payrollSupplementFilesUpload.js';
 import {
   requireBrigadeOutputAccess,
@@ -51,7 +50,7 @@ const termsEdit = requirePageAccess('/salary/terms', 'edit');
 // и на «Расчётах».
 const deductionsView = requireAnyPageAccess(['/salary/terms', '/salary/payments'], 'view');
 const deductionsEdit = requireAnyPageAccess(['/salary/terms', '/salary/payments'], 'edit');
-// Ведомости выплаты из 1С (миграция 328) — с «Расчётов»; загрузка ещё требует весь штат (requirePayouts1cImport).
+// Ведомости выплаты из 1С (миграции 328, 388) — с «Расчётов»; журнал и его правка ещё требуют весь штат (в контроллере).
 const paymentsView = requirePageAccess('/salary/payments', 'view');
 const paymentsEdit = requirePageAccess('/salary/payments', 'edit');
 
@@ -182,16 +181,17 @@ router.post('/summary/export', termsView, payrollSummaryController.exportTree);
 // ─── Кому доступен раздел (окно «Справочник», только чтение; список ведётся в БД) ─
 router.get('/section-access', deductionsView, payrollSectionAccessController.list);
 
-// ─── Ведомости выплаты из 1С (миграции 328, 379): «Выплаты на карту (1С)» и «Остаток» «Расчётов» ──
-// Право — до приёма файла: без него файл не читается в память.
+// ─── Ведомости выплаты из 1С (миграции 328, 379, 388): «Выплаты на карту (1С)» и «Остаток» «Расчётов» ──
 router.get('/1c-payouts/capability', paymentsView, payroll1cPayoutsController.capability);
 router.get('/1c-payouts/months', paymentsView, payroll1cPayoutsController.months);
 // Журнал ведомостей 1С — ещё и весь штат (canViewPayouts1cJournal в контроллере).
 router.get('/1c-payouts/documents', paymentsView, payroll1cPayoutsController.journal);
 router.get('/1c-payouts/documents/:id', paymentsView, payroll1cPayoutsController.journalDoc);
 router.post('/1c-payouts/documents/export', paymentsView, payroll1cPayoutsController.exportJournal);
-router.post('/1c-payouts/preview', paymentsEdit, requirePayouts1cImport, acceptPayout1cFile, payroll1cPayoutsController.preview);
-router.post('/1c-payouts/import', paymentsEdit, requirePayouts1cImport, acceptPayout1cFile, payroll1cPayoutsController.importFile);
+// Правка ведомости в журнале (388) — ещё и весь штат (canEditPayouts1c в контроллере).
+router.get('/1c-payouts/employees', paymentsEdit, payroll1cPayoutsController.searchEmployees);
+router.patch('/1c-payouts/documents/:id', paymentsEdit, payroll1cPayoutsController.editHeader);
+router.patch('/1c-payouts/documents/:id/lines/:lineNo', paymentsEdit, payroll1cPayoutsController.editLine);
 
 // ─── Отпуск в карточке сотрудника (только чтение) ────────────────────────────
 router.get('/vacation/employee/:empId', termsView, payrollVacationController.getByEmployee);

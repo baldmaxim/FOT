@@ -1,5 +1,5 @@
 /**
- * Журнал ведомостей выплаты 1С (миграции 328, 366, 367, 379): все ведомости за месяцы, как в 1С, и состав одной
+ * Журнал ведомостей выплаты 1С (миграции 328, 366, 367, 379, 388): все ведомости за месяцы, как в 1С, и состав одной
  * ведомости. В ведомости суммы всего штата организации, поэтому журнал — только при охвате всего штата (проверка —
  * canViewPayouts1cJournal в контроллере). Ведомость, отменённая в 1С (распроведена или удалена), остаётся в журнале без
  * строк с состоянием «cancelled».
@@ -40,6 +40,8 @@ export interface IPayoutJournalDoc {
   state: PayoutJournalState;
   /** Версия 1С у ведомостей из API. */
   version: string | null;
+  /** Ревизия ведомости в ФОТ: правка в журнале (388) присылает ту, что видел пользователь. */
+  revision: number;
   updated_at: string;
 }
 
@@ -70,7 +72,7 @@ const JOURNAL_SELECT = `d.id, d.doc_number, d.zup2_number, d.doc_date::text AS d
        COALESCE(agg.unmatched_amount, 0)::text AS unmatched_amount,
        d.comment, d.origin,
        CASE WHEN st.state = 'cancelled' THEN 'cancelled' ELSE 'active' END AS state,
-       st.version::text AS version, d.updated_at::text AS updated_at`;
+       st.version::text AS version, d.revision, d.updated_at::text AS updated_at`;
 const JOURNAL_FROM = `payroll_1c_payout_documents d
   LEFT JOIN LATERAL (
     SELECT sum(l.amount) AS lines_amount, count(*) AS lines, count(DISTINCT l.employee_id) AS employees,
@@ -81,7 +83,7 @@ const JOURNAL_FROM = `payroll_1c_payout_documents d
   ) agg ON true
   LEFT JOIN payroll_1c_payout_api_states st ON st.document_id = d.id`;
 
-const toDoc = (row: IPayoutJournalDoc): IPayoutJournalDoc => ({ ...row, id: Number(row.id) });
+const toDoc = (row: IPayoutJournalDoc): IPayoutJournalDoc => ({ ...row, id: Number(row.id), revision: Number(row.revision) });
 
 /**
  * Ведомости за месяцы months (YYYY-MM): период регистрации ведомости или месяц одной из её строк — в months.

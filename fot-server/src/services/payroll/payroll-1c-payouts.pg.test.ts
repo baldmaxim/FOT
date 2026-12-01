@@ -2,10 +2,12 @@ import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-// «Перечислено (1С)» на настоящем PostgreSQL (миграции 328 и 367): новая ведомость, второй формат — дополнение,
-// повтор — без записи, пересопоставление и замена с журналом, устаревшая ревизия и параллельные загрузки — 409,
-// подменённый выбор — 400, подрядчик в месяце не кандидат, авто только по id_all, удаление сотрудника; строка,
-// перенесённая в другой месяц (367), — во всех выборках по месяцу строки, замена её документа — 409.
+// «Перечислено (1С)» на настоящем PostgreSQL (миграции 328, 366, 367, 379, 388): сопоставление строк с сотрудниками
+// (кандидаты по ФИО, подрядчик в месяце исключён, авто только по одному коду физлица); выборки по месяцу строки
+// (история, «Выплаты на карту», «Свод», видимость уволенного, месяцы «Расчётов»), перенос строки (367), удаление
+// сотрудника; правка в «Ведомостях 1С» (388): сотрудник строки — только допустимый, итог = Σ строк, повтор — без
+// записи, устаревшая ревизия и дубль номера — 409, двойная отправка — одна правка, поиск сотрудников.
+// Загрузки файлом (кнопка «Загрузить из 1С») больше нет — ведомости здесь вставляются SQL.
 // Запускается только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД (таблицы пересоздаются). Гонять отдельно от
 // других *.pg.test.ts: они дропают те же таблицы.
 
@@ -23,6 +25,7 @@ vi.mock('../../config/postgres.js', async () => {
     return pg.pool;
   };
   return {
+    getPool: () => pool(),
     query: async (sql: string, params?: readonly unknown[]) => (await pool().query(sql, params as unknown[])).rows,
     queryOne: async (sql: string, params?: readonly unknown[]) =>
       (await pool().query(sql, params as unknown[])).rows[0] ?? null,
@@ -46,13 +49,10 @@ vi.mock('../../config/postgres.js', async () => {
 const CONTRACTORS = '00000000-0000-0000-0000-0000000000c0';
 vi.mock('../../config/contractor.js', () => ({ getContractorRootId: async () => CONTRACTORS }));
 
-import {
-  importPayouts1c,
-  listEmployeePayouts1c,
-  listPayouts1cMonths,
-  previewPayouts1c,
-  type IPayoutPreview,
-} from './payroll-1c-payouts.service.js';
+import { editPayoutHeader, editPayoutLine, PayoutEditError, searchPayoutEmployees } from './payroll-1c-payouts.edit.js';
+import { matchPayoutLines } from './payroll-1c-payouts.matching.js';
+import { parsePayout1cXml } from './payroll-1c-payouts.parser.js';
+import { listEmployeePayouts1c, listPayouts1cMonths } from './payroll-1c-payouts.service.js';
 import { cardPayoutsJoinSql } from './payroll-calc-columns.service.js';
 import { payrollDismissedInMonthsSql } from './payroll-registry-scope.service.js';
 import { loadPayouts } from './payroll-summary.service.js';
@@ -68,6 +68,10 @@ const CONTRACTOR_CO = '00000000-0000-0000-0000-0000000000c1';
 const GUID = '11111111-2222-3333-4444-555555555555';
 const GUID_2 = '11111111-2222-3333-4444-666666666666';
 const GUID_3 = '11111111-2222-3333-4444-777777777777';
+const GUID_M = '33333333-2222-3333-4444-000000000001';
+const GUID_E = '33333333-2222-3333-4444-000000000002';
+const GUID_H = '33333333-2222-3333-4444-000000000003';
+const GUID_H2 = '33333333-2222-3333-4444-000000000004';
 const ID_A = 'aaaaaaaa-0000-0000-0000-000000000001';
 const ID_B = 'aaaaaaaa-0000-0000-0000-000000000002';
 
@@ -75,19 +79,6 @@ interface IPerson { name: string; idAll: string | null; amount: string; brigade?
 // 1 и 4 — полные тёзки: 1 — бригада Петрова, 4 — сейчас у подрядчика (в сентябре — тоже, по табелю).
 const IVANOV: IPerson = { name: 'Иванов Иван Иванович', idAll: ID_A, amount: '43500', brigade: 'бр.Петрова П.П.' };
 const SIDOROV: IPerson = { name: 'Сидоров Сидор Сидорович', idAll: ID_B, amount: '31818,18', brigade: 'бр.Петров П.П.' };
-
-const zup2 = (guid: string, people: IPerson[], total: string, docNumber = '0000-000077'): Buffer => Buffer.from(
-  '<?xml version="1.0" encoding="UTF-8"?><зп_документы_31><имя>ЗарплатаКВыплате_из_ЗУП_Предст_31_В_ЗУП_УПР</имя>'
-  + '<ЗарплатаКВыплатеОрганизаций><документ><имя_док>ВедомостьНаВыплатуЗарплатыВБанк</имя_док>'
-  + `<организация_инн>7736255508</организация_инн><Док_Гуид>${guid}</Док_Гуид><Док_Номер>${docNumber}</Док_Номер>`
-  + '<Док_Дата><Год>2026</Год><Мес>10</Мес><День>9</День></Док_Дата>'
-  + '<ПериодРегистрации><Год>2026</Год><Мес>9</Мес><День>1</День></ПериодРегистрации>'
-  + `<ЗарплатныйПроект>Банк №1</ЗарплатныйПроект><СпособВыплаты>Увольнения</СпособВыплаты><СуммаПоДокументу>${total}</СуммаПоДокументу>`
-  + `<Зарплата>${people.map(p => `<расшифровка><ФизЛицо><код>00-1</код><наименование>${p.name}</наименование>`
-    + `${p.idAll ? `<id_all>${p.idAll}</id_all>` : ''}</ФизЛицо><КВыплате>${p.amount}</КВыплате></расшифровка>`).join('')}</Зарплата>`
-  + '<Зарплата_руководство/><отпуска/><Основания/></документ></ЗарплатаКВыплатеОрганизаций></зп_документы_31>',
-  'utf8',
-);
 
 const external = (guid: string, people: IPerson[], total: string, docNumber = '0000-000077'): Buffer => Buffer.from(
   '<?xml version="1.0" encoding="UTF-8"?><ЗУП_ВЫПЛАТЫ><имя>ВыплатаЗПнаЛС</имя><Документы><Документ>'
@@ -102,47 +93,72 @@ const external = (guid: string, people: IPerson[], total: string, docNumber = '0
 );
 
 const TOTAL = '75318.18';
+const HASH = 'a'.repeat(64);
 
-/** Выбор по ФИО: первый допустимый кандидат каждой строки без авто. */
-const confirmAll = (preview: IPayoutPreview): Record<string, number | null> => Object.fromEntries(preview.lines
-  .filter(line => line.auto_employee_id === null)
-  .map(line => [line.fingerprint, line.candidates[0]?.employee_id ?? null]));
+interface IDocLine { name: string; amount: string; employeeId: number | null; idAll?: string; periodMonth?: string }
+/** Ведомость SQL (как генератор): строки с сотрудником — confirmed, без — unmatched. */
+const insertDoc = async (input: { guid: string; number: string; method?: string; period?: string; lines: IDocLine[] }): Promise<number> => {
+  const total = input.lines.reduce((sum, line) => sum + Math.round(Number(line.amount) * 100), 0) / 100;
+  const { rows: [doc] } = await run(
+    `INSERT INTO payroll_1c_payout_documents (doc_guid, doc_number, doc_date, period_month, payment_method, organization_inn,
+       total_amount, content_hash, revision, origin)
+     VALUES ($1::uuid, $2, '2026-10-09', $3::date, $4, '7736255508', $5::numeric, $6, 1, 'generator') RETURNING id`,
+    [input.guid, input.number, input.period ?? '2026-09-01', input.method ?? 'Увольнения', total.toFixed(2), HASH],
+  );
+  for (const [index, line] of input.lines.entries()) {
+    await run(
+      `INSERT INTO payroll_1c_payout_lines (document_id, line_no, line_key, full_name_1c, person_id_all, amount, employee_id,
+         resolution, resolution_reason, period_month, period_month_reason)
+       VALUES ($1, $2, $3, $4, $5::uuid, $6::numeric, $7, $8, 'тест', $9::date, $10)`,
+      [doc.id, index + 1, `k-${input.number}-${index + 1}`, line.name, line.idAll ?? null, line.amount, line.employeeId,
+        line.employeeId === null ? 'unmatched' : 'confirmed', line.periodMonth ?? null, line.periodMonth ? 'тест: перенос' : null],
+    );
+  }
+  return Number(doc.id);
+};
 
-const doImport = async (buffer: Buffer, preview: IPayoutPreview, extra: {
-  choices?: Record<string, number | null>; confirmReplace?: boolean; expectedRevision?: number;
-} = {}) => importPayouts1c({
-  buffer,
-  fileName: 'C:\\temp\\ведомость.xml',
-  userId: USER,
-  incomingContentHash: preview.incoming_content_hash,
-  expectedRevision: extra.expectedRevision ?? preview.expected_revision,
-  confirmReplace: extra.confirmReplace ?? false,
-  choices: extra.choices ?? {},
-});
-
-const docRow = async (guid: string) => (await run(
-  `SELECT id, revision, zup2_number, salary_project, total_amount::text AS total FROM payroll_1c_payout_documents WHERE doc_guid = $1`,
-  [guid],
+const docRow = async (documentId: number) => (await run(
+  `SELECT revision, doc_number, period_month::text AS period, payment_method, comment, total_amount::text AS total,
+          updated_by::text AS updated_by
+     FROM payroll_1c_payout_documents WHERE id = $1`,
+  [documentId],
 )).rows[0];
 const lineRows = async (documentId: number) => (await run(
-  `SELECT line_no, full_name_1c, employee_id, resolution, brigade_1c, person_id_all::text AS id_all, amount::text AS amount
+  `SELECT line_no, full_name_1c, employee_id, resolution, resolution_reason, amount::text AS amount,
+          period_month::text AS period_month, period_month_reason, basis
      FROM payroll_1c_payout_lines WHERE document_id = $1 ORDER BY line_no`,
   [documentId],
 )).rows;
+const linesSum = async (documentId: number) => (await run(
+  'SELECT COALESCE(sum(amount), 0)::text AS total FROM payroll_1c_payout_lines WHERE document_id = $1', [documentId],
+)).rows[0].total;
 const journal = async (documentId: number) => (await run(
-  `SELECT action, revision_before, revision_after, previous_header IS NOT NULL AS has_header,
-          previous_lines IS NOT NULL AS has_lines, file_name, imported_by::text AS imported_by
+  `SELECT action, revision_before, revision_after, source_format, file_name, imported_by::text AS imported_by,
+          jsonb_array_length(previous_lines) AS previous_lines, previous_header IS NOT NULL AS has_header
      FROM payroll_1c_payout_imports WHERE document_id = $1 ORDER BY id`,
   [documentId],
 )).rows;
+const parsed = (buffer: Buffer) => parsePayout1cXml(buffer.toString('utf8'));
+/** Авто-сотрудник первой строки документа. */
+const matches1 = (matches: Awaited<ReturnType<typeof matchPayoutLines>>, doc: ReturnType<typeof parsed>) => (
+  matches.get(doc.lines[0].lineKey)!.auto_employee_id
+);
+const editError = async (promise: Promise<unknown>): Promise<string> => {
+  try {
+    await promise;
+    return 'ok';
+  } catch (err) {
+    return err instanceof PayoutEditError ? `${err.status}: ${err.message}` : `other: ${err instanceof Error ? err.message : String(err)}`;
+  }
+};
 
-describe.skipIf(!PG_URL)('«Перечислено (1С)» на PostgreSQL', () => {
+describe.skipIf(!PG_URL)('«Перечислено (1С)»: сопоставление, выборки, правка — PostgreSQL', () => {
   beforeAll(async () => {
     await run(`
       DROP TABLE IF EXISTS payroll_1c_payout_imports, payroll_1c_payout_lines, payroll_1c_payout_documents,
         payroll_paid_amounts, employee_hr_profiles, employee_dismissal_events, timesheet_version_objects,
         timesheet_versions, employees, org_departments, user_profiles, payroll_1c_payout_api_states,
-        payroll_1c_payout_api_batches, data_api_keys CASCADE;
+        payroll_1c_payout_api_batches, payroll_1c_payout_to_pay_superseded, data_api_keys CASCADE;
       CREATE TABLE user_profiles (id uuid PRIMARY KEY);
       CREATE TABLE data_api_keys (id uuid PRIMARY KEY);
       CREATE TABLE org_departments (id uuid PRIMARY KEY, parent_id uuid, name text NOT NULL);
@@ -186,231 +202,194 @@ describe.skipIf(!PG_URL)('«Перечислено (1С)» на PostgreSQL', () 
     // 379 (API, владение): загрузка файлом пишет origin = 'file', триггер её не трогает.
     await run(migration('366_payroll_1c_payouts_sm_inn.sql'));
     await run(migration('379_payroll_1c_payouts_api.sql'));
+    await run(migration('388_payroll_1c_payouts_manual_edit.sql'));
+    await run(migration('388_payroll_1c_payouts_manual_edit.sql'));
   });
 
   afterAll(async () => {
     await pg.pool?.end();
   });
 
-  it('новый документ: кандидаты только по ФИО, подрядчик в месяце исключён, бригада выше; без выбора — 400', async () => {
-    const preview = await previewPayouts1c(external(GUID, [SIDOROV, IVANOV], TOTAL));
-    expect(preview).toMatchObject({ status: 'new', expected_revision: 0, format: 'external' });
-    const [sidorov, ivanov] = preview.lines;
+  it('сопоставление: кандидаты только по ФИО, подрядчик в месяце исключён, бригада выше; без кода — не авто', async () => {
+    const doc = parsed(external(GUID, [SIDOROV, IVANOV], TOTAL));
+    const matches = await matchPayoutLines(doc);
+    const [sidorov, ivanov] = doc.lines.map(line => matches.get(line.lineKey)!);
     expect(ivanov.auto_employee_id).toBeNull();
     expect(ivanov.candidates.map(c => c.employee_id)).toEqual([1]);
     expect(sidorov.candidates.map(c => [c.employee_id, c.brigade_match, c.worked_in_month])).toEqual([[3, true, false], [2, false, true]]);
-    await expect(doImport(external(GUID, [SIDOROV, IVANOV], TOTAL), preview)).rejects.toMatchObject({ status: 400 });
   });
 
-  it('подменённый выбор (не кандидат, чужой отпечаток) — 400, ничего не записано', async () => {
-    const buffer = external(GUID, [SIDOROV, IVANOV], TOTAL);
-    const preview = await previewPayouts1c(buffer);
-    const choices = confirmAll(preview);
-    await expect(doImport(buffer, preview, { choices: { ...choices, [preview.lines[1].fingerprint]: 4 } }))
-      .rejects.toMatchObject({ status: 400 });
-    await expect(doImport(buffer, preview, { choices: { ...choices, ['f'.repeat(64)]: 1 } }))
-      .rejects.toMatchObject({ status: 400 });
-    expect(await docRow(GUID)).toBeUndefined();
+  it('сопоставление: авто по коду физлица из подтверждённых строк других ведомостей', async () => {
+    const id = await insertDoc({ guid: GUID_2, number: '0000-000078', lines: [{ name: IVANOV.name, amount: '43500', employeeId: 1, idAll: ID_A }] });
+    const doc = parsed(external(GUID_3, [IVANOV], '43500', '0000-000079'));
+    expect(matches1(await matchPayoutLines(doc), doc)).toBe(1);
+    await run('DELETE FROM payroll_1c_payout_documents WHERE id = $1', [id]);
+    expect(matches1(await matchPayoutLines(doc), doc)).toBeNull();
   });
 
-  it('загрузка внешнего формата → new; ЗУП2 того же документа → enrich без потери подтверждений; повтор — без записи', async () => {
-    const ext = external(GUID, [SIDOROV, IVANOV], TOTAL);
-    const preview = await previewPayouts1c(ext);
-    const choices = { [preview.lines[0].fingerprint]: 2, [preview.lines[1].fingerprint]: 1 };
-    expect(await doImport(ext, preview, { choices })).toMatchObject({ action: 'new', revision: 1, lines_matched: 2 });
-    const doc = await docRow(GUID);
-    expect(doc).toMatchObject({ revision: 1, zup2_number: '00003123', salary_project: null, total: '75318.18' });
-    expect(await lineRows(doc.id)).toMatchObject([
-      { employee_id: 2, resolution: 'confirmed', brigade_1c: 'бр.Петров П.П.', id_all: ID_B },
-      { employee_id: 1, resolution: 'confirmed', brigade_1c: 'бр.Петрова П.П.', id_all: ID_A },
-    ]);
-
-    const zup = zup2(GUID, [IVANOV, SIDOROV], '75 318,18');
-    const zupPreview = await previewPayouts1c(zup);
-    expect(zupPreview).toMatchObject({ status: 'enrich', expected_revision: 1, enrich_fields: ['зарплатный проект'] });
-    expect(zupPreview.incoming_content_hash).toBe(preview.incoming_content_hash);
-    expect(zupPreview.lines.map(line => line.current_employee_id)).toEqual([1, 2]);
-    // id_all уже подтверждён — авто, но «confirmed» не превращается в «auto_id_all».
-    expect(zupPreview.lines.map(line => line.auto_employee_id)).toEqual([1, 2]);
-    expect(await doImport(zup, zupPreview)).toMatchObject({ action: 'enrich', revision: 2 });
-    expect(await docRow(GUID)).toMatchObject({ revision: 2, salary_project: 'Банк №1', zup2_number: '00003123' });
-    expect((await lineRows(doc.id)).map(line => [line.employee_id, line.resolution])).toEqual([[2, 'confirmed'], [1, 'confirmed']]);
-
-    for (const buffer of [ext, zup]) {
-      const again = await previewPayouts1c(buffer);
-      expect(again.status).toBe('unchanged');
-      expect(await doImport(buffer, again)).toMatchObject({ action: 'unchanged', revision: 2 });
-    }
-    expect((await journal(doc.id)).map(row => [row.action, row.revision_before, row.revision_after, row.has_header, row.has_lines]))
-      .toEqual([['new', 0, 1, false, false], ['enrich', 1, 2, true, false]]);
-    expect((await journal(doc.id))[0]).toMatchObject({ file_name: 'ведомость.xml', imported_by: USER });
-  });
-
-  it('другая ведомость с теми же людьми — авто по id_all из подтверждённых строк', async () => {
-    const buffer = external(GUID_2, [IVANOV], '43500', '0000-000078');
-    const preview = await previewPayouts1c(buffer);
-    expect(preview.lines[0].auto_employee_id).toBe(1);
-    expect(await doImport(buffer, preview)).toMatchObject({ action: 'new', lines_matched: 1 });
-    const doc = await docRow(GUID_2);
-    expect((await lineRows(doc.id))[0]).toMatchObject({ employee_id: 1, resolution: 'auto_id_all' });
-  });
-
-  it('пересопоставление: «Без сотрудника» → relink с прежними строками в журнале; устаревшая ревизия — 409', async () => {
-    const ext = external(GUID, [SIDOROV, IVANOV], TOTAL);
-    const preview = await previewPayouts1c(ext);
-    await expect(doImport(ext, preview, { expectedRevision: 1, choices: { [preview.lines[0].fingerprint]: null } }))
-      .rejects.toMatchObject({ status: 409 });
-    expect(await doImport(ext, preview, { choices: { [preview.lines[0].fingerprint]: null } }))
-      .toMatchObject({ action: 'relink', revision: 3, lines_unmatched: 1 });
-    const doc = await docRow(GUID);
-    expect((await lineRows(doc.id))[0]).toMatchObject({ employee_id: null, resolution: 'unmatched' });
-    expect((await journal(doc.id)).at(-1)).toMatchObject({ action: 'relink', has_lines: true });
-  });
-
-  it('изменённая ведомость: без подтверждения — 409; с подтверждением — replace, журнал с прежней шапкой и строками', async () => {
-    const changed = external(GUID, [{ ...SIDOROV, amount: '31818' }, IVANOV], '75318');
-    const preview = await previewPayouts1c(changed);
-    expect(preview.status).toBe('changed');
-    expect(preview.changes?.header).toEqual([{ field: 'Сумма документа', before: '75318.18', after: '75318.00' }]);
-    expect(preview.changes?.added).toEqual(['Сидоров Сидор Сидорович — 31818.00']);
-    expect(preview.changes?.removed).toEqual(['Сидоров Сидор Сидорович — 31818.18']);
-    const choices = confirmAll(preview);
-    await expect(doImport(changed, preview, { choices })).rejects.toMatchObject({ status: 409 });
-    expect(await doImport(changed, preview, { choices, confirmReplace: true })).toMatchObject({ action: 'replace', revision: 4 });
-    const doc = await docRow(GUID);
-    expect(doc.total).toBe('75318.00');
-    // Номер ЗУП2 и зарплатный проект не затёрты.
-    expect(doc).toMatchObject({ zup2_number: '00003123', salary_project: 'Банк №1' });
-    expect((await journal(doc.id)).at(-1)).toMatchObject({ action: 'replace', has_header: true, has_lines: true });
-  });
-
-  it('две параллельные загрузки нового документа — одна проходит, вторая 409', async () => {
-    const buffer = external(GUID_3, [IVANOV], '43500', '0000-000079');
-    const preview = await previewPayouts1c(buffer);
-    const results = await Promise.allSettled([doImport(buffer, preview), doImport(buffer, preview)]);
-    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
-    const rejected = results.find(result => result.status === 'rejected') as PromiseRejectedResult;
-    expect(rejected.reason).toMatchObject({ status: 409 });
-  });
-
-  it('авто по id_all — только один допустимый сотрудник: подрядчик и дубль кода в карточках — не авто', async () => {
+  it('сопоставление: авто по коду — только один допустимый сотрудник: подрядчик и дубль кода в карточках — не авто', async () => {
     const ID_C = 'aaaaaaaa-0000-0000-0000-000000000003';
     const ID_D = 'aaaaaaaa-0000-0000-0000-000000000004';
     await run(`INSERT INTO employee_hr_profiles VALUES (4, '${ID_C}'), (1, '${ID_D}'), (2, '${ID_D}')`);
-    const people = [{ ...IVANOV, idAll: ID_C }, { ...SIDOROV, idAll: ID_D }];
-    const preview = await previewPayouts1c(external('11111111-2222-3333-4444-888888888888', people, TOTAL, '0000-000080'));
-    expect(preview.lines.map(line => line.auto_employee_id)).toEqual([null, null]);
+    const doc = parsed(external('11111111-2222-3333-4444-888888888888', [{ ...IVANOV, idAll: ID_C }, { ...SIDOROV, idAll: ID_D }], TOTAL, '0000-000080'));
+    const matches = await matchPayoutLines(doc);
+    const lines = doc.lines.map(line => matches.get(line.lineKey)!);
+    expect(lines.map(line => line.auto_employee_id)).toEqual([null, null]);
     // Подрядчик 4 не кандидат и по коду; при дубле кода оба его сотрудника — кандидаты (1 выше: совпала бригада),
     // за ними — тёзка по ФИО без кода.
-    expect(preview.lines[0].candidates.map(c => c.employee_id)).toEqual([1]);
-    expect(preview.lines[1].candidates.map(c => [c.employee_id, c.by_id_all])).toEqual([[1, true], [2, true], [3, false]]);
+    expect(lines[0].candidates.map(c => c.employee_id)).toEqual([1]);
+    expect(lines[1].candidates.map(c => [c.employee_id, c.by_id_all])).toEqual([[1, true], [2, true], [3, false]]);
     await run('DELETE FROM employee_hr_profiles');
   });
 
   it('история сотрудника — по месяцу начисления; удаление сотрудника строки не удаляет; «Оплачено» не тронуто', async () => {
+    await run(`INSERT INTO employees (id, full_name, employment_status, hire_date, org_department_id)
+               VALUES (9, 'Удаляемый Тест', 'active', '2025-01-01', '${OTHER_BRIGADE}')`);
+    const id = await insertDoc({ guid: GUID, number: '0000-000077', lines: [
+      { name: 'Удаляемый Тест', amount: '31818', employeeId: 9 }, { name: IVANOV.name, amount: '43500', employeeId: 1 },
+    ] });
     expect(await listEmployeePayouts1c(1, '2026-09', '2026-09')).toEqual([
       expect.objectContaining({ month: '2026-09', doc_number: '0000-000077', doc_date: '2026-10-09', amount: '43500.00' }),
-      expect.objectContaining({ month: '2026-09', amount: '43500.00' }),
-      expect.objectContaining({ month: '2026-09', amount: '43500.00' }),
     ]);
     expect(await listEmployeePayouts1c(1, '2026-10', '2026-12')).toEqual([]);
-    const doc = await docRow(GUID);
-    // После замены строка Сидорова подтверждена за 3 (бригада выше в кандидатах).
-    expect((await lineRows(doc.id))[0]).toMatchObject({ employee_id: 3, resolution: 'confirmed' });
-    await run('DELETE FROM employees WHERE id = 3');
-    expect((await lineRows(doc.id))[0]).toMatchObject({ employee_id: null, resolution: 'confirmed', amount: '31818.00' });
-    expect((await run('SELECT count(*)::int AS n FROM payroll_1c_payout_lines WHERE document_id = $1', [doc.id])).rows[0].n).toBe(2);
+    await run('DELETE FROM employees WHERE id = 9');
+    expect((await lineRows(id))[0]).toMatchObject({ employee_id: null, resolution: 'confirmed', amount: '31818.00' });
+    expect((await run('SELECT count(*)::int AS n FROM payroll_1c_payout_lines WHERE document_id = $1', [id])).rows[0].n).toBe(2);
     expect((await run('SELECT amount::text AS amount FROM payroll_paid_amounts')).rows).toEqual([{ amount: '100000.00' }]);
+    await run('DELETE FROM payroll_1c_payout_documents WHERE id = $1', [id]);
   });
 
-  it('та же ведомость (номер и дата) под другим ГУИДом — 409 уже в предпросмотре, ничего не записано', async () => {
-    const before = (await run('SELECT count(*)::int AS n FROM payroll_1c_payout_documents')).rows[0].n;
-    // Номер 0000-000077 от 09.10.2026 уже загружен под GUID (например, из регистра выплат ЗУП).
-    await expect(previewPayouts1c(external('11111111-2222-3333-4444-999999999999', [IVANOV], '43500')))
-      .rejects.toMatchObject({ status: 409, message: 'Ведомость № 0000-000077 от 09.10.2026 уже загружена — повторно не загружается' });
-    expect((await run('SELECT count(*)::int AS n FROM payroll_1c_payout_documents')).rows[0].n).toBe(before);
-  });
-
-  it('две параллельные загрузки разных ГУИДов с одинаковыми номером и датой — проходит одна, вторая 409', async () => {
-    const first = external('22222222-2222-3333-4444-000000000001', [IVANOV], '43500', '0000-000090');
-    const second = zup2('22222222-2222-3333-4444-000000000002', [IVANOV], '43500', '0000-000090');
-    // Предпросмотр обоих — до загрузок: проверка дубля на нём ещё проходит, ловит её lock в загрузке.
-    const [firstPreview, secondPreview] = await Promise.all([previewPayouts1c(first), previewPayouts1c(second)]);
-    const results = await Promise.allSettled([doImport(first, firstPreview), doImport(second, secondPreview)]);
-    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
-    const rejected = results.find(result => result.status === 'rejected') as PromiseRejectedResult;
-    expect(rejected.reason).toMatchObject({ status: 409 });
-    expect((await run(`SELECT count(*)::int AS n FROM payroll_1c_payout_documents WHERE doc_number = '0000-000090'`)).rows[0].n)
-      .toBe(1);
-  });
-
-  it('перенос строки в другой месяц (367): месяц строки — в истории, «Выплатах на карту», «Своде», видимости и списке месяцев; '
-    + 'замена документа — 409, перепривязка месяц сохраняет', async () => {
-    const GUID_M = '33333333-2222-3333-4444-000000000001';
-    const original = zup2(GUID_M, [IVANOV], '43500', '0000-000091');
-    const first = await previewPayouts1c(original);
-    expect(await doImport(original, first, { choices: confirmAll(first) })).toMatchObject({ action: 'new' });
-    const doc = await docRow(GUID_M);
+  it('перенос строки в другой месяц (367): месяц строки — в истории, «Выплатах на карту», «Своде», видимости и списке месяцев', async () => {
+    const id = await insertDoc({ guid: GUID_M, number: '0000-000091', lines: [{ name: IVANOV.name, amount: '43500', employeeId: 1 }] });
     const card = async (month: string) => (await run(
       `SELECT card.card_payouts_raw AS raw FROM (SELECT 1 AS employee_id) page ${cardPayoutsJoinSql('$1')}`, [[month]],
     )).rows[0].raw as Array<{ method: string; amount: string }> | null;
     const visible = async (month: string) => (await run(
       `SELECT ${payrollDismissedInMonthsSql('e', '$1')} AS ok FROM employees e WHERE e.id = 1`, [[month]],
     )).rows[0].ok as boolean;
-    const septBefore = await card('2026-09-01');
+    expect(await card('2026-09-01')).toEqual([{ method: 'Увольнения', amount: '43500.00' }]);
     expect(await card('2026-08-01')).toBeNull();
     expect(await visible('2026-08-01')).toBe(false);
 
     await run(`UPDATE payroll_1c_payout_lines SET period_month = '2026-08-01', period_month_reason = 'тест: за август'
-                WHERE document_id = $1`, [doc.id]);
-    await expect(run(`UPDATE payroll_1c_payout_lines SET period_month_reason = NULL WHERE document_id = $1`, [doc.id]))
+                WHERE document_id = $1`, [id]);
+    await expect(run(`UPDATE payroll_1c_payout_lines SET period_month_reason = NULL WHERE document_id = $1`, [id]))
       .rejects.toThrow(/period_month_check/);
-    await expect(run(`UPDATE payroll_1c_payout_lines SET period_month = '2026-08-15' WHERE document_id = $1`, [doc.id]))
+    await expect(run(`UPDATE payroll_1c_payout_lines SET period_month = '2026-08-15' WHERE document_id = $1`, [id]))
       .rejects.toThrow(/period_month_check/);
 
     expect(await listEmployeePayouts1c(1, '2026-08', '2026-08')).toEqual([
       expect.objectContaining({ month: '2026-08', doc_number: '0000-000091', amount: '43500.00' }),
     ]);
-    expect((await listEmployeePayouts1c(1, '2026-09', '2026-09')).map(row => row.doc_number)).not.toContain('0000-000091');
+    expect(await listEmployeePayouts1c(1, '2026-09', '2026-09')).toEqual([]);
     expect(await card('2026-08-01')).toEqual([{ method: 'Увольнения', amount: '43500.00' }]);
-    // В сентябре — как до загрузки этой ведомости: её строка ушла в август.
-    const septAfter = await card('2026-09-01');
-    const sum = (rows: Array<{ amount: string }> | null) => (rows ?? []).reduce((acc, row) => acc + Math.round(Number(row.amount) * 100), 0);
-    expect(sum(septAfter)).toBe(sum(septBefore) - 4_350_000);
+    expect(await card('2026-09-01')).toBeNull();
     expect(await loadPayouts(['2026-08'])).toEqual([{ employee_id: 1, month: '2026-08', amount: '43500.00' }]);
     expect(await visible('2026-08-01')).toBe(true);
     expect(await visible('2026-07-01')).toBe(false);
 
-    // Окно ведомостей сотрудника (клик по ячейке) = ячейка «Выплаты на карту (1С)» за те же месяцы, с перенесённой строкой.
+    // Окно ведомостей сотрудника (клик по ячейке) = ячейка «Выплаты на карту (1С)» за те же месяцы.
     const cents = (rows: Array<{ amount: string }> | null) => (rows ?? []).reduce((acc, row) => acc + Math.round(Number(row.amount) * 100), 0);
     const cellCents = cents((await run(
       `SELECT card.card_payouts_raw AS raw FROM (SELECT 1 AS employee_id) page ${cardPayoutsJoinSql('$1')}`,
       [['2026-08-01', '2026-09-01']],
     )).rows[0].raw);
-    const windowRows = await listEmployeePayouts1c(1, '2026-08', '2026-09');
-    expect(cents(windowRows)).toBe(cellCents);
-    expect(cellCents).toBe(sum(septAfter) + 4_350_000);
+    expect(cents(await listEmployeePayouts1c(1, '2026-08', '2026-09'))).toBe(cellCents);
+    expect(cellCents).toBe(4_350_000);
 
     // Список месяцев «Расчётов» — только штат (работающий 2): его строка, перенесённая в июль.
-    await run(`UPDATE payroll_1c_payout_lines SET employee_id = 2 WHERE document_id = $1`, [doc.id]);
-    await run(`UPDATE payroll_1c_payout_lines SET period_month = '2026-07-01' WHERE document_id = $1`, [doc.id]);
+    await run(`UPDATE payroll_1c_payout_lines SET employee_id = 2, period_month = '2026-07-01' WHERE document_id = $1`, [id]);
     expect(await listPayouts1cMonths({ contractorRootId: CONTRACTORS, departmentIds: null })).toContain('2026-07');
-    await run(`UPDATE payroll_1c_payout_lines SET employee_id = 1, period_month = '2026-08-01' WHERE document_id = $1`, [doc.id]);
+    await run('DELETE FROM payroll_1c_payout_documents WHERE id = $1', [id]);
+  });
 
-    // Замена изменённой ведомости пересоздала бы строки и потеряла месяц — 409, ничего не записано.
-    const changed = zup2(GUID_M, [{ ...IVANOV, amount: '43000' }], '43000', '0000-000091');
-    const changedPreview = await previewPayouts1c(changed);
-    expect(changedPreview.status).toBe('changed');
-    await expect(doImport(changed, changedPreview, { choices: confirmAll(changedPreview), confirmReplace: true }))
-      .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/перенесённые в другой месяц/) });
-    expect(await docRow(GUID_M)).toMatchObject({ revision: 1, total: '43500.00' });
+  it('правка строки: сотрудник — только допустимый в месяце строки, месяц, сумма и итог, повтор, ревизия, журнал', async () => {
+    const id = await insertDoc({ guid: GUID_E, number: '0000-000095', lines: [
+      { name: SIDOROV.name, amount: '31818.18', employeeId: null }, { name: IVANOV.name, amount: '43500', employeeId: 1 },
+    ] });
+    const line = { full_name_1c: SIDOROV.name, employee_id: 2 as number | null, month: '2026-09', amount: '31818.18', basis: null };
+    const edit = (fields: Partial<typeof line>, expectedRevision: number, lineNo = 1) => editPayoutLine({
+      documentId: id, lineNo, expectedRevision, fields: { ...line, ...fields }, userId: USER,
+    });
 
-    // Перепривязка строки (тот же файл, «Без сотрудника») месяц строки не трогает.
-    const again = await previewPayouts1c(original);
-    expect(await doImport(original, again, { choices: { [again.lines[0].fingerprint]: null } }))
-      .toMatchObject({ action: 'relink' });
-    expect((await run(`SELECT employee_id, period_month::text AS month, period_month_reason AS reason
-                         FROM payroll_1c_payout_lines WHERE document_id = $1`, [doc.id])).rows)
-      .toEqual([{ employee_id: null, month: '2026-08-01', reason: 'тест: за август' }]);
+    // Подрядчик в месяце строки (4 в сентябре по табелю) — 400, ничего не записано.
+    expect(await editError(edit({ employee_id: 4 }, 1))).toMatch(/^400: .* в подрядной организации/);
+    expect(await editError(edit({ employee_id: 999 }, 1))).toBe('400: Сотрудник не найден');
+    expect(await docRow(id)).toMatchObject({ revision: 1 });
+
+    // Выбран сотрудник — confirmed «выбран в „Ведомостях 1С“».
+    expect(await edit({}, 1)).toEqual({ action: 'edited', revision: 2, changes: ['сотрудник ФОТ'], warnings: [] });
+    expect((await lineRows(id))[0]).toMatchObject({ employee_id: 2, resolution: 'confirmed', resolution_reason: 'выбран в «Ведомостях 1С»' });
+    // Повтор тех же значений — без записи, даже со старой ревизией (двойной клик, повтор после обрыва).
+    expect(await edit({}, 1)).toEqual({ action: 'unchanged', revision: 2, changes: [], warnings: [] });
+    // Другое значение со старой ревизией — 409.
+    expect(await editError(edit({ amount: '100' }, 1))).toMatch(/^409: Ведомость изменилась/);
+
+    // Сумма и месяц: итог ведомости на ту же разницу, перенос строки с причиной; месяц ведомости — без переноса.
+    expect(await edit({ amount: '31818.20', month: '2026-08', basis: '  за август  ' }, 2))
+      .toMatchObject({ action: 'edited', revision: 3, changes: ['месяц', 'сумма', 'основание'] });
+    expect((await lineRows(id))[0]).toMatchObject({
+      amount: '31818.20', period_month: '2026-08-01', period_month_reason: 'месяц изменён в «Ведомостях 1С»', basis: 'за август',
+    });
+    expect(await docRow(id)).toMatchObject({ total: '75318.20', updated_by: USER });
+    expect(await linesSum(id)).toBe('75318.20');
+    expect(await edit({ amount: '31818.20', month: '2026-09', basis: 'за август' }, 3)).toMatchObject({ changes: ['месяц'] });
+    expect((await lineRows(id))[0]).toMatchObject({ period_month: null, period_month_reason: null });
+
+    // Без сотрудника — unmatched.
+    expect(await edit({ employee_id: null, amount: '31818.20', basis: 'за август' }, 4)).toMatchObject({ changes: ['сотрудник ФОТ'] });
+    expect((await lineRows(id))[0]).toMatchObject({ employee_id: null, resolution: 'unmatched' });
+
+    // Нет такой строки — 404.
+    expect(await editError(edit({}, 5, 77))).toMatch(/^404: /);
+
+    // Журнал: каждая правка — edit от пользователя с одной прежней строкой.
+    expect(await journal(id)).toEqual(Array.from({ length: 4 }, (_, index) => ({
+      action: 'edit', revision_before: index + 1, revision_after: index + 2, source_format: 'manual', file_name: 'Ведомости 1С',
+      imported_by: USER, previous_lines: 1, has_header: true,
+    })));
+
+    // Двойная отправка одной правки — одна запись, вторая «без изменений».
+    const results = await Promise.all([edit({ employee_id: 2, amount: '31818.20', basis: 'за август' }, 5),
+      edit({ employee_id: 2, amount: '31818.20', basis: 'за август' }, 5)]);
+    expect(results.map(result => result.action).sort()).toEqual(['edited', 'unchanged']);
+    expect((await docRow(id)).revision).toBe(6);
+  });
+
+  it('правка шапки: период, строки «перенесены в новый период» — без переноса; дубль номера — 409; повтор — без записи', async () => {
+    const id = await insertDoc({ guid: GUID_H, number: '0000-000096', lines: [
+      { name: IVANOV.name, amount: '100', employeeId: 1, periodMonth: '2026-08-01' }, { name: SIDOROV.name, amount: '50', employeeId: 2 },
+    ] });
+    await insertDoc({ guid: GUID_H2, number: '0000-000097', lines: [{ name: IVANOV.name, amount: '10', employeeId: 1 }] });
+    const header = {
+      doc_date: '2026-10-09', doc_number: '0000-000096', organization_inn: '7736255508', period_month: '2026-08',
+      payment_method: 'Увольнения', comment: null as string | null,
+    };
+    const edit = (fields: Partial<typeof header>, expectedRevision: number) => editPayoutHeader({
+      documentId: id, expectedRevision, fields: { ...header, ...fields }, userId: USER,
+    });
+    expect(await edit({ period_month: '2026-09' }, 1)).toMatchObject({ action: 'unchanged', revision: 1 });
+    expect(await edit({ comment: '  Исправлено  ', payment_method: ' Увольнения ' }, 1)).toMatchObject({ action: 'edited', changes: ['период', 'комментарий'] });
+    expect(await docRow(id)).toMatchObject({ period: '2026-08-01', comment: 'Исправлено', total: '150.00', revision: 2 });
+    // Строка, перенесённая в август, теперь «как у ведомости»; вторая (без переноса) ушла в август вместе с ведомостью.
+    expect((await lineRows(id)).map(row => row.period_month)).toEqual([null, null]);
+    expect(await loadPayouts(['2026-08'])).toEqual(expect.arrayContaining([
+      { employee_id: 1, month: '2026-08', amount: '100.00' }, { employee_id: 2, month: '2026-08', amount: '50.00' },
+    ]));
+    expect((await journal(id)).at(-1)).toMatchObject({ action: 'edit', previous_lines: 1, has_header: true });
+
+    expect(await editError(edit({ doc_number: '0000-000097', comment: 'Исправлено' }, 2)))
+      .toBe('409: Ведомость № 0000-000097 от 09.10.2026 этой организации уже есть');
+    expect(await edit({ doc_number: '0000-000098', organization_inn: '7705794997', comment: 'Исправлено' }, 2))
+      .toMatchObject({ action: 'edited', revision: 3, changes: ['номер', 'организация'] });
+  });
+
+  it('поиск сотрудников для строки: по ФИО (ё, регистр, пробелы), с уволенными, подрядчик в месяце — нельзя выбрать', async () => {
+    expect(await searchPayoutEmployees('и', '2026-09')).toEqual([]);
+    const ivanovs = await searchPayoutEmployees('ИВАНОВ  иван', '2026-09');
+    expect(ivanovs.map(row => [row.id, row.dismissed, row.eligible])).toEqual([[4, false, false], [1, true, true]]);
+    const sidorovs = await searchPayoutEmployees('сидоров сидор', '2026-09');
+    expect(sidorovs.map(row => row.id).sort()).toEqual([2, 3]);
+    expect(await searchPayoutEmployees('100%_', '2026-09')).toEqual([]);
   });
 });

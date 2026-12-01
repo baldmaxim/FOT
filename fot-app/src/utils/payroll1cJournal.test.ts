@@ -18,7 +18,7 @@ const doc = (over: Partial<IPayoutJournalListDoc>): IPayoutJournalListDoc => ({
   id: 1, doc_number: '0000-005001', zup2_number: null, doc_date: '2026-11-20', period_month: '2026-11',
   organization_inn: '7736255508', payment_method: 'Премии', total_amount: '100.10', lines_amount: '100.10', lines: 2,
   employees: 1, unmatched_lines: 1, unmatched_amount: '0.10', comment: null, origin: 'api', state: 'active', version: '1',
-  updated_at: '2026-11-20', names: 'Иванов Иван · Иванов Иван Иванович', ...over,
+  revision: 1, updated_at: '2026-11-20', names: 'Иванов Иван · Иванов Иван Иванович', ...over,
 });
 
 describe('payroll1cJournal', () => {
@@ -46,5 +46,7 @@ describe('payroll1cJournal', () => {
     expect(unmatched.text(doc({ unmatched_lines: 0, unmatched_amount: '0' }))).toBe('—');
     const state = PAYOUT_JOURNAL_COLUMNS.find(column => column.key === 'state')!;
     expect(state.text(doc({ state: 'cancelled' }))).toBe('Отменена в 1С');
+    // «Откуда» убран (01.12.2026): ни на экране, ни в выгрузке.
+    expect(PAYOUT_JOURNAL_COLUMNS.map(column => column.key)).not.toContain('origin');
   });
 });

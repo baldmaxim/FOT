@@ -8,6 +8,7 @@ import {
   payoutApiHash,
   type IStoredPayoutDoc,
 } from './payroll-1c-payouts.api.rules.js';
+import { MANUAL_UNMATCHED_REASON } from './payroll-1c-payouts.edit.rules.js';
 
 // Ведомости по API: матрица версий (как у увольнений), отмена и надгробие, владение, «денежное ядро», хеш содержимого.
 
@@ -107,7 +108,7 @@ describe('payroll-1c-payouts.api.rules', () => {
       line_key: 'k', full_name_1c: 'И', amount: '10.00', employee_id: null, resolution: 'unmatched', resolution_reason: null,
       period_month: null, period_month_reason: null, ...over,
     });
-    const target = (lineKey: string, amountCents: number, employeeId: number | null, resolution: 'auto_id_fot' | 'unmatched' = 'unmatched') => ({
+    const target = (lineKey: string, amountCents: number, employeeId: number | null, resolution: 'auto_id_fot' | 'auto_id_all' | 'unmatched' = 'unmatched') => ({
       lineKey, amountCents, employeeId, resolution, reason: 'API',
     });
     const { lines, warnings } = carryFotDecisions({
@@ -133,5 +134,21 @@ describe('payroll-1c-payouts.api.rules', () => {
     expect(moved.lines.get('x')).toMatchObject({ periodMonth: '2026-09-01', periodMonthReason: expect.stringContaining('в 2026-09 до приёма по API') });
     const same = carryFotDecisions({ docPeriod: '2026-09-01', docMovedTo: null, oldLines: [old({ line_key: 'x', period_month: '2026-09-01', period_month_reason: 'r' })], targets: [target('x', 1000, 1)] });
     expect(same.lines.get('x')).toMatchObject({ periodMonth: null, periodMonthReason: null });
+
+    // «Без сотрудника», выбранное в «Ведомостях 1С» (388), — тоже решение ФОТ: остаётся против кода физлица, ID_FOT главнее.
+    // «Без сотрудника» по другой причине (нет в ФОТ) — подбирается заново.
+    const manual = carryFotDecisions({
+      docPeriod: '2026-10-01',
+      docMovedTo: null,
+      oldLines: [
+        old({ line_key: 'm', employee_id: null, resolution: 'unmatched', resolution_reason: MANUAL_UNMATCHED_REASON }),
+        old({ line_key: 'f', employee_id: null, resolution: 'unmatched', resolution_reason: MANUAL_UNMATCHED_REASON }),
+        old({ line_key: 'n', employee_id: null, resolution: 'unmatched', resolution_reason: 'нет в ФОТ' }),
+      ],
+      targets: [target('m', 1000, 3, 'auto_id_all'), target('f', 1000, 4, 'auto_id_fot'), target('n', 1000, 5, 'auto_id_all')],
+    });
+    expect(manual.lines.get('m')).toMatchObject({ employeeId: null, resolution: 'unmatched', reason: MANUAL_UNMATCHED_REASON });
+    expect(manual.lines.get('f')).toMatchObject({ employeeId: 4, resolution: 'auto_id_fot' });
+    expect(manual.lines.get('n')).toMatchObject({ employeeId: 5, resolution: 'auto_id_all' });
   });
 });

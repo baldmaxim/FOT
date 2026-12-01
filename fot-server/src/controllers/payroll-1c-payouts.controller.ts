@@ -1,30 +1,29 @@
 /**
- * Ведомости выплаты из 1С (миграции 328, 379): загрузка файлом, ведомости сотрудника и журнал всех ведомостей. Суммы
- * ведомостей — «Выплаты на карту (1С)» «Расчётов» и вычитаются из «Остатка к выплате». Право загрузки —
- * canImportPayouts1c (его же видит кнопка), журнала — canViewPayouts1cJournal. Содержимое файла в логи не пишется.
+ * Ведомости выплаты из 1С (миграции 328, 379, 388): ведомости сотрудника, журнал всех ведомостей и правка ведомости в
+ * журнале. Суммы ведомостей — «Выплаты на карту (1С)» «Расчётов» и вычитаются из «Остатка к выплате». Право правки —
+ * canEditPayouts1c (его же видит ✎), журнала — canViewPayouts1cJournal. ФИО и суммы в логи не пишутся.
  */
 import type { Response } from 'express';
 import { z } from 'zod';
 
 import type { AuthenticatedRequest } from '../types/index.js';
 import { auditService } from '../services/audit.service.js';
-import { canImportPayouts1c, canViewPayouts1cJournal } from '../services/payroll/payroll-1c-payouts.access.js';
+import { canEditPayouts1c, canViewPayouts1cJournal } from '../services/payroll/payroll-1c-payouts.access.js';
+import {
+  editPayoutHeader,
+  editPayoutLine,
+  PayoutEditError,
+  searchPayoutEmployees,
+} from '../services/payroll/payroll-1c-payouts.edit.js';
+import { PAYOUT_ORGANIZATION_INNS } from '../services/payroll/payroll-1c-payouts.edit.rules.js';
 import {
   getPayoutJournalDoc,
   listPayoutJournal,
   PAYOUT_JOURNAL_MAX_MONTHS,
 } from '../services/payroll/payroll-1c-payouts.journal.js';
-import { Payout1cParseError } from '../services/payroll/payroll-1c-payouts.parser.js';
-import {
-  importPayouts1c,
-  listEmployeePayouts1c,
-  listPayouts1cMonths,
-  Payout1cImportError,
-  previewPayouts1c,
-} from '../services/payroll/payroll-1c-payouts.service.js';
+import { listEmployeePayouts1c, listPayouts1cMonths } from '../services/payroll/payroll-1c-payouts.service.js';
 import { resolvePayrollStaffScope } from '../services/payroll/payroll-registry-scope.service.js';
 import { canReadPayrollEmployee } from '../services/payroll/payroll-scope.service.js';
-import { decodeMulterFilename } from '../utils/multer-filename.utils.js';
 import { sendTableSnapshotXlsx } from './table-snapshot-export.js';
 
 const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Ожидается месяц YYYY-MM');
@@ -37,22 +36,49 @@ const journalQuerySchema = z.object({
 });
 const JOURNAL_SHEET = { sheetName: 'Ведомости 1С', tableName: 'Payouts1c' } as const;
 const NO_JOURNAL = { success: false, error: 'Журнал ведомостей 1С доступен только при доступе ко всему штату' };
+const NO_EDIT = { success: false, error: 'Править ведомости 1С может только тот, у кого правка «Расчётов» и весь штат' };
 
-const sha256Schema = z.string().regex(/^[0-9a-f]{64}$/, 'Некорректный хеш');
-const importBodySchema = z.object({
-  incoming_content_hash: sha256Schema,
-  expected_revision: z.coerce.number().int().min(0),
-  confirm_replace: z.enum(['true', 'false']).default('false'),
-  choices: z.string().max(200_000).default('{}'),
+const isRealDate = (value: string): boolean => {
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+};
+const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ожидается дата YYYY-MM-DD').refine(isRealDate, 'Такой даты нет');
+const revisionSchema = z.number({ invalid_type_error: 'Нет ревизии ведомости' }).int().positive();
+const textSchema = (label: string, max: number) => z.string({ invalid_type_error: `Заполните «${label}»` })
+  .refine(value => value.trim() !== '', `Заполните «${label}»`)
+  .refine(value => value.trim().length <= max, `«${label}» — не длиннее ${max} знаков`);
+const optionalTextSchema = (label: string, max: number) => z.string().nullable().default(null)
+  .refine(value => value === null || value.trim().length <= max, `«${label}» — не длиннее ${max} знаков`);
+/** Сумма строки: рубли, до двух знаков после точки, больше нуля, в NUMERIC(12,2). */
+const amountSchema = z.string({ invalid_type_error: 'Укажите сумму' })
+  .regex(/^\d{1,10}(\.\d{1,2})?$/, 'Сумма — число, не больше двух знаков после запятой')
+  .refine(value => Number(value) > 0, 'Сумма должна быть больше нуля');
+
+const headerBodySchema = z.object({
+  expected_revision: revisionSchema,
+  doc_date: dateSchema,
+  doc_number: textSchema('Номер', 50),
+  organization_inn: z.enum(PAYOUT_ORGANIZATION_INNS, { errorMap: () => ({ message: 'Выберите организацию' }) }),
+  period_month: monthSchema,
+  payment_method: textSchema('Вид', 100),
+  comment: optionalTextSchema('Комментарий', 1000),
 });
-const choicesSchema = z.record(sha256Schema, z.number().int().positive().nullable());
+const lineBodySchema = z.object({
+  expected_revision: revisionSchema,
+  full_name_1c: textSchema('ФИО в 1С', 300),
+  employee_id: z.number().int().positive().nullable(),
+  month: monthSchema,
+  amount: amountSchema,
+  basis: optionalTextSchema('Основание', 500),
+});
+const employeesQuerySchema = z.object({ q: z.string().max(100).default(''), month: monthSchema });
+const positiveId = (value: string | undefined): number | null => {
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+};
 
 const sendError = (res: Response, err: unknown, label: string): void => {
-  if (err instanceof Payout1cParseError) {
-    res.status(400).json({ success: false, error: err.message });
-    return;
-  }
-  if (err instanceof Payout1cImportError) {
+  if (err instanceof PayoutEditError) {
     res.status(err.status).json({ success: false, error: err.message });
     return;
   }
@@ -60,69 +86,18 @@ const sendError = (res: Response, err: unknown, label: string): void => {
     res.status(400).json({ success: false, error: err.errors[0]?.message ?? 'Некорректные данные' });
     return;
   }
-  // Только тип ошибки: в сообщениях pg бывают значения из файла.
+  // Только тип ошибки: в сообщениях pg бывают ФИО и суммы.
   console.error(`payroll1cPayouts.${label} error:`, err instanceof Error ? err.name : 'unknown');
-  res.status(500).json({ success: false, error: 'Ошибка загрузки ведомости из 1С' });
+  res.status(500).json({ success: false, error: 'Ошибка ведомостей 1С' });
 };
 
-/** GET /api/payroll/1c-payouts/capability — видна ли кнопка «Загрузить из 1С». */
+/** GET /api/payroll/1c-payouts/capability — виден ли журнал «Ведомости 1С» и ✎ в нём. */
 const capability = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
-    const [canImport, canViewJournal] = await Promise.all([canImportPayouts1c(req), canViewPayouts1cJournal(req)]);
-    res.json({ success: true, data: { can_import: canImport, can_view_journal: canViewJournal } });
+    const [canEdit, canViewJournal] = await Promise.all([canEditPayouts1c(req), canViewPayouts1cJournal(req)]);
+    res.json({ success: true, data: { can_edit: canEdit, can_view_journal: canViewJournal } });
   } catch (err) {
     sendError(res, err, 'capability');
-  }
-};
-
-/** POST /api/payroll/1c-payouts/preview (multipart, file) — разбор и сопоставление, без записи. */
-const preview = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
-  try {
-    res.json({ success: true, data: await previewPayouts1c((req.file as Express.Multer.File).buffer) });
-  } catch (err) {
-    sendError(res, err, 'preview');
-  }
-};
-
-/**
- * POST /api/payroll/1c-payouts/import (multipart: file, incoming_content_hash, expected_revision, confirm_replace,
- * choices — JSON «fingerprint → id сотрудника | null»).
- */
-const importFile = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
-  try {
-    const body = importBodySchema.parse(req.body ?? {});
-    let rawChoices: unknown;
-    try {
-      rawChoices = JSON.parse(body.choices);
-    } catch {
-      res.status(400).json({ success: false, error: 'Некорректный выбор сотрудников' });
-      return;
-    }
-    const file = req.file as Express.Multer.File;
-    const result = await importPayouts1c({
-      buffer: file.buffer,
-      fileName: decodeMulterFilename(file.originalname),
-      userId: req.user.id ?? null,
-      incomingContentHash: body.incoming_content_hash,
-      expectedRevision: body.expected_revision,
-      confirmReplace: body.confirm_replace === 'true',
-      choices: choicesSchema.parse(rawChoices),
-    });
-    if (result.action !== 'unchanged' && result.document_id !== null) {
-      await auditService.logFromRequest(req, req.user.id, 'PAYROLL_1C_PAYOUTS_IMPORTED', {
-        entityType: 'payroll_1c_payout_document',
-        entityId: String(result.document_id),
-        details: {
-          action: result.action,
-          revision: result.revision,
-          lines_matched: result.lines_matched,
-          lines_unmatched: result.lines_unmatched,
-        },
-      });
-    }
-    res.json({ success: true, data: result });
-  } catch (err) {
-    sendError(res, err, 'import');
   }
 };
 
@@ -196,6 +171,73 @@ const exportJournal = async (req: AuthenticatedRequest, res: Response): Promise<
   }
 };
 
+/** Аудит правки: документ, строка, что изменилось. Значения полей (ФИО, суммы) — в журнале ведомостей, не в аудите. */
+const auditEdit = async (req: AuthenticatedRequest, documentId: number, lineNo: number | null, result: { action: string; revision: number; changes: string[] }) => {
+  if (result.action !== 'edited') return;
+  await auditService.logFromRequest(req, req.user.id, 'PAYROLL_1C_PAYOUT_EDITED', {
+    entityType: 'payroll_1c_payout_document',
+    entityId: String(documentId),
+    details: { line_no: lineNo, changes: result.changes, revision: result.revision },
+  });
+};
+
+/** PATCH /api/payroll/1c-payouts/documents/:id — шапка ведомости (expected_revision — ревизия, которую видел пользователь). */
+const editHeader = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  try {
+    if (!(await canEditPayouts1c(req))) {
+      res.status(403).json(NO_EDIT);
+      return;
+    }
+    const documentId = positiveId(req.params.id);
+    if (documentId === null) {
+      res.status(404).json({ success: false, error: 'Ведомость не найдена' });
+      return;
+    }
+    const { expected_revision: expectedRevision, ...fields } = headerBodySchema.parse(req.body ?? {});
+    const result = await editPayoutHeader({ documentId, expectedRevision, fields, userId: req.user.id ?? null });
+    await auditEdit(req, documentId, null, result);
+    res.json({ success: true, data: result });
+  } catch (err) {
+    sendError(res, err, 'editHeader');
+  }
+};
+
+/** PATCH /api/payroll/1c-payouts/documents/:id/lines/:lineNo — строка ведомости. */
+const editLine = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  try {
+    if (!(await canEditPayouts1c(req))) {
+      res.status(403).json(NO_EDIT);
+      return;
+    }
+    const documentId = positiveId(req.params.id);
+    const lineNo = positiveId(req.params.lineNo);
+    if (documentId === null || lineNo === null) {
+      res.status(404).json({ success: false, error: 'Строка ведомости не найдена' });
+      return;
+    }
+    const { expected_revision: expectedRevision, ...fields } = lineBodySchema.parse(req.body ?? {});
+    const result = await editPayoutLine({ documentId, lineNo, expectedRevision, fields, userId: req.user.id ?? null });
+    await auditEdit(req, documentId, lineNo, result);
+    res.json({ success: true, data: result });
+  } catch (err) {
+    sendError(res, err, 'editLine');
+  }
+};
+
+/** GET /api/payroll/1c-payouts/employees?q=&month=YYYY-MM — сотрудники для строки ведомости (поиск по ФИО). */
+const searchEmployees = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  try {
+    if (!(await canEditPayouts1c(req))) {
+      res.status(403).json(NO_EDIT);
+      return;
+    }
+    const params = employeesQuerySchema.parse(req.query);
+    res.json({ success: true, data: await searchPayoutEmployees(params.q, params.month) });
+  } catch (err) {
+    sendError(res, err, 'searchEmployees');
+  }
+};
+
 export const payroll1cPayoutsController = {
-  capability, preview, importFile, getByEmployee, months, journal, journalDoc, exportJournal,
+  capability, getByEmployee, months, journal, journalDoc, exportJournal, editHeader, editLine, searchEmployees,
 };
