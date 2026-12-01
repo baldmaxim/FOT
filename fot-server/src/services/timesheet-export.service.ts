@@ -14,7 +14,7 @@ import {
   splitShiftBetweenObjects,
 } from './timesheet-mandatory-weekend.service.js';
 import type { IAttendanceObjectEntry } from './timesheet-object.service.js';
-import { buildFiredCutoffMap, firedEligibleSql } from './timesheet-fired-cutoff.service.js';
+import { buildFiredCutoffMap, firedEligibleSql, firedPortalEligibleSql } from './timesheet-fired-cutoff.service.js';
 import { isDateInEmployeeWindows, type IDayWindow } from './timesheet-day-windows.service.js';
 import {
   listEmployeeIdsAssignedToDepartmentPeriod,
@@ -140,7 +140,9 @@ export interface IExportRosterOptions {
   // employment_status/is_archived отключается, чтобы согласованный ростер закрытого
   // табеля выгружался целиком (включая уволенных задним числом и архивных).
   // По умолчанию не задан — поведение прежнее.
-  rosterMode?: 'snapshot';
+  // 'fired_in_month' — «Единый 1С» вкладки «Уволенные»: уволенный в месяце периода
+  // проходит (firedPortalEligibleSql вместо firedEligibleSql), архивные — нет.
+  rosterMode?: 'snapshot' | 'fired_in_month';
   // Клиент транзакции: все чтения расчёта идут по ОДНОМУ соединению, иначе payload
   // официальной версии соберётся из разных снимков БД.
   exec?: DbExecutor;
@@ -530,6 +532,9 @@ export async function fetchTimesheetDataForEmployees(
     // подачи, а уволенных в месяце периода из него убирает сама материализация
     // (isFiredHiddenForPeriod). Отсечка дней после увольнения (cutoffByEmployeeId) при этом
     // сохраняется: она про дни, а не про состав.
+    const statusSql = options?.rosterMode === 'fired_in_month'
+      ? firedPortalEligibleSql(null, '$2')
+      : firedEligibleSql(null, '$2');
     employees = await exportRows<Record<string, unknown>>(
       exec,
       `SELECT id, full_name, position_id, org_department_id, sigur_employee_id,
@@ -537,7 +542,7 @@ export async function fetchTimesheetDataForEmployees(
          FROM employees
          WHERE id = ANY($1::int[])
            AND ($3::boolean
-                OR (${firedEligibleSql(null, '$2')}
+                OR (${statusSql}
                     AND is_archived = false))
          ORDER BY full_name`,
       [uniqueIds, startDate, isSnapshotRoster],

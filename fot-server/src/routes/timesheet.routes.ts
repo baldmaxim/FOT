@@ -3,6 +3,7 @@ import { query as dbQuery } from '../config/postgres.js';
 import { timesheetController } from '../controllers/timesheet.controller.js';
 import { timesheetTeamManagementController as tm } from '../controllers/timesheet-team-management.controller.js';
 import { exportTimesheetObjectsUnified } from '../controllers/timesheet-mass-export.controller.js';
+import { exportTimesheetFiredUnified, listTimesheetFired } from '../controllers/timesheet-fired-export.controller.js';
 import { timesheetSchedulePlanController } from '../controllers/timesheet-schedule-plan.controller.js';
 import { authenticate, requireAnyPageAccess, requirePageAccess, resolveTimesheetLockToggle } from '../middleware/auth.js';
 import { registerCache, invalidateCaches } from '../middleware/cacheResponse.js';
@@ -231,6 +232,19 @@ router.post(
   '/export-mass-unified',
   requirePageAccess('/timesheet-hr', 'view'),
   timesheetController.exportMassUnified
+);
+
+// Вкладка «Уволенные» в «Табели HR»: уволенные в месяце (их нет в общем «Едином 1С») и единый файл по ним.
+router.get(
+  '/fired',
+  requirePageAccess('/timesheet-hr', 'view'),
+  listTimesheetFired
+);
+
+router.post(
+  '/export-fired-unified',
+  requirePageAccess('/timesheet-hr', 'view'),
+  exportTimesheetFiredUnified
 );
 
 // GET /api/timesheet/objects — список объектов для выгрузки табелей

@@ -633,6 +633,33 @@
   background: rgba(14, 165, 233, 0.12);
 }
 
+/* Пять вкладок на узком экране не помещаются: листаются внутри полосы, страница вбок не едет. */
+@media (max-width: 768px) {
+  .mte-tabs {
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+
+  .mte-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mte-tab-button {
+    flex-shrink: 0;
+    white-space: nowrap;
+    /* Внутри прокрутки отрицательный отступ обрезал бы подчёркивание активной вкладки. */
+    margin-bottom: 0;
+  }
+}
+
+@media (max-width: 430px) {
+  .mte-tab-button {
+    padding: 10px 12px;
+    font-size: 14px;
+  }
+}
+
 .mte-assigned-row {
   gap: 8px;
 }
@@ -669,6 +696,92 @@
 .mte-export-btn--email:hover:not(:disabled) {
   background: linear-gradient(135deg, #6d28d9 0%, #4338ca 100%);
   transform: translateY(-1px);
+}
+
+/* «Уволенные»: поиск на всю ширину, как на соседних вкладках, справа — выбор отдела. */
+.mte-fired-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(200px, 280px);
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+}
+
+.mte-fired-search,
+.mte-fired-department {
+  min-width: 0;
+}
+
+.mte-fired-search > div {
+  width: 100%;
+}
+
+.mte-controls .mte-fired-search input {
+  width: 100%;
+}
+
+.mte-fired-row {
+  gap: 8px;
+}
+
+.mte-fired-name {
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.mte-fired-meta {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+  max-width: 55%;
+  margin-left: auto;
+}
+
+.mte-fired-dept {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.mte-fired-date {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--surface-muted, rgba(120, 120, 120, 0.12));
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+@media (max-width: 768px) {
+  .mte-fired-filters {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Телефон: отдел и дата — второй строкой под ФИО. */
+@media (max-width: 430px) {
+  .mte-fired-row {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .mte-fired-name {
+    flex-basis: calc(100% - 26px);
+  }
+
+  .mte-fired-meta {
+    justify-content: flex-start;
+    max-width: none;
+    width: calc(100% - 26px);
+    margin-left: 26px;
+  }
 }
 
 .mte-modal-overlay {

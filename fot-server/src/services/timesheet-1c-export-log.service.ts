@@ -15,7 +15,7 @@ import type { IObjectsExportTrace, ObjectsExportCandidateSource } from './timesh
 // Журнал выгрузок «Единый файл для 1С» из «Табели HR» (миграция 308): что ушло в файл и на
 // каком этапе отбора отсеян каждый кандидат. Нужен для разбора «в 1С пропал сотрудник / часы».
 
-export type Unified1CExportSource = 'hr_departments' | 'hr_objects';
+export type Unified1CExportSource = 'hr_departments' | 'hr_objects' | 'hr_fired';
 
 /** 'membership' — был в составе выгрузки, но не в диагностическом снимке (данные сменились между запросами). */
 export type Unified1CCandidateSource = ScopedMembershipSource | 'membership' | ObjectsExportCandidateSource;

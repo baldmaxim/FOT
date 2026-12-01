@@ -8,17 +8,18 @@ import { MassTimesheetExportDepartmentsTab } from './MassTimesheetExportDepartme
 import { MassTimesheetExportAssignedTab } from './MassTimesheetExportAssignedTab';
 import { MassTimesheetExportObjectsTab } from './MassTimesheetExportObjectsTab';
 import { MassTimesheetExportDashboardTab } from './MassTimesheetExportDashboardTab';
+import { MassTimesheetExportFiredTab, type IFiredSelection } from './MassTimesheetExportFiredTab';
 import './MassTimesheetExportPage.css';
 
 type TimesheetGroupingMode = 'employees' | 'objects';
-type ExportTab = 'departments' | 'assigned' | 'objects' | 'dashboard';
+type ExportTab = 'departments' | 'assigned' | 'objects' | 'dashboard' | 'fired';
 
 const ACTIVE_TAB_STORAGE_KEY = 'timesheet_export_active_tab_v5';
 
 const loadStoredActiveTab = (): ExportTab => {
   try {
     const raw = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
-    if (raw === 'departments' || raw === 'assigned' || raw === 'dashboard') return raw;
+    if (raw === 'departments' || raw === 'assigned' || raw === 'dashboard' || raw === 'fired') return raw;
   } catch {
     // ignore
   }
@@ -50,6 +51,7 @@ export const MassTimesheetExportPage: FC = () => {
   const [groupBy, setGroupBy] = useState<TimesheetGroupingMode>('employees');
   const [exportAs1C, setExportAs1C] = useState(false);
   const [activeTab, setActiveTab] = useState<ExportTab>(() => loadStoredActiveTab());
+  const [firedSelection, setFiredSelection] = useState<IFiredSelection | null>(null);
 
   const currentYear = now.getFullYear();
   const currentMonth = now.getMonth() + 1;
@@ -91,10 +93,12 @@ export const MassTimesheetExportPage: FC = () => {
   const isDashboardTab = activeTab === 'dashboard';
 
   const isObjectsTab = activeTab === 'objects';
+  // «Уволенные» — только месяц целиком, без группировки и «Как в 1С».
+  const isMonthOnlyTab = isObjectsTab || activeTab === 'fired';
 
   return (
     <div className="mte-page">
-      {!isDashboardTab && !isObjectsTab && (
+      {!isDashboardTab && !isMonthOnlyTab && (
         <div className="mte-toolbar">
           <div className="mte-month-nav">
             <button className="mte-month-btn" onClick={prevMonth} disabled={!canGoPrev}>
@@ -137,7 +141,7 @@ export const MassTimesheetExportPage: FC = () => {
           </label>
         </div>
       )}
-      {isObjectsTab && (
+      {isMonthOnlyTab && (
         <div className="mte-toolbar">
           <div className="mte-month-nav">
             <button className="mte-month-btn" onClick={prevMonth} disabled={!canGoPrev}>
@@ -193,6 +197,15 @@ export const MassTimesheetExportPage: FC = () => {
         >
           Участки
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'fired'}
+          className={`mte-tab-button ${activeTab === 'fired' ? 'mte-tab-button--active' : ''}`}
+          onClick={() => setActiveTab('fired')}
+        >
+          Уволенные
+        </button>
       </div>
 
       <div className="mte-body">
@@ -226,6 +239,14 @@ export const MassTimesheetExportPage: FC = () => {
         )}
         {activeTab === 'dashboard' && (
           <MassTimesheetExportDashboardTab />
+        )}
+        {activeTab === 'fired' && (
+          <MassTimesheetExportFiredTab
+            year={year}
+            month={month}
+            selection={firedSelection}
+            onSelectionChange={setFiredSelection}
+          />
         )}
       </div>
     </div>

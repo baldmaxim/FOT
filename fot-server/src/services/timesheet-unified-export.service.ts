@@ -3,6 +3,7 @@ import {
   fetchTimesheetDataForEmployees,
   sliceTimesheetDataByEmployees,
   type IDepartmentTimesheetData,
+  type IExportRosterOptions,
   type IExportRosterTrace,
   type TimesheetExportRangeArg,
 } from './timesheet-export.service.js';
@@ -43,6 +44,8 @@ export interface IUnified1CBuildParams {
    * идёт в свой отдел, но все дни остаются в файле.
    */
   personOriginEmployeeIds: Set<number>;
+  /** Режим состава загрузки (IExportRosterOptions.rosterMode); не задан — обычный. */
+  rosterMode?: IExportRosterOptions['rosterMode'];
 }
 
 interface IDeptBucket {
@@ -125,7 +128,7 @@ export async function buildUnified1CExport(
   params: IUnified1CBuildParams,
   rosterTrace?: IExportRosterTrace,
 ): Promise<IUnified1CExportResult> {
-  const { month, rangeArg, memberByEmp, exemptEmployeeIds, scopeDeptIds, personOriginEmployeeIds } = params;
+  const { month, rangeArg, memberByEmp, exemptEmployeeIds, scopeDeptIds, personOriginEmployeeIds, rosterMode } = params;
   const year = Number.parseInt(month.slice(0, 4), 10);
   const mon = Number.parseInt(month.slice(5, 7), 10);
   const period = resolveExportPeriod(month, rangeArg);
@@ -157,6 +160,7 @@ export async function buildUnified1CExport(
       excludeZeroActivity: true,
       exemptEmployeeIds: new Set([...exemptEmployeeIds, ...windowPinnedIds]),
       trace: rosterTrace,
+      rosterMode,
     },
   );
 
