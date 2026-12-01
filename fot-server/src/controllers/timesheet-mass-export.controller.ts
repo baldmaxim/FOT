@@ -145,7 +145,7 @@ export async function exportTimesheetMass(req: AuthenticatedRequest, res: Respon
       const batch = scopedDepartmentIds.slice(i, i + CONCURRENCY);
       const results = await Promise.all(
         batch.map((deptId: string) => fetchTimesheetDataForDepartment(
-          month, deptId, rangeArg, displayMode, displayMode === 'actual', rosterOptions,
+          month, deptId, rangeArg, displayMode, displayMode === 'actual', { ...rosterOptions, fillPlannedDismissal: true },
         )),
       );
 

@@ -369,7 +369,14 @@ export async function fetchTimesheetDataForObjectIds(
       rangeArg,
       'actual',
       true,
-      { excludeZeroActivity: true, exemptEmployeeIds: managerExemptIds, trace: trace?.roster },
+      {
+        excludeZeroActivity: true,
+        exemptEmployeeIds: managerExemptIds,
+        trace: trace?.roster,
+        // Назначенный на увольнение: дни до увольнения по графику; в месяце увольнения — только вкладка «Уволенные».
+        fillPlannedDismissal: true,
+        excludePlannedDismissal: true,
+      },
     );
 
     // Фильтруем objectEntries только к выбранным объектам

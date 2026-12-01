@@ -85,3 +85,30 @@ export async function loadScheduleBasedRanges(
   }
   return result;
 }
+
+/**
+ * Назначенное (отложенное) увольнение: работающий с датой увольнения не раньше fromDate → дата увольнения.
+ * Дни с сегодня по эту дату табель считает «по графику» (fillPlannedDismissal в buildAttendanceEntries):
+ * сотрудник ещё работает, а табель до увольнения нужен заранее. Планировщик переводит его в уволенные
+ * в 23:00 МСК дня увольнения (dismissal-scheduler) — после этого дата в карту уже не попадает.
+ */
+export async function loadPlannedDismissalDates(
+  employeeIds: readonly number[],
+  fromDate: string,
+  exec?: DbExecutor,
+): Promise<ReadonlyMap<number, string>> {
+  const result = new Map<number, string>();
+  if (employeeIds.length === 0) return result;
+  const sql = `SELECT id AS employee_id, dismissal_date::text AS dismissal_date
+                 FROM employees
+                WHERE id = ANY($1::int[])
+                  AND employment_status = 'active'
+                  AND dismissal_date IS NOT NULL
+                  AND dismissal_date >= $2::date`;
+  const params = [[...employeeIds], fromDate];
+  const rows = exec
+    ? (await exec.query<{ employee_id: number | string; dismissal_date: string }>(sql, params)).rows
+    : await query<{ employee_id: number | string; dismissal_date: string }>(sql, params);
+  for (const row of rows) result.set(Number(row.employee_id), row.dismissal_date);
+  return result;
+}

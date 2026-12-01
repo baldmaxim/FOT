@@ -74,6 +74,7 @@ export async function exportTimesheet(req: AuthenticatedRequest, res: Response) 
       rangeArg,
       displayMode,
       displayMode === 'actual',
+      { fillPlannedDismissal: true },
     );
 
     // Выгрузка по одному сотруднику: оставляем в табеле только его строку.

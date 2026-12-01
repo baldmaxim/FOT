@@ -161,6 +161,10 @@ export async function buildUnified1CExport(
       exemptEmployeeIds: new Set([...exemptEmployeeIds, ...windowPinnedIds]),
       trace: rosterTrace,
       rosterMode,
+      // Назначенный на увольнение: дни до увольнения по графику. В обычном файле его нет в месяце
+      // увольнения — он выгружается вкладкой «Уволенные» (rosterMode 'fired_in_month').
+      fillPlannedDismissal: true,
+      excludePlannedDismissal: rosterMode !== 'fired_in_month',
     },
   );
 

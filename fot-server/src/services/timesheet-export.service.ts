@@ -14,7 +14,12 @@ import {
   splitShiftBetweenObjects,
 } from './timesheet-mandatory-weekend.service.js';
 import type { IAttendanceObjectEntry } from './timesheet-object.service.js';
-import { buildFiredCutoffMap, firedEligibleSql, firedPortalEligibleSql } from './timesheet-fired-cutoff.service.js';
+import {
+  buildFiredCutoffMap,
+  firedEligibleSql,
+  firedPortalEligibleSql,
+  plannedDismissalInMonthSql,
+} from './timesheet-fired-cutoff.service.js';
 import { isDateInEmployeeWindows, type IDayWindow } from './timesheet-day-windows.service.js';
 import {
   listEmployeeIdsAssignedToDepartmentPeriod,
@@ -148,6 +153,11 @@ export interface IExportRosterOptions {
   exec?: DbExecutor;
   // Журнал выгрузок: кого отсеяли фильтры состава (см. IExportRosterTrace).
   trace?: IExportRosterTrace;
+  // Назначенное увольнение: дни с сегодня по дату увольнения — по графику (buildAttendanceEntries
+  // fillPlannedDismissal). Выгрузки табелей и Data API; расчёт зарплаты — без него.
+  fillPlannedDismissal?: boolean;
+  // Обычный «Единый 1С»: назначенный на увольнение в месяце периода не берётся — он на вкладке «Уволенные».
+  excludePlannedDismissal?: boolean;
 }
 
 /**
@@ -420,6 +430,7 @@ export async function fetchTimesheetDataForDepartment(
     // `workDate > todayStr`. Иначе правка, внесённая заранее, попала бы в файл 1С
     // до наступления дня.
     synthesizeObjectOnlyDaysUpTo: todayStr,
+    fillPlannedDismissal: options?.fillPlannedDismissal ?? false,
     exec,
   });
 
@@ -535,6 +546,9 @@ export async function fetchTimesheetDataForEmployees(
     const statusSql = options?.rosterMode === 'fired_in_month'
       ? firedPortalEligibleSql(null, '$2')
       : firedEligibleSql(null, '$2');
+    const plannedSql = options?.excludePlannedDismissal
+      ? `AND NOT ${plannedDismissalInMonthSql(null, '$2')}`
+      : '';
     employees = await exportRows<Record<string, unknown>>(
       exec,
       `SELECT id, full_name, position_id, org_department_id, sigur_employee_id,
@@ -544,6 +558,7 @@ export async function fetchTimesheetDataForEmployees(
            AND ($3::boolean
                 OR (${statusSql}
                     AND is_archived = false))
+           ${plannedSql}
          ORDER BY full_name`,
       [uniqueIds, startDate, isSnapshotRoster],
     );
@@ -562,7 +577,10 @@ export async function fetchTimesheetDataForEmployees(
     sigur_employee_id: (e.sigur_employee_id as number | null),
     employment_status: (e.employment_status as string | null),
   }));
-  const cutoffByEmployeeId = buildFiredCutoffMap(employees, startDate);
+  // Вкладка «Уволенные»: у назначенного на увольнение дни после даты увольнения тоже пустые.
+  const cutoffByEmployeeId = buildFiredCutoffMap(employees, startDate, {
+    includePlannedDismissal: options?.rosterMode === 'fired_in_month',
+  });
 
   const empList = empArr.map(e => ({ id: e.id }));
   const [dailySchedulesMap, calendarMonth] = await runMaybeParallel(
@@ -600,6 +618,7 @@ export async function fetchTimesheetDataForEmployees(
     // `workDate > todayStr`. Иначе правка, внесённая заранее, попала бы в файл 1С
     // до наступления дня.
     synthesizeObjectOnlyDaysUpTo: todayStr,
+    fillPlannedDismissal: options?.fillPlannedDismissal ?? false,
     exec,
   });
 

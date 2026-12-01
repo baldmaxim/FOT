@@ -1,9 +1,11 @@
 import { apiClient, buildApiUrl, buildAuthHeaders } from '../api/client';
 
-/** Уволенный в месяце — строка вкладки «Уволенные» в «Табели HR». */
+/** Уволенный или назначенный на увольнение в месяце — строка вкладки «Уволенные» в «Табели HR». */
 export interface IFiredInMonthEmployee {
   employee_id: number;
   full_name: string;
+  /** fired — уволен; planned — увольнение назначено, сотрудник ещё работает. */
+  status: 'fired' | 'planned';
   /** 'YYYY-MM-DD'. */
   dismissal_date: string;
   department_id: string;

@@ -50,6 +50,10 @@ const NO_DEPT = 7;
 const FIRED_DECEMBER = 8;
 const FIRED_AUGUST = 9;
 const EXCLUDED = 10;        // исключён из табеля до начала месяца
+const PLANNED = 11;         // увольнение назначено на 20.11, ещё работает — на вкладке со status 'planned'
+const PLANNED_CONTRACTOR = 12; // назначен на увольнение в подрядной организации — на вкладке его нет
+const PLANNED_CANCELLED = 13;  // назначение отменено (дата снята) — на вкладке его нет
+const PLANNED_DECEMBER = 14;   // увольнение назначено на 05.12 — в ноябре его нет; назначений нет — отдел из карточки
 
 describe.skipIf(!PG_URL)('уволенные в месяце для вкладки «Уволенные» (PostgreSQL)', () => {
   beforeAll(async () => {
@@ -103,7 +107,11 @@ describe.skipIf(!PG_URL)('уволенные в месяце для вкладк
         (${NO_DEPT}, 'Без отдела', '${ARCHIVE}', false, 'fired', '2026-11-20', true, '2026-11-21'),
         (${FIRED_DECEMBER}, 'Декабрёв', '${ARCHIVE}', false, 'fired', '2026-12-01', true, '2026-12-02'),
         (${FIRED_AUGUST}, 'Августов', '${ARCHIVE}', false, 'fired', '2026-08-10', true, '2026-08-11'),
-        (${EXCLUDED}, 'Исключённый', '${ARCHIVE}', false, 'fired', '2026-11-25', true, '2026-10-01');
+        (${EXCLUDED}, 'Исключённый', '${ARCHIVE}', false, 'fired', '2026-11-25', true, '2026-10-01'),
+        (${PLANNED}, 'Гадоев Назначенный', '${BRIGADE}', false, 'active', '2026-11-20', false, NULL),
+        (${PLANNED_CONTRACTOR}, 'Подрядчиков Назначенный', '${CONTRACTOR_ORG}', false, 'active', '2026-11-21', false, NULL),
+        (${PLANNED_CANCELLED}, 'Отменённый', '${BRIGADE}', false, 'active', NULL, false, NULL),
+        (${PLANNED_DECEMBER}, 'Декабрьский Назначенный', '${BRIGADE}', false, 'active', '2026-12-05', false, NULL);
       INSERT INTO ${SCHEMA}.employee_dismissal_events (employee_id, from_department_id, dismissal_date, cancelled, rehired, created_at) VALUES
         (${SU10_FIRED}, '${BRIGADE}', '2026-11-05', false, false, '2026-11-05 10:00+03'),
         (${SU10_FIRED}, NULL, '2026-11-05', false, false, '2026-11-05 12:00+03'),
@@ -114,11 +122,18 @@ describe.skipIf(!PG_URL)('уволенные в месяце для вкладк
         (${FALLBACK}, '${CONTRACTOR_ORG}', '2026-11-15', false, true, '2026-11-15 11:00+03'),
         (${FIRED_DECEMBER}, '${BRIGADE}', '2026-12-01', false, false, '2026-12-01 10:00+03'),
         (${FIRED_AUGUST}, '${BRIGADE}', '2026-08-10', false, false, '2026-08-10 10:00+03'),
-        (${EXCLUDED}, '${BRIGADE}', '2026-11-25', false, false, '2026-11-25 10:00+03');
+        (${EXCLUDED}, '${BRIGADE}', '2026-11-25', false, false, '2026-11-25 10:00+03'),
+        (${PLANNED}, NULL, '2026-11-20', false, false, '2026-11-10 10:00+03'),
+        (${PLANNED_CONTRACTOR}, NULL, '2026-11-21', false, false, '2026-11-10 10:00+03'),
+        (${PLANNED_CANCELLED}, NULL, '2026-11-22', true, false, '2026-11-10 10:00+03'),
+        (${PLANNED_DECEMBER}, NULL, '2026-12-05', false, false, '2026-11-10 10:00+03');
       INSERT INTO ${SCHEMA}.employee_assignments (employee_id, org_department_id, effective_from, effective_to) VALUES
         (${FALLBACK}, '${BRIGADE_2}', '2026-01-01', '2026-03-31'),
         (${FALLBACK}, '${BRIGADE}', '2026-04-01', '2026-11-15'),
-        (${FALLBACK}, '${ARCHIVE}', '2026-11-16', NULL);
+        (${FALLBACK}, '${ARCHIVE}', '2026-11-16', NULL),
+        (${PLANNED}, '${BRIGADE}', '2026-01-01', NULL),
+        (${PLANNED_CONTRACTOR}, '${CONTRACTOR_ORG}', '2026-01-01', NULL),
+        (${PLANNED_CANCELLED}, '${BRIGADE}', '2026-01-01', NULL);
     `);
   });
 
@@ -127,12 +142,13 @@ describe.skipIf(!PG_URL)('уволенные в месяце для вкладк
     await pg.pool?.end();
   });
 
-  it('ноябрь — только уволенные в месяце, с отделом увольнения, без подрядчиков', async () => {
+  it('ноябрь — уволенные и назначенные на увольнение в месяце, с отделом, без подрядчиков', async () => {
     const list = await listFiredInMonth('2026-11-01', 'all');
     expect(list).toEqual([
       {
         employee_id: SU10_FIRED,
         full_name: 'Борисов Борис',
+        status: 'fired',
         dismissal_date: '2026-11-05',
         department_id: BRIGADE,
         department_name: 'бр.Тестовая',
@@ -140,7 +156,16 @@ describe.skipIf(!PG_URL)('уволенные в месяце для вкладк
       {
         employee_id: FALLBACK,
         full_name: 'Восстановленный дважды',
+        status: 'fired',
         dismissal_date: '2026-11-15',
+        department_id: BRIGADE,
+        department_name: 'бр.Тестовая',
+      },
+      {
+        employee_id: PLANNED,
+        full_name: 'Гадоев Назначенный',
+        status: 'planned',
+        dismissal_date: '2026-11-20',
         department_id: BRIGADE,
         department_name: 'бр.Тестовая',
       },
@@ -149,7 +174,7 @@ describe.skipIf(!PG_URL)('уволенные в месяце для вкладк
 
   it('скоуп отделов — по отделу увольнения', async () => {
     const list = await listFiredInMonth('2026-11-01', [BRIGADE]);
-    expect(list.map(item => item.employee_id)).toEqual([SU10_FIRED, FALLBACK]);
+    expect(list.map(item => item.employee_id)).toEqual([SU10_FIRED, FALLBACK, PLANNED]);
     // Подрядная организация в доступе — всё равно пусто: подрядчиков на вкладке нет.
     expect(await listFiredInMonth('2026-11-01', [CONTRACTOR_ORG])).toEqual([]);
     expect(await listFiredInMonth('2026-11-01', [BRIGADE_2])).toEqual([]);
@@ -157,7 +182,9 @@ describe.skipIf(!PG_URL)('уволенные в месяце для вкладк
 
   it('октябрь и декабрь — свои уволенные', async () => {
     expect((await listFiredInMonth('2026-10-01', 'all')).map(item => item.employee_id)).toEqual([FIRED_OCTOBER]);
-    expect((await listFiredInMonth('2026-12-01', 'all')).map(item => item.employee_id)).toEqual([FIRED_DECEMBER]);
+    const december = await listFiredInMonth('2026-12-01', 'all');
+    expect(december.map(item => item.employee_id)).toEqual([FIRED_DECEMBER, PLANNED_DECEMBER]);
+    expect(december[1]).toMatchObject({ status: 'planned', department_id: BRIGADE, department_name: 'бр.Тестовая' });
   });
 
   it('до сентября 2026 — пусто: тогда уволенные шли в общий файл', async () => {

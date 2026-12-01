@@ -147,14 +147,15 @@ describe('exportTimesheetMass — опция excludeZeroActivity только п
     expect(options).toEqual({
       excludeZeroActivity: true,
       exemptEmployeeIds: new Set([9]),
+      fillPlannedDismissal: true,
     });
   });
 
-  it('без «Как в 1С» (Факт/урезанный) → options не передаются, состав полный', async () => {
+  it('без «Как в 1С» (Факт/урезанный) → фильтра нет, состав полный; дни назначенного увольнения — по графику', async () => {
     await exportTimesheetMass(makeReq({}), makeRes());
 
     expect(h.fetchDept).toHaveBeenCalledTimes(1);
-    expect(h.fetchDept.mock.calls[0][5]).toBeUndefined();
+    expect(h.fetchDept.mock.calls[0][5]).toEqual({ fillPlannedDismissal: true });
     expect(h.supervisorsBulk).not.toHaveBeenCalled();
   });
 
@@ -178,6 +179,8 @@ describe('exportTimesheetMassUnified — фильтр всегда активе�
       excludeZeroActivity: true,
       exemptEmployeeIds: new Set([9]),
       trace: { ineligibleIds: [], zeroActivityIds: [] },
+      fillPlannedDismissal: true,
+      excludePlannedDismissal: true,
     });
   });
 });

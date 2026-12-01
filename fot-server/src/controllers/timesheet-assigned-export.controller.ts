@@ -213,7 +213,7 @@ async function buildFilesForAssignedEmployee(params: {
 
   for (const departmentId of employee.department_ids) {
     const data = await fetchTimesheetDataForDepartment(
-      month, departmentId, rangeArg, displayMode, showActualHours,
+      month, departmentId, rangeArg, displayMode, showActualHours, { fillPlannedDismissal: true },
     );
     if (data.employees.length === 0) continue;
 
@@ -260,6 +260,7 @@ async function buildFilesForAssignedEmployee(params: {
     const directName = 'Прямые сотрудники';
     const directData = await fetchTimesheetDataForEmployees(
       month, employee.direct_employee_ids, directName, rangeArg, displayMode, showActualHours,
+      { fillPlannedDismissal: true },
     );
     if (directData.employees.length > 0) {
       const wb = exportAs1C

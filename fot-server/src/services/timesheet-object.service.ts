@@ -198,6 +198,32 @@ interface IAggregatedObjectEntry {
   from_day_level?: boolean;
 }
 
+interface IDayObjectTarget {
+  objectKey: string;
+  objectId: string | null;
+  objectName: string;
+  weight: number;
+}
+
+/**
+ * Часы дня (в центичасах — 2 знака, домен roundHours) по объектам пропорционально весам.
+ * Метод наибольшего остатка: сумма долей точно равна totalCentihours.
+ */
+export function splitCentihoursByWeight(totalCentihours: number, targets: ReadonlyArray<{ weight: number }>): number[] {
+  const sumWeight = targets.reduce((sum, target) => sum + target.weight, 0);
+  const exactShares = targets.map(target => (sumWeight > 0 ? (totalCentihours * target.weight) / sumWeight : 0));
+  const centihoursByTarget = exactShares.map(value => Math.floor(value));
+  let distributed = centihoursByTarget.reduce((sum, value) => sum + value, 0);
+  const byFractionDesc = exactShares
+    .map((value, index) => ({ index, frac: value - Math.floor(value) }))
+    .sort((left, right) => right.frac - left.frac);
+  for (let k = 0; distributed < totalCentihours && targets.length > 0; k += 1) {
+    centihoursByTarget[byFractionDesc[k % targets.length].index] += 1;
+    distributed += 1;
+  }
+  return centihoursByTarget;
+}
+
 const normalizeAccessPoint = (value: string | null | undefined): string | null => {
   if (!value) return null;
   const normalized = value.trim().replace(/\s+/g, ' ');
@@ -1120,6 +1146,10 @@ export async function buildObjectAttendanceData(params: {
   // историческая привязка по событиям) идёт через него. Справочники — маппинг точек
   // и список объектов — читаются как обычно, они за in-memory кэшем и меняются редко.
   exec?: DbExecutor;
+  // Плановые дни назначенного увольнения (attendance: fillPlannedDismissal) — норма дня без корректировки.
+  // День без проходов получает объект той же цепочкой, что дневная правка с часами без СКУД дня;
+  // день с проходами (сегодня) остаётся с объектами проходов — норму по ним разложит attendance.
+  plannedDays?: ReadonlyArray<{ employee_id: number; work_date: string; hours: number }>;
 }): Promise<{
   objectEntries: IAttendanceObjectEntry[];
   objectEntriesByEmployeeDate: Map<number, Map<string, IAttendanceObjectEntry[]>>;
@@ -1166,6 +1196,8 @@ export async function buildObjectAttendanceData(params: {
     .filter(adjustment => (adjustment.source_type !== OBJECT_ADJUSTMENT_SOURCE_TYPE || isMigratedDayLevelAdjustment(adjustment))
       && adjustment.hours_override != null && Number(adjustment.hours_override) > 0)
     .map(adjustment => adjustment.employee_id));
+  // Плановым дням назначенного увольнения (ниже) нужен тот же фолбэк, что дневной правке с часами.
+  for (const day of params.plannedDays ?? []) employeesWithHoursAdjustment.add(day.employee_id);
   const employeesWithoutAssignment = includeObjectDetails
     ? employeeIds.filter(id => (assignedObjectsByEmployee.get(id) || []).length === 0 && employeesWithHoursAdjustment.has(id))
     : [];
@@ -1380,6 +1412,35 @@ export async function buildObjectAttendanceData(params: {
     }
   }
 
+  // День без СКУД и без явного распределения: мигрированный объект → датированная привязка удалёнщика →
+  // основной объект за 90 дней → поровну по приписке → «Не определён». Общая для дневной правки с часами
+  // (ветки 3–7 ниже) и плановых дней назначенного увольнения.
+  const resolveNoSkudDayTargets = (
+    employeeId: number,
+    workDate: string,
+    assigned: readonly string[],
+    migratedFallback: { object_id: string; object_name: string } | null,
+  ): IDayObjectTarget[] => {
+    const remoteAttribution = attributionRowsByEmployee.size > 0
+      ? resolveAttributionAt(attributionRowsByEmployee.get(employeeId), workDate)
+      : null;
+    const single = migratedFallback
+      ?? remoteAttribution
+      ?? historicalPrimaryByEmployee.get(employeeId)
+      ?? null;
+    if (single) {
+      return [{ objectKey: single.object_id, objectId: single.object_id, objectName: single.object_name, weight: 1 }];
+    }
+    return assigned.length > 0
+      ? assigned.map(objectId => ({
+        objectKey: objectId,
+        objectId,
+        objectName: objectMappings.objectNameById.get(objectId) || UNKNOWN_OBJECT_NAME,
+        weight: 1,
+      }))
+      : [{ objectKey: UNKNOWN_OBJECT_KEY, objectId: null, objectName: UNKNOWN_OBJECT_NAME, weight: 1 }];
+  };
+
   const sortedDailyAdjustments = [...dailyAdjustments].sort((left, right) => {
     const diff = getAdjustmentPriority(right.source_type) - getAdjustmentPriority(left.source_type);
     if (diff !== 0) return diff;
@@ -1490,47 +1551,16 @@ export async function buildObjectAttendanceData(params: {
         weight: anyMinutes ? value.minutes : 1,
       }));
     } else {
-      const remoteAttribution = attributionRowsByEmployee.size > 0
-        ? resolveAttributionAt(attributionRowsByEmployee.get(adjustment.employee_id), adjustment.work_date)
-        : null;
       const migratedMeta = isMigratedDayLevelAdjustment(adjustment)
         ? readAdjustmentObjectMetadata(adjustment.metadata)
         : null;
       const migratedFallback = migratedMeta?.object_id
         ? { object_id: migratedMeta.object_id, object_name: migratedMeta.object_name }
         : null;
-      const single = migratedFallback
-        ?? remoteAttribution
-        ?? historicalPrimaryByEmployee.get(adjustment.employee_id)
-        ?? null;
-      if (single) {
-        targets = [{ objectKey: single.object_id, objectId: single.object_id, objectName: single.object_name, weight: 1 }];
-      } else {
-        targets = assigned.length > 0
-          ? assigned.map(objectId => ({
-            objectKey: objectId,
-            objectId,
-            objectName: objectMappings.objectNameById.get(objectId) || UNKNOWN_OBJECT_NAME,
-            weight: 1,
-          }))
-          : [{ objectKey: UNKNOWN_OBJECT_KEY, objectId: null, objectName: UNKNOWN_OBJECT_NAME, weight: 1 }];
-      }
+      targets = resolveNoSkudDayTargets(adjustment.employee_id, adjustment.work_date, assigned, migratedFallback);
     }
 
-    // Делим в центичасах (2 знака — домен roundHours) пропорционально весам.
-    // Метод наибольшего остатка — сумма долей точно равна скорректированным часам.
-    const totalCentihours = Math.max(0, Math.round(hoursOverride * 100));
-    const sumWeight = targets.reduce((sum, target) => sum + target.weight, 0);
-    const exactShares = targets.map(target => (sumWeight > 0 ? (totalCentihours * target.weight) / sumWeight : 0));
-    const centihoursByTarget = exactShares.map(value => Math.floor(value));
-    let distributed = centihoursByTarget.reduce((sum, value) => sum + value, 0);
-    const byFractionDesc = exactShares
-      .map((value, index) => ({ index, frac: value - Math.floor(value) }))
-      .sort((left, right) => right.frac - left.frac);
-    for (let k = 0; distributed < totalCentihours && targets.length > 0; k += 1) {
-      centihoursByTarget[byFractionDesc[k % targets.length].index] += 1;
-      distributed += 1;
-    }
+    const centihoursByTarget = splitCentihoursByWeight(Math.max(0, Math.round(hoursOverride * 100)), targets);
     const dayObjects = baseDistinctObjectKeys.get(dKey) || new Set<string>();
     const daySet = entriesByDay.get(dKey) ?? new Set<string>();
     entriesByDay.set(dKey, daySet);
@@ -1551,6 +1581,47 @@ export async function buildObjectAttendanceData(params: {
         notes: adjustment.reason,
         // Эхо day-level корректировки (не самостоятельная объектная) — модалка дня его прячет (#8).
         from_day_level: true,
+      });
+      daySet.add(newKey);
+      dayObjects.add(target.objectKey);
+    });
+    baseDistinctObjectKeys.set(dKey, dayObjects);
+  }
+
+  // Плановые дни назначенного увольнения: проходов нет (будущее) — норма дня на объект по цепочке
+  // дневной правки (единственная приписка → фолбэк без СКУД). День с проходами или с корректировкой
+  // не трогаем: у него уже есть свои объектные записи.
+  for (const planned of params.plannedDays ?? []) {
+    const dKey = dayKey(planned.employee_id, planned.work_date);
+    if (seenSplitDays.has(dKey) || objectAdjustedDays.has(dKey)) continue;
+    if ((entriesByDay.get(dKey)?.size ?? 0) > 0) continue;
+    const assigned = (assignedObjectsByEmployee.get(planned.employee_id) || [])
+      .filter(objectId => objectMappings.objectNameById.has(objectId));
+    const targets: IDayObjectTarget[] = assigned.length === 1
+      ? [{
+        objectKey: assigned[0],
+        objectId: assigned[0],
+        objectName: objectMappings.objectNameById.get(assigned[0]) || UNKNOWN_OBJECT_NAME,
+        weight: 1,
+      }]
+      : resolveNoSkudDayTargets(planned.employee_id, planned.work_date, assigned, null);
+    const centihoursByTarget = splitCentihoursByWeight(Math.max(0, Math.round(planned.hours * 100)), targets);
+    const dayObjects = baseDistinctObjectKeys.get(dKey) || new Set<string>();
+    const daySet = entriesByDay.get(dKey) ?? new Set<string>();
+    entriesByDay.set(dKey, daySet);
+    targets.forEach((target, index) => {
+      const newKey = objectEntryKey(planned.employee_id, planned.work_date, target.objectKey);
+      baseObjectEntries.set(newKey, {
+        adjustment_id: null,
+        employee_id: planned.employee_id,
+        work_date: planned.work_date,
+        object_key: target.objectKey,
+        object_id: target.objectId,
+        object_name: target.objectName,
+        base_minutes: 0,
+        effective_minutes: centihoursByTarget[index] * 0.6,
+        is_correction: false,
+        notes: null,
       });
       daySet.add(newKey);
       dayObjects.add(target.objectKey);

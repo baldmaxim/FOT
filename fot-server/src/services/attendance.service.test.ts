@@ -43,6 +43,8 @@ const mockedState = vi.hoisted(() => ({
   needsSkudCheck: false,
   // «По графику» (миграция 358): периоды отметки и норма дня из графика.
   scheduleRanges: new Map<number, Array<{ from: string; to: string | null }>>(),
+  // Назначенное увольнение: сотрудник → дата увольнения (loadPlannedDismissalDates).
+  plannedDismissal: new Map<number, string>(),
   dayNormHours: 8,
   // Rows for tables consumed by buildAttendanceEntries / upsertAttendanceAdjustment
   summaryRows: [] as Array<{ employee_id: number; date: string; first_entry: string | null; last_exit: string | null; total_hours: number | null; total_minutes?: number | null; break_minutes?: number | null }>,
@@ -83,6 +85,7 @@ vi.mock('./schedule.service.js', () => ({
 vi.mock('./timesheet-schedule-ranges.service.js', async importOriginal => ({
   ...(await importOriginal<typeof import('./timesheet-schedule-ranges.service.js')>()),
   loadScheduleBasedRanges: vi.fn(async () => mockedState.scheduleRanges),
+  loadPlannedDismissalDates: vi.fn(async () => mockedState.plannedDismissal),
 }));
 
 vi.mock('./skud-shared.service.js', () => ({
@@ -125,6 +128,7 @@ describe('attendance.service', () => {
     mockedState.isWorkingDay = true;
     mockedState.needsSkudCheck = false;
     mockedState.scheduleRanges = new Map();
+    mockedState.plannedDismissal = new Map();
     mockedState.dayNormHours = 8;
     mockedState.summaryRows = [];
     mockedState.adjustmentRows = [];
@@ -2676,6 +2680,78 @@ describe('attendance.service', () => {
       expect(result.entries.find(entry => entry.work_date === '2026-12-01')).toMatchObject({
         status: 'work', first_entry: '09:00:00',
       });
+    });
+  });
+  // Назначенное увольнение (решение 01.12.2026): дни с сегодня по дату увольнения — по графику.
+  describe('назначенное увольнение (fillPlannedDismissal)', () => {
+    const CALENDAR = { holidays: [], mandatory_holidays: [], pre_holidays: [], norm_days: 22 } as unknown as IProductionCalendarMonth;
+    const DAYS = ['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05'];
+    const TODAY = '2026-12-02';
+    const build = (fillPlannedDismissal: boolean) => buildAttendanceEntries({
+      employees: [{ id: 1, full_name: 'Нестеров Николай' }],
+      startDate: '2026-12-01',
+      endDate: '2026-12-05',
+      dailySchedulesMap: new Map([[1, new Map(DAYS.map(day => [day, { work_hours: 8, lunch_minutes: 60 } as unknown as IResolvedSchedule]))]]),
+      calendarMonth: CALENDAR,
+      todayStr: TODAY,
+      fillPlannedDismissal,
+    });
+    const byDay = (entries: Array<{ work_date: string }>) => new Map(entries.map(entry => [entry.work_date, entry]));
+
+    beforeEach(() => {
+      mockedState.needsSkudCheck = true;
+      mockedState.plannedDismissal = new Map([[1, '2026-12-04']]);
+      // Сегодня пришёл на 3 ч — смена ещё идёт.
+      mockedState.summaryRows = [{
+        employee_id: 1, date: TODAY, first_entry: '09:00:00', last_exit: '12:00:00', total_hours: 3, total_minutes: 180,
+      }];
+    });
+
+    it('с сегодня по дату увольнения — норма графика; вчера — факт; после увольнения — пусто', async () => {
+      const days = byDay((await build(true)).entries);
+      expect(days.get('2026-12-01')).toMatchObject({ status: 'absent', hours_worked: 0 });
+      for (const day of ['2026-12-02', '2026-12-03', '2026-12-04']) {
+        expect(days.get(day)).toMatchObject({
+          status: 'work', hours_worked: 8, display_hours_worked: 8, is_correction: false, first_entry: null,
+        });
+      }
+      expect(days.has('2026-12-05')).toBe(false);
+    });
+
+    it('без флага — как раньше: сегодня по СКУД, будущее пусто, даты не загружаются', async () => {
+      const { loadPlannedDismissalDates } = await import('./timesheet-schedule-ranges.service.js');
+      vi.mocked(loadPlannedDismissalDates).mockClear();
+      const days = byDay((await build(false)).entries);
+      expect(days.get(TODAY)).toMatchObject({ status: 'work', first_entry: '09:00:00' });
+      expect(days.has('2026-12-03')).toBe(false);
+      expect(loadPlannedDismissalDates).not.toHaveBeenCalled();
+    });
+
+    it('выходной по графику — пусто, не «Н»', async () => {
+      mockedState.isWorkingDay = false;
+      mockedState.summaryRows = [];
+      const days = byDay((await build(true)).entries);
+      expect(days.has('2026-12-03')).toBe(false);
+      expect(days.has('2026-12-04')).toBe(false);
+    });
+
+    it('отпуск, внесённый заранее, важнее графика; объектному слою — только дни без корректировки', async () => {
+      mockedState.adjustmentRows = [{
+        id: 8001, employee_id: 1, work_date: '2026-12-03', status: 'vacation', hours_override: null,
+        source_type: 'leave_request', source_id: '1', reason: 'Отпуск', created_by: 'user-1',
+        approval_status: 'auto_approved', created_at: '2026-11-30T07:00:00.000Z',
+        updated_at: '2026-11-30T07:00:00.000Z', metadata: {},
+      }];
+      const days = byDay((await build(true)).entries);
+      expect(days.get('2026-12-03')).toMatchObject({ id: 8001, status: 'vacation', is_correction: true });
+      expect(days.get('2026-12-04')).toMatchObject({ status: 'work', hours_worked: 8 });
+
+      const { buildObjectAttendanceData } = await import('./timesheet-object.service.js');
+      const params = vi.mocked(buildObjectAttendanceData).mock.calls.at(-1)?.[0] as { plannedDays?: unknown };
+      expect(params.plannedDays).toEqual([
+        { employee_id: 1, work_date: '2026-12-02', hours: 8 },
+        { employee_id: 1, work_date: '2026-12-04', hours: 8 },
+      ]);
     });
   });
 });

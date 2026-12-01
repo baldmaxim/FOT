@@ -605,6 +605,71 @@ describe('timesheet-object.service', () => {
     ]);
   });
 
+  // Назначенное увольнение (attendance: fillPlannedDismissal): будущий плановый день — норма на объект той же
+  // цепочкой, что дневная правка с часами без СКУД (решение 01.12.2026).
+  describe('плановые дни назначенного увольнения', () => {
+    const build = (plannedDays: Array<{ employee_id: number; work_date: string; hours: number }>, adjustments: unknown[] = []) =>
+      buildObjectAttendanceData({
+        employeeIds: [...new Set(plannedDays.map(day => day.employee_id))],
+        startDate: '2026-12-01',
+        endDate: '2026-12-31',
+        todayStr: '2026-12-02',
+        adjustments: adjustments as Parameters<typeof buildObjectAttendanceData>[0]['adjustments'],
+        plannedDays,
+      });
+    const historyCalls = () => pgQuery.mock.calls.filter(([sql]) => String(sql).toLowerCase().includes('rn = 1'));
+
+    it('единственная приписка — норма на неё, не корректировка; истории не нужно', async () => {
+      mockedState.tables.employee_skud_object_access = [{ employee_id: 1, skud_object_id: 'obj-a' }];
+      const result = await build([
+        { employee_id: 1, work_date: '2026-12-03', hours: 8 },
+        { employee_id: 1, work_date: '2026-12-04', hours: 7 },
+      ]);
+      expect(result.objectEntries).toEqual([
+        expect.objectContaining({ adjustment_id: null, work_date: '2026-12-03', object_id: 'obj-a', hours_worked: 8, is_correction: false }),
+        expect.objectContaining({ adjustment_id: null, work_date: '2026-12-04', object_id: 'obj-a', hours_worked: 7, is_correction: false }),
+      ]);
+      expect(historyCalls()).toHaveLength(0);
+    });
+
+    it('без приписки — основной объект за 90 дней (история только для него)', async () => {
+      mockedState.tables.history = [{ employee_id: 2, object_id: 'obj-c', object_name: 'Объект C' }];
+      const result = await build([{ employee_id: 2, work_date: '2026-12-03', hours: 8 }]);
+      expect(historyCalls()).toHaveLength(1);
+      expect(historyCalls()[0][1]?.[0]).toEqual([2]);
+      expect(result.objectEntries).toEqual([
+        expect.objectContaining({ employee_id: 2, object_id: 'obj-c', object_name: 'Объект C', hours_worked: 8 }),
+      ]);
+    });
+
+    it('несколько приписок — поровну, сумма = норма; ни истории, ни приписки — «Не определён»', async () => {
+      mockedState.tables.employee_skud_object_access = [
+        { employee_id: 3, skud_object_id: 'obj-a' },
+        { employee_id: 3, skud_object_id: 'obj-b' },
+      ];
+      const result = await build([
+        { employee_id: 3, work_date: '2026-12-03', hours: 8 },
+        { employee_id: 4, work_date: '2026-12-03', hours: 8 },
+      ]);
+      expect(result.objectEntries.filter(entry => entry.employee_id === 3).map(entry => [entry.object_id, entry.hours_worked]))
+        .toEqual([['obj-a', 4], ['obj-b', 4]]);
+      expect(result.objectEntries.filter(entry => entry.employee_id === 4)).toEqual([
+        expect.objectContaining({ object_id: null, object_name: UNKNOWN_OBJECT_NAME, hours_worked: 8 }),
+      ]);
+    });
+
+    it('день с корректировкой — плановой записи нет (у дня свои объектные записи)', async () => {
+      mockedState.tables.employee_skud_object_access = [{ employee_id: 1, skud_object_id: 'obj-a' }];
+      const result = await build([{ employee_id: 1, work_date: '2026-12-03', hours: 8 }], [{
+        id: 90, employee_id: 1, work_date: '2026-12-03', hours_override: 5, source_type: 'manual', source_id: 'manual',
+        status: 'work', reason: 'Правка', updated_at: '2026-12-01T10:00:00.000Z', metadata: {},
+      }]);
+      expect(result.objectEntries).toEqual([
+        expect.objectContaining({ adjustment_id: 90, object_id: 'obj-a', hours_worked: 5, is_correction: true }),
+      ]);
+    });
+  });
+
   it('relocates a manual day-level correction onto the employee single assigned object', async () => {
     mockedState.tables.employee_skud_object_access = [{ employee_id: 1, skud_object_id: 'obj-a' }];
 

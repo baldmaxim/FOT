@@ -42,7 +42,8 @@ interface IMassTimesheetExportFiredTabProps {
 
 /**
  * «Уволенные»: уволенные в месяце (с 01.09.2026 их нет в общем «Едином файле для 1С») и единый файл по
- * выбранным. Подрядных организаций в списке нет; при открытии месяца отмечены все.
+ * выбранным, и назначенные на увольнение в месяце («увольнение дд.мм»). Подрядных организаций в списке нет;
+ * при открытии месяца отмечены все.
  */
 export const MassTimesheetExportFiredTab: FC<IMassTimesheetExportFiredTabProps> = ({
   year,
@@ -215,7 +216,9 @@ export const MassTimesheetExportFiredTab: FC<IMassTimesheetExportFiredTabProps> 
                 </span>
                 <span className="mte-fired-meta">
                   <span className="mte-fired-dept">{employee.department_name}</span>
-                  <span className="mte-fired-date">уволен {formatDayMonth(employee.dismissal_date)}</span>
+                  <span className="mte-fired-date">
+                    {employee.status === 'planned' ? 'увольнение' : 'уволен'} {formatDayMonth(employee.dismissal_date)}
+                  </span>
                 </span>
               </div>
             );

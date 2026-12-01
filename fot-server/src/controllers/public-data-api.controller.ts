@@ -260,8 +260,9 @@ export const publicDataApiController = {
       const allEmployeeIds = [...memberByEmp.keys()];
 
       // Один bulk-прогон сборщика табеля на всех сотрудников (тот же расчёт, что в «Едином 1С»).
+      // Назначенный на увольнение: дни с сегодня по дату увольнения — по графику, как в табеле и «Едином 1С».
       const bulk = await fetchTimesheetDataForEmployees(
-        month, allEmployeeIds, 'API', rangeArg, 'actual', true,
+        month, allEmployeeIds, 'API', rangeArg, 'actual', true, { fillPlannedDismissal: true },
       );
 
       const tabRows = allEmployeeIds.length > 0

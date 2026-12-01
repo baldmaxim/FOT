@@ -17,6 +17,9 @@
 export function buildFiredCutoffMap(
   rows: Array<Record<string, unknown>>,
   startDate: string,
+  // Вкладка «Уволенные»: и назначенный на увольнение (active с датой) — дни после даты увольнения пустые.
+  // Только для её файла: в остальных выгрузках отложенное увольнение дни не режет (см. выше).
+  options?: { includePlannedDismissal?: boolean },
 ): Map<number, string | null> {
   const addOneIso = (iso: string): string => {
     const [y, m, d] = iso.split('-').map(Number);
@@ -32,14 +35,17 @@ export function buildFiredCutoffMap(
   };
   const map = new Map<number, string | null>();
   for (const e of rows) {
-    if ((e.employment_status as string | null) !== 'fired') continue;
+    const status = e.employment_status as string | null;
+    const plannedDismissal = options?.includePlannedDismissal === true && status === 'active';
+    if (status !== 'fired' && !plannedDismissal) continue;
     const empId = Number(e.id);
     if (!Number.isFinite(empId)) continue;
     const excluded = toIsoDate(e.excluded_from_timesheet_date);
     const dismissal = toIsoDate(e.dismissal_date);
     const dismissalCutoff = dismissal ? addOneIso(dismissal) : null;
     // excluded учитываем только если оно ПОСЛЕ начала периода (иначе не ограничивает наш период).
-    const excludedEff = excluded && excluded > startDate ? excluded : null;
+    // У назначенного на увольнение исключения из табеля ещё нет — только дата увольнения.
+    const excludedEff = !plannedDismissal && excluded && excluded > startDate ? excluded : null;
     const candidates = [excludedEff, dismissalCutoff].filter((v): v is string => !!v);
     if (candidates.length === 0) continue;
     map.set(empId, candidates.reduce((min, v) => (v < min ? v : min)));
@@ -77,6 +83,20 @@ export function firedEligibleSql(alias: string | null, startParam: string): stri
              OR (${a}employment_status = 'fired'
                  AND ${a}dismissal_date IS NOT NULL
                  AND ${a}dismissal_date >= ${firedVisibleSinceSql(startParam)}))`;
+}
+
+/**
+ * SQL: назначенное (отложенное) увольнение в месяце периода — ещё работает (active), dismissal_date в том же
+ * месяце. С 01.09.2026, как firedHiddenSql: такой сотрудник выгружается вкладкой «Уволенные», а обычный
+ * «Единый 1С» его не берёт (решение 01.12.2026). Отменят увольнение — дата снимается, правило перестаёт действовать.
+ */
+export function plannedDismissalInMonthSql(alias: string | null, startParam: string): string {
+  const a = alias ? `${alias}.` : '';
+  return `(${startParam}::date >= DATE '${FIRED_HIDDEN_FROM_MONTH}'
+             AND ${a}employment_status = 'active'
+             AND ${a}dismissal_date IS NOT NULL
+             AND ${a}dismissal_date >= date_trunc('month', ${startParam}::date::timestamp)::date
+             AND ${a}dismissal_date < (date_trunc('month', ${startParam}::date::timestamp) + interval '1 month')::date)`;
 }
 
 /**

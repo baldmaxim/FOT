@@ -27,7 +27,13 @@ async function sqlOne<T extends import('pg').QueryResultRow = import('pg').Query
 import { getTravelHoursSummaryForRange } from './skud-travel.service.js';
 import { getPaidLunchMinutes } from './holiday-lunch.util.js';
 import { getDayNormHours, getScheduleForDate, getShiftDurationHours, isPreHoliday, isWorkingDay, needsSkudCheck } from './schedule.service.js';
-import { isScheduleBasedDate, loadScheduleBasedRanges } from './timesheet-schedule-ranges.service.js';
+import {
+  isScheduleBasedDate,
+  loadPlannedDismissalDates,
+  loadScheduleBasedRanges,
+  maxIso,
+  shiftIsoDay,
+} from './timesheet-schedule-ranges.service.js';
 import { moscowNowHms, moscowTodayIso } from '../utils/date.utils.js';
 import {
   ABSENCE_STATUSES_AS_WORKED,
@@ -565,6 +571,10 @@ export async function buildAttendanceEntries(params: {
   // обязаны идти по ОДНОМУ соединению, иначе payload соберётся из разных снимков
   // БД. По умолчанию не задан — запросы идут через пул, поведение прежнее.
   exec?: DbExecutor;
+  // Назначенное увольнение: у работающего с датой увольнения дни с сегодня по эту дату — «по графику»
+  // (норма дня, как режим «По графику»; корректировка дня важнее). Включают табель портала, выгрузки
+  // табелей и Data API; расчёт зарплаты и прочие пути остаются на дефолте false (решение 01.12.2026).
+  fillPlannedDismissal?: boolean;
 }): Promise<IAttendanceBuildResult> {
   const { employees, startDate, endDate, dailySchedulesMap, calendarMonth } = params;
   const todayStr = params.todayStr ?? moscowTodayIso();
@@ -579,7 +589,7 @@ export async function buildAttendanceEntries(params: {
   const exec = params.exec;
   // На пуле — параллельно, под клиентом транзакции — последовательно: конкурентные
   // запросы на одном соединении в pg@9 помечены deprecated (см. runMaybeParallel).
-  const [summaries, adjustments, travelSummaries, scheduleRanges] = await runMaybeParallel(
+  const [summaries, adjustments, travelSummaries, scheduleRanges, plannedDismissalDates] = await runMaybeParallel(
     exec,
     () => loadDailySummaries(employeeIds, startDate, endDate, exec),
     () => (params.ignoreAdjustments
@@ -589,12 +599,21 @@ export async function buildAttendanceEntries(params: {
       employeeIds, startDate, endDate, persist: persistTravelSegments, exec,
     }),
     () => loadScheduleBasedRanges(employeeIds, startDate, endDate, exec),
+    () => (params.fillPlannedDismissal && endDate >= todayStr
+      ? loadPlannedDismissalDates(employeeIds, todayStr, exec)
+      : Promise.resolve<ReadonlyMap<number, string>>(new Map())),
   );
+  // Назначенное увольнение: с сегодня по дату увольнения включительно день считается «по графику».
+  const isPlannedDismissalDay = (employeeId: number, workDate: string): boolean => {
+    const until = plannedDismissalDates.get(employeeId);
+    return until !== undefined && workDate >= todayStr && workDate <= until;
+  };
   // «По графику» (миграция 358): рабочий по графику день в периоде отметки — норма дня
   // (предпраздничный −1) без СКУД; null — день считается как обычно. Корректировки и
   // заявления занимают день раньше (цикл ниже), выходные — как у всех.
   const scheduleBasedNorm = (employeeId: number, workDate: string, dateObject: Date): number | null => {
-    if (!isScheduleBasedDate(scheduleRanges, employeeId, workDate)) return null;
+    if (!isScheduleBasedDate(scheduleRanges, employeeId, workDate)
+      && !isPlannedDismissalDay(employeeId, workDate)) return null;
     const schedule = dailySchedulesMap.get(employeeId)?.get(workDate);
     if (!schedule || !isWorkingDay(schedule, dateObject, calendarMonth)) return null;
     const norm = getDayNormHours(schedule, dateObject, calendarMonth);
@@ -602,6 +621,24 @@ export async function buildAttendanceEntries(params: {
   };
   // Дни, которым поставлена норма «По графику», — `${employee_id}_${date}`.
   const scheduleBasedKeys = new Set<string>();
+
+  // Плановые дни назначенного увольнения (с сегодня по дату увольнения, рабочие по графику, без
+  // корректировки дня): объектный слой даёт им объект, иначе в «Едином 1С» режима «СКУД» такой день
+  // выпал бы из строк по объектам. Цикл добора идёт по месяцу startDate — здесь та же граница.
+  const plannedObjectDays: Array<{ employee_id: number; work_date: string; hours: number }> = [];
+  if (plannedDismissalDates.size > 0) {
+    const adjustedDayKeys = new Set(adjustments.map(adjustment => `${adjustment.employee_id}_${adjustment.work_date}`));
+    const monthPrefix = startDate.slice(0, 8);
+    for (const [employeeId, until] of plannedDismissalDates) {
+      for (let date = maxIso(todayStr, startDate); date <= until && date <= endDate; date = shiftIsoDay(date, 1)) {
+        if (!date.startsWith(monthPrefix)) break;
+        if (adjustedDayKeys.has(`${employeeId}_${date}`)) continue;
+        const [yearPart, monthPart, dayPart] = date.split('-').map(Number);
+        const norm = scheduleBasedNorm(employeeId, date, new Date(yearPart, monthPart - 1, dayPart));
+        if (norm !== null) plannedObjectDays.push({ employee_id: employeeId, work_date: date, hours: norm });
+      }
+    }
+  }
 
   // Всегда строим rawFallbackSummaries — они нужны fallback-пути для дней без skud_daily_summary
   // (см. цикл по employees ниже, ветка needsSkudCheck → rawSummary). Object-агрегация выполняется
@@ -616,6 +653,7 @@ export async function buildAttendanceEntries(params: {
       adjustments,
       includeObjectDetails,
       exec,
+      plannedDays: plannedObjectDays,
     })
     : createEmptyObjectAttendanceData();
   // Суммы объектных корректировок по дню нужны в ОБОИХ режимах:
@@ -960,7 +998,8 @@ export async function buildAttendanceEntries(params: {
     for (let day = 1; day <= daysInRange; day++) {
       const workDate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
       if (workDate < startDate || workDate > endDate) continue;
-      if (workDate > todayStr) continue;
+      // Будущее не добирается — кроме дней назначенного увольнения (по графику, ниже).
+      if (workDate > todayStr && !isPlannedDismissalDay(employee.id, workDate)) continue;
       if (byEmployeeDate.get(employee.id)?.has(workDate)) continue;
 
       const schedule = dailySchedulesMap.get(employee.id)?.get(workDate);
@@ -996,6 +1035,8 @@ export async function buildAttendanceEntries(params: {
         });
         continue;
       }
+      // Будущий день назначенного увольнения без нормы (рабочий, но норма 0) — пусто, не «Н».
+      if (workDate > todayStr) continue;
 
       if (needsSkudCheck(schedule, dateObject, calendarMonth)) {
         const rawSummary = rawFallbackSummaries.get(employee.id)?.get(workDate) || null;

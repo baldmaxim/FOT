@@ -50,7 +50,7 @@ vi.mock('./timesheet-department-assignments.service.js', () => ({
 }));
 
 import { fetchTimesheetDataForEmployees, type IExportRosterOptions } from './timesheet-export.service.js';
-import { firedEligibleSql, firedPortalEligibleSql } from './timesheet-fired-cutoff.service.js';
+import { firedEligibleSql, firedPortalEligibleSql, plannedDismissalInMonthSql } from './timesheet-fired-cutoff.service.js';
 
 const EMP_ID = 4242;
 
@@ -66,8 +66,8 @@ beforeEach(() => {
   });
 });
 
-const rosterCall = async (rosterMode?: IExportRosterOptions['rosterMode']) => {
-  await fetchTimesheetDataForEmployees('2026-11', [EMP_ID], 'Сводный 1С', 'FULL', 'actual', true, { rosterMode });
+const rosterCall = async (rosterMode?: IExportRosterOptions['rosterMode'], extra: IExportRosterOptions = {}) => {
+  await fetchTimesheetDataForEmployees('2026-11', [EMP_ID], 'Сводный 1С', 'FULL', 'actual', true, { rosterMode, ...extra });
   const call = h.pgQuery.mock.calls.find(([sql]) => String(sql).includes('FROM employees')
     && String(sql).includes('excluded_from_timesheet_date'));
   expect(call).toBeDefined();
@@ -95,5 +95,33 @@ describe('режим состава выгрузки', () => {
     const { sql, params } = await rosterCall('snapshot');
     expect(sql).toContain(firedEligibleSql(null, '$2'));
     expect(params[2]).toBe(true);
+  });
+  it('обычный «Единый 1С» (excludePlannedDismissal) — без назначенных на увольнение в месяце', async () => {
+    const { sql } = await rosterCall(undefined, { excludePlannedDismissal: true });
+    expect(sql).toContain(`AND NOT ${plannedDismissalInMonthSql(null, '$2')}`);
+    h.pgQuery.mockClear();
+    const plain = await rosterCall();
+    expect(plain.sql).not.toContain(plannedDismissalInMonthSql(null, '$2'));
+  });
+
+  it('fillPlannedDismissal доходит до сборщика табеля; по умолчанию — выключен', async () => {
+    await rosterCall(undefined, { fillPlannedDismissal: true });
+    expect(h.buildAttendance.mock.calls.at(-1)?.[0]).toMatchObject({ fillPlannedDismissal: true });
+    await rosterCall();
+    expect(h.buildAttendance.mock.calls.at(-1)?.[0]).toMatchObject({ fillPlannedDismissal: false });
+  });
+
+  it('вкладка «Уволенные»: у назначенного дни после даты увольнения отсекаются, в обычном режиме — нет', async () => {
+    const planned = {
+      id: EMP_ID, full_name: 'Нестеров Н. О.', position_id: null, org_department_id: 'D1', sigur_employee_id: null,
+      employment_status: 'active', dismissal_date: '2026-12-30', excluded_from_timesheet_date: null,
+    };
+    h.pgQuery.mockImplementation(async (sql: string) => (
+      String(sql).includes('excluded_from_timesheet_date') && String(sql).includes('FROM employees') ? [planned] : []
+    ));
+    const fired = await fetchTimesheetDataForEmployees('2026-12', [EMP_ID], 'Уволенные', 'FULL', 'actual', true, { rosterMode: 'fired_in_month' });
+    expect(fired.cutoffByEmployeeId?.get(EMP_ID)).toBe('2026-12-31');
+    const regular = await fetchTimesheetDataForEmployees('2026-12', [EMP_ID], 'Сводный 1С', 'FULL', 'actual', true);
+    expect(regular.cutoffByEmployeeId?.has(EMP_ID)).toBe(false);
   });
 });

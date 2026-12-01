@@ -8,6 +8,7 @@ import { loadEmployeeFullName } from '../services/audit-context.helpers.js';
 import { DomainValidationError, employeeChangesService } from '../services/employee-changes.service.js';
 import { loadStructureCache, decryptEmployee } from '../services/employee-mapper.service.js';
 import { employeeCache } from '../services/employee-cache.service.js';
+import { invalidateCaches } from '../middleware/cacheResponse.js';
 import {
   loadAssignableTargetDepartment,
   loadDepartmentRow,
@@ -117,6 +118,11 @@ export function getErrorMessage(error: unknown, fallback: string): string {
 function isOverlappingAssignmentError(error: unknown): boolean {
   return getErrorMessage(error, '').includes('Overlapping employee_assignments period');
 }
+
+/** Кэши ответов табеля: назначение и отмена увольнения меняют дни «по графику» до даты увольнения. */
+const invalidateTimesheetCaches = (): void => {
+  invalidateCaches('timesheet', 'timesheet:today', 'timesheet:overview', 'timesheet:overview:today');
+};
 
 export async function loadEmployeeLifecycleRow(employeeId: number): Promise<EmployeeEncrypted | null> {
   const data = await queryOne<EmployeeEncrypted>(
@@ -462,6 +468,8 @@ export async function fire(req: AuthenticatedRequest, res: Response): Promise<vo
       }
       const data = outcome.row;
       employeeCache.invalidate(employeeId);
+      // Табель: дни с сегодня по дату увольнения теперь по графику (fillPlannedDismissal).
+      invalidateTimesheetCaches();
 
       await auditService.logFromRequest(req, req.user.id, 'FIRE_EMPLOYEE_SCHEDULED', {
         entityType: 'employee',
@@ -599,6 +607,8 @@ export async function cancelDismissal(req: AuthenticatedRequest, res: Response):
       return;
     }
     employeeCache.invalidate(employeeId);
+    // Табель: плановые дни назначенного увольнения снова считаются по факту.
+    invalidateTimesheetCaches();
 
     await insertDismissalHistory(employeeId, prevDate, {
       scheduled: true,

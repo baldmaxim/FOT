@@ -2708,6 +2708,8 @@ export const timesheetController = {
         todayStr,
         displayMode: effectiveDisplayMode,
         includeObjectDetails,
+        // Назначенное увольнение: дни с сегодня по дату увольнения — по графику (решение 01.12.2026).
+        fillPlannedDismissal: true,
         // Интерактивный табель: показываем дни, где есть только объектная корректировка
         // (без СКУД), в режиме «по сотрудникам» (#3). Расчёт зарплаты вызывает сервис
         // напрямую без этого флага — его числа не меняются. Экспорт флаг тоже включает,
@@ -2792,8 +2794,14 @@ export const timesheetController = {
       // «Уволенные» дни ДО увольнения не считались, а активных (переведённых внутри месяца)
       // не затрагивать (их майские табеля не должны меняться).
       const joinedCutoffByEmployeeId = new Map<number, string | null>();
+      // Назначенное увольнение: дни с сегодня по дату увольнения табель считает по графику
+      // (fillPlannedDismissal) — норма тоже идёт до даты увольнения, иначе факт обгонит норму.
+      const plannedDismissalByEmployeeId = new Map<number, string>();
       for (const e of (employees || [])) {
         const empId = Number(e.id);
+        if ((e.employment_status as string | null) === 'active' && e.dismissal_date && e.dismissal_date >= todayStr) {
+          plannedDismissalByEmployeeId.set(empId, e.dismissal_date);
+        }
         const excluded = (e.excluded_from_timesheet_date as string | null) ?? null;
         const transferred = transferredOutByEmployeeId.get(empId) ?? null;
         const dismissalCutoff = e.dismissal_date ? addOneIso(e.dismissal_date) : null;
@@ -2831,12 +2839,13 @@ export const timesheetController = {
         const empCutoff = cutoffByEmployeeId.get(empId) ?? null;
         const empJoined = joinedCutoffByEmployeeId.get(empId) ?? null;
         const nonWorkSet = nonWorkDaysByEmp.get(empId);
+        const plannedUntil = plannedDismissalByEmployeeId.get(empId) ?? null;
         let empWorkDays = 0;
         let empNormHours = 0;
         for (let d = startDay; d <= endDay; d++) {
           const dateObj = new Date(year, mon - 1, d);
           const dateStr = `${month}-${String(d).padStart(2, '0')}`;
-          if (dateStr > todayStr) continue;
+          if (dateStr > todayStr && !(plannedUntil && dateStr <= plannedUntil)) continue;
           if (empCutoff && dateStr >= empCutoff) continue;
           if (empJoined && dateStr < empJoined) continue;
 

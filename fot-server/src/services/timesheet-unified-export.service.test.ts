@@ -95,7 +95,12 @@ describe('buildUnified1CBuffer', () => {
     expect(call[1]).toEqual([1, 2, 3]);
     expect(call[4]).toBe('actual');
     expect(call[5]).toBe(true);
-    expect(call[6]).toEqual({ excludeZeroActivity: true, exemptEmployeeIds: new Set([9]) });
+    expect(call[6]).toEqual({
+      excludeZeroActivity: true,
+      exemptEmployeeIds: new Set([9]),
+      fillPlannedDismissal: true,
+      excludePlannedDismissal: true,
+    });
 
     expect(h.slice).toHaveBeenCalledTimes(2);
     expect(h.slice.mock.calls[0].slice(1)).toEqual([[1, 3], 'бр. Первая', 'D1', undefined]);
@@ -118,7 +123,27 @@ describe('buildUnified1CBuffer', () => {
       memberByEmp: new Map([[1, 'D1'], [2, 'D1'], [3, 'D1']]),
       exemptEmployeeIds: new Set([9]),
     });
-    expect(h.fetchEmps.mock.calls[0][6]).toEqual({ excludeZeroActivity: true, exemptEmployeeIds: new Set([9, 2]) });
+    expect(h.fetchEmps.mock.calls[0][6]).toEqual({
+      excludeZeroActivity: true,
+      exemptEmployeeIds: new Set([9, 2]),
+      fillPlannedDismissal: true,
+      excludePlannedDismissal: true,
+    });
+  });
+
+  it('вкладка «Уволенные» (fired_in_month): назначенных на увольнение не исключает', async () => {
+    h.pgQuery.mockResolvedValue([{ id: 'D1', name: 'бр. Первая' }]);
+    await buildUnified1CBuffer({
+      ...period,
+      memberByEmp: new Map([[1, 'D1']]),
+      exemptEmployeeIds: new Set(),
+      rosterMode: 'fired_in_month',
+    });
+    expect(h.fetchEmps.mock.calls[0][6]).toMatchObject({
+      rosterMode: 'fired_in_month',
+      fillPlannedDismissal: true,
+      excludePlannedDismissal: false,
+    });
   });
 
   it('сотрудники без отдела попадают в бакет «Без названия», null в SQL не уходит', async () => {
