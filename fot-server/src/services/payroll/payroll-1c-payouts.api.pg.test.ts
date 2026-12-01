@@ -480,4 +480,135 @@ describe.skipIf(!PG_URL)('payroll-1c-payouts.api — PostgreSQL', () => {
     expect((await post(xml(apiDoc('eeeeeeee-eeee-4eee-8eee-eeeeeeeee0b2', '0000-007111'))))[0].action).toBe('adopted');
     expect(await count(['0000-00711', '0000-007111'])).toBe(1);
   });
+
+  it('пометка удаления / не проведена в XML: суммы снимаются, шапка в журнале; повтор, возврат, ведомость файла, надгробие, откат', async () => {
+    const mark = (docXml: string, tags: string) => docXml.replace('</Док_Дата>', `</Док_Дата>${tags}`);
+    const DELETED = '<Док_ПометкаУдаления>true</Док_ПометкаУдаления><Док_Проведен>false</Док_Проведен>';
+    const UNPOSTED = '<Док_ПометкаУдаления>false</Док_ПометкаУдаления><Док_Проведен>false</Док_Проведен>';
+    const POSTED = '<Док_ПометкаУдаления>false</Док_ПометкаУдаления><Док_Проведен>true</Док_Проведен>';
+    // Сумма «Выплат на карту» сотрудника за сентябрь по ведомостям этого теста (0000-0100xx) — по строкам, как в «Расчётах».
+    const paid = async (employeeId: number) => (await sql(
+      `SELECT COALESCE(sum(l.amount), 0)::text AS total FROM payroll_1c_payout_lines l JOIN payroll_1c_payout_documents d ON d.id = l.document_id
+        WHERE l.employee_id = $1 AND COALESCE(l.period_month, d.period_month) = '2026-09-01' AND d.doc_number LIKE '0000-0100%'`,
+      [employeeId]))[0].total;
+    const GM = 'abababab-abab-4bab-8bab-ababababab01';
+    const docM = (version: number, tags = '') => mark(xmlDoc({ guid: GM, version, number: '0000-010001', month: 9, method: 'Аванс', lines: [
+      { name: 'Иванов Иван', amount: '1000.00', idFot: 1 }, { name: 'Петров Пётр', amount: '300.00', idFot: 2 },
+    ] }), tags);
+
+    // Пришла действующей (как 30.11 — без признаков), затем та же версия с пометкой: снята, шапка и журнал на месте.
+    expect((await post(xml(docM(1))))[0]).toMatchObject({ action: 'new', inactive_reason: null });
+    expect(await paid(1)).toBe('1000.00');
+    // dry_run ничего не меняет.
+    expect((await post(xml(docM(1, DELETED)), true))[0]).toMatchObject({ action: 'cancelled', found: true });
+    expect(await paid(1)).toBe('1000.00');
+    const [cancelledM] = await post(xml(docM(1, DELETED)));
+    expect(cancelledM).toMatchObject({ action: 'cancelled', inactive_reason: 'deletion_mark', found: true, total: '0.00', lines: 0, warnings: [] });
+    expect(await paid(1)).toBe('0');
+    expect(await paid(2)).toBe('0');
+    expect(await lines(GM)).toEqual([]);
+    expect(await state(GM)).toEqual({ version: 1, state: 'cancelled', has_doc: true });
+    expect(await journal(GM)).toEqual(['new', 'cancel']);
+    const [journalDoc] = (await listPayoutJournal(['2026-09'])).filter(doc => doc.doc_number === '0000-010001');
+    expect(journalDoc).toMatchObject({ state: 'cancelled', lines: 0, total_amount: '1300.00', origin: 'api' });
+
+    // Повтор той же версии без признака (старое сообщение очереди) — stale, не оживает; с пометкой — без изменений.
+    expect((await post(xml(docM(1))))[0].action).toBe('stale');
+    expect((await post(xml(docM(1, DELETED))))[0].action).toBe('unchanged');
+    expect(await paid(1)).toBe('0');
+    // Сняли пометку и провели (версия выше) — суммы вернулись; потом распровели — снова сняты.
+    expect((await post(xml(docM(2, POSTED))))[0]).toMatchObject({ action: 'restore', inactive_reason: null });
+    expect(await paid(1)).toBe('1000.00');
+    expect((await post(xml(docM(3, UNPOSTED))))[0]).toMatchObject({ action: 'cancelled', inactive_reason: 'unposted' });
+    expect(await paid(1)).toBe('0');
+    expect(await journal(GM)).toEqual(['new', 'cancel', 'restore', 'cancel']);
+
+    // Ведомость из файла (свой ГУИД) по номеру и дате: под API и снята; откат выгрузки — прежние ГУИД, origin и строки.
+    const GFILE = 'abababab-abab-4bab-8bab-ababababab02';
+    const GFROM1C = 'abababab-abab-4bab-8bab-ababababab03';
+    const [file] = await sql(`INSERT INTO payroll_1c_payout_documents (doc_guid, doc_number, doc_date, period_month, payment_method,
+                 organization_inn, total_amount, content_hash, revision, origin)
+               VALUES ($1::uuid, '0000-010002', '2026-11-20', '2026-09-01', 'Аванс', '7736255508', 250, $2, 1, 'file') RETURNING id`, [GFILE, HASH]);
+    await sql(`INSERT INTO payroll_1c_payout_lines (document_id, line_no, line_key, full_name_1c, amount, employee_id, resolution)
+               VALUES ($1, 1, 'k-file', 'Петров Пётр', 250, 2, 'auto_id_all')`, [file.id]);
+    expect(await paid(2)).toBe('250.00');
+    const fileDoc = mark(xmlDoc({ guid: GFROM1C, version: 4, number: '0000-010002', month: 9, lines: [{ name: 'Петров Пётр', amount: '250.00', idFot: 2 }] }), DELETED);
+    expect((await post(xml(fileDoc)))[0]).toMatchObject({ action: 'cancelled', found: true });
+    expect(await paid(2)).toBe('0');
+    expect((await sql('SELECT doc_guid::text AS guid, origin, total_amount::text AS total FROM payroll_1c_payout_documents WHERE id = $1', [file.id]))[0])
+      .toEqual({ guid: GFROM1C, origin: 'api', total: '250.00' });
+    expect(await state(GFROM1C)).toEqual({ version: 4, state: 'cancelled', has_doc: true });
+    const [cancelJournal] = await sql(`SELECT action, previous_header->>'origin' AS origin, jsonb_array_length(previous_lines) AS n
+                                         FROM payroll_1c_payout_imports WHERE document_id = $1 ORDER BY id`, [file.id]);
+    expect(cancelJournal).toEqual({ action: 'cancel', origin: 'file', n: 1 });
+    const [batch] = await sql(`SELECT batch_id::text AS id FROM payroll_1c_payout_api_batches ORDER BY received_at DESC, batch_id LIMIT 1`);
+    await rollbackPayoutApiBatch({ batchId: batch.id, by: 'Тест', apply: true });
+    expect((await sql('SELECT doc_guid::text AS guid, origin FROM payroll_1c_payout_documents WHERE id = $1', [file.id]))[0])
+      .toEqual({ guid: GFILE, origin: 'file' });
+    expect(await paid(2)).toBe('250.00');
+    expect(await state(GFROM1C)).toBeUndefined();
+
+    // Ведомость из файла, перенесённая в ФОТ в август (в 1С — сентябрь): снята по пометке, потом проведена — строки
+    // возвращаются в августе, как при обычном переходе под API (adopt).
+    const GMOVED = 'abababab-abab-4bab-8bab-ababababab08';
+    const GMOVED1C = 'abababab-abab-4bab-8bab-ababababab09';
+    const [moved] = await sql(`INSERT INTO payroll_1c_payout_documents (doc_guid, doc_number, doc_date, period_month, payment_method,
+                 organization_inn, total_amount, content_hash, revision, origin)
+               VALUES ($1::uuid, '0000-010005', '2026-11-20', '2026-08-01', 'Аванс', '7736255508', 90, $2, 1, 'file') RETURNING id`, [GMOVED, HASH]);
+    await sql(`INSERT INTO payroll_1c_payout_lines (document_id, line_no, line_key, full_name_1c, amount, employee_id, resolution)
+               VALUES ($1, 1, 'k-moved', 'Иванов Иван', 90, 1, 'auto_id_all')`, [moved.id]);
+    const movedDoc = (version: number, tags: string) => mark(xmlDoc({ guid: GMOVED1C, version, number: '0000-010005', month: 9,
+      lines: [{ name: 'Иванов Иван', amount: '90.00', idFot: 1 }] }), tags);
+    expect((await post(xml(movedDoc(1, UNPOSTED))))[0]).toMatchObject({ action: 'cancelled', found: true });
+    expect(await lines(GMOVED1C)).toEqual([]);
+    expect((await post(xml(movedDoc(2, POSTED))))[0].action).toBe('restore');
+    expect((await sql(`SELECT d.period_month::text AS doc_period, l.period_month::text AS line_period, l.amount::text AS amount
+                         FROM payroll_1c_payout_documents d JOIN payroll_1c_payout_lines l ON l.document_id = d.id WHERE d.id = $1`, [moved.id])))
+      .toEqual([{ doc_period: '2026-09-01', line_period: '2026-08-01', amount: '90.00' }]);
+    // Снова распровели и провели — август сохраняется (перенос — в снимке строк отмены).
+    await post(xml(movedDoc(3, UNPOSTED)));
+    await post(xml(movedDoc(4, POSTED)));
+    expect((await sql('SELECT period_month::text AS line_period FROM payroll_1c_payout_lines WHERE document_id = $1', [moved.id])))
+      .toEqual([{ line_period: '2026-08-01' }]);
+    // Сняли пометку, но версию не подняли — ведомость остаётся снятой, в ответе предупреждение.
+    await post(xml(movedDoc(5, DELETED)));
+    const [sameVersion] = await post(xml(movedDoc(5, POSTED)));
+    expect(sameVersion).toMatchObject({ action: 'stale', warnings: [expect.stringContaining('нужна «Док_Версия» больше 5')] });
+    expect(await lines(GMOVED1C)).toEqual([]);
+
+    // Нет в ФОТ — надгробие: та же версия потом не создаёт ведомость, новее — создаёт.
+    const GNEW = 'abababab-abab-4bab-8bab-ababababab04';
+    const docNew = (version: number, tags = '') => mark(xmlDoc({ guid: GNEW, version, number: '0000-010003', month: 9, lines: [{ name: 'Иванов Иван', amount: '70.00', idFot: 1 }] }), tags);
+    const [tomb] = await post(xml(docNew(2, DELETED)));
+    expect(tomb).toMatchObject({ action: 'cancelled', found: false, warnings: [expect.stringContaining('в ФОТ её нет')] });
+    expect(await state(GNEW)).toEqual({ version: 2, state: 'cancelled', has_doc: false });
+    expect((await post(xml(docNew(2))))[0].action).toBe('stale');
+    expect(await paid(1)).toBe('0');
+
+    // Ведомость бригады с тем же номером и датой — не трогается, запрос не отклоняется.
+    const GBR = 'abababab-abab-4bab-8bab-ababababab05';
+    await sql(`INSERT INTO payroll_1c_payout_documents (doc_guid, doc_number, doc_date, period_month, payment_method,
+                 organization_inn, total_amount, content_hash, revision, origin, source)
+               VALUES ($1::uuid, '0000-010004', '2026-11-20', '2026-09-01', 'Премии', '7736255508', 0, $2, 1, 'brigade_sheet', 'brigade_sheet')`, [GBR, HASH]);
+    const brigadeDoc = mark(xmlDoc({ guid: 'abababab-abab-4bab-8bab-ababababab06', version: 1, number: '0000-010004', month: 9, method: 'Премии',
+      lines: [{ name: 'Иванов Иван', amount: '5.00', idFot: 1 }] }), DELETED);
+
+    // Пакет вперемешку: действующая, бригада, снятая — ответ в порядке документов, всё в одной выгрузке.
+    const docLive = xmlDoc({ guid: GNEW, version: 3, number: '0000-010003', month: 9, lines: [{ name: 'Иванов Иван', amount: '70.00', idFot: 1 }] });
+    const mixed = await post(xml(docLive, brigadeDoc, docM(5, DELETED)));
+    expect(mixed.map(result => [result.index, result.action, result.inactive_reason])).toEqual([
+      [0, 'new', null], [1, 'already_loaded', 'deletion_mark'], [2, 'cancelled', 'deletion_mark'],
+    ]);
+    expect(mixed[1].warnings).toEqual([expect.stringContaining('ведомость бригады')]);
+    expect(await state('abababab-abab-4bab-8bab-ababababab06')).toBeUndefined();
+    expect(await paid(1)).toBe('70.00');
+    expect(await state(GM)).toEqual({ version: 5, state: 'cancelled', has_doc: true });
+
+    // Конфликт в любой ведомости пакета — ничего не записано, в том числе снятие.
+    const GOTHER = 'abababab-abab-4bab-8bab-ababababab07';
+    const clash = mark(xmlDoc({ guid: GOTHER, version: 1, number: '0000-010003', month: 9, lines: [{ name: 'Иванов Иван', amount: '70.00', idFot: 1 }] }), DELETED);
+    expect(await codeOf(post(xml(docM(6, POSTED), clash)))).toBe('duplicate_conflict');
+    expect(await state(GM)).toEqual({ version: 5, state: 'cancelled', has_doc: true });
+    expect(await paid(1)).toBe('70.00');
+  });
 });

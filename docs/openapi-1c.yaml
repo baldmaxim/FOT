@@ -1017,9 +1017,10 @@ paths:
       summary: Ведомости выплаты из 1С (XML «Выгрузить данные»)
       description: |
         Тело — XML `зп_документы_31` (тот же, что делает обработка «Выгрузить данные») с тегами `Док_Версия` (обязателен
-        для записи), `Комментарий`, `ФизЛицо/ID_FOT`, `Основание`. До 25 МБ и 200 ведомостей; ведомость применяется
-        целиком. Право ключа — `allow_payroll_payouts_import`. `dry_run=1` — без записи, версия не обязательна.
-        Подробно — раздел «Ведомости выплаты из 1С» API_1C.md.
+        для записи), `Комментарий`, `ФизЛицо/ID_FOT`, `Основание`, `Док_ПометкаУдаления`, `Док_Проведен`. До 25 МБ и
+        200 ведомостей; ведомость применяется целиком. Право ключа — `allow_payroll_payouts_import`. `dry_run=1` — без
+        записи, версия не обязательна. Ведомость с пометкой удаления или непроведённая не действует — `cancelled`
+        (суммы сняты, в журнале «Отменена в 1С»). Подробно — раздел «Ведомости выплаты из 1С» API_1C.md.
       parameters:
         - name: dry_run
           in: query
@@ -1069,7 +1070,7 @@ paths:
                           type: [integer, 'null']
                         action:
                           type: string
-                          enum: [new, replace, restore, adopted, unchanged, stale, already_loaded]
+                          enum: [new, replace, restore, adopted, unchanged, stale, already_loaded, cancelled]
                         total:
                           type: string
                         lines:
@@ -1097,6 +1098,13 @@ paths:
                           type: array
                           items:
                             type: string
+                        inactive_reason:
+                          type: [string, 'null']
+                          enum: [deletion_mark, unposted, null]
+                          description: Ведомость в 1С не действует — помечена на удаление или не проведена (total 0.00, lines 0).
+                        found:
+                          type: boolean
+                          description: Только у `cancelled` — есть ли ведомость в ФОТ; false — записана только отметка.
         '400':
           description: '`invalid_xml`, `version_required`, `empty_body`, `invalid_body`; `retryable: false`.'
         '401':

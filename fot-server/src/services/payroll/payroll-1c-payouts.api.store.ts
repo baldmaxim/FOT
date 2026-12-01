@@ -176,14 +176,20 @@ export const insertApiLines = async (
   }
 };
 
-/** Строки ведомости перед последней отменой из 1С — решения ФОТ для возврата (restore) после повторного проведения. */
-export const loadLastCancelLines = async (client: PoolClient, documentId: number): Promise<IFotLineDecision[]> => {
-  const [row] = await rowsOf<{ previous_lines: IFotLineDecision[] | null }>(
+/**
+ * Последняя отмена из 1С — для возврата (restore) после повторного проведения: строки перед ней (решения ФОТ) и
+ * прежняя шапка, если отмена забрала под API ведомость из файла (пометка удаления в XML), иначе null.
+ */
+export const loadLastCancel = async (
+  client: PoolClient, documentId: number,
+): Promise<{ lines: IFotLineDecision[]; header: Record<string, unknown> | null }> => {
+  const [row] = await rowsOf<{ previous_lines: IFotLineDecision[] | null; previous_header: Record<string, unknown> | null }>(
     client,
-    `SELECT previous_lines FROM payroll_1c_payout_imports WHERE document_id = $1 AND action = 'cancel' ORDER BY id DESC LIMIT 1`,
+    `SELECT previous_lines, previous_header FROM payroll_1c_payout_imports
+      WHERE document_id = $1 AND action = 'cancel' ORDER BY id DESC LIMIT 1`,
     [documentId],
   );
-  return row?.previous_lines ?? [];
+  return { lines: row?.previous_lines ?? [], header: row?.previous_header ?? null };
 };
 
 /** Строки из снимка — откат выгрузки. */

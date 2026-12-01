@@ -12,6 +12,9 @@
  * ФОТ (перенос месяца, сотрудник вручную) переносятся (carryFotDecisions). Отмена из 1С — только ведомости, уже
  * пришедшей по API (ведомость файла до её приёма — not_api_owned, как в плане этапа 2). Ведомость бригады и «ЗП к
  * выплате» API не трогает: те же деньги — «уже загружена», иначе конфликт; отмена — not_api_owned.
+ *
+ * Ведомость в XML с пометкой удаления или непроведённая (01.12) — отмена этой версии (decidePayoutInactive): сумм нет,
+ * шапка и журнал остаются; ведомость из файла по ГУИДу или номеру переходит под API и снимается.
  */
 import { createHash } from 'node:crypto';
 
@@ -19,7 +22,7 @@ import { canonicalJson } from '../../utils/canonical-json.js';
 import { MANUAL_UNMATCHED_REASON } from './payroll-1c-payouts.edit.rules.js';
 import type { IPayoutApiDocument } from './payroll-1c-payouts.month-xml.js';
 
-export type PayoutApiAction = 'new' | 'replace' | 'restore' | 'unchanged' | 'stale' | 'already_loaded' | 'adopted';
+export type PayoutApiAction = 'new' | 'replace' | 'restore' | 'unchanged' | 'stale' | 'already_loaded' | 'adopted' | 'cancelled';
 
 /** Ведомости не из API, которые 1С забирает под API (файл, регистр, генератор). Бригады и «ЗП к выплате» — нет. */
 export const ADOPTABLE_ORIGINS: ReadonlySet<string> = new Set(['file', 'register', 'generator']);
@@ -121,6 +124,47 @@ export const decidePayoutCancel = (input: {
     return { kind: 'conflict', code: 'revision_conflict', message: `версия ${version} уже принята как проведённая ведомость` };
   }
   return { kind: 'apply' };
+};
+
+export type PayoutInactiveDecision =
+  | { kind: 'apply'; stored: IStoredPayoutDoc | null; adopt: boolean }
+  | { kind: 'skip'; action: 'stale' | 'unchanged' }
+  | { kind: 'foreign'; stored: IStoredPayoutDoc }
+  | { kind: 'conflict'; code: 'duplicate_conflict'; message: string };
+
+/**
+ * Ведомость, пришедшая в XML с пометкой удаления или непроведённой (решение пользователя 01.12): снять как отмену.
+ * Отличия от отмены по ГУИДу (decidePayoutCancel):
+ *  - та же версия, что принята действующей, — снять: ведомость ушла в ФОТ без признака (история 30.11), 1С сообщает
+ *    её состояние на той же версии. Повтор той же версии без признака потом — stale (decidePayoutPost);
+ *  - ведомость из файла, регистра или генератора (по ГУИДу или номеру и дате) — под API и снять (adopt);
+ *  - ведомость бригады и «ЗП к выплате» не трогаются и запрос не отклоняют (foreign);
+ *  - номер и дата у ведомости API под другим ГУИДом или ГУИД у одной, номер у другой — конфликт, как у приёма.
+ * version = null — только проверка (dry_run): считается новее сохранённой.
+ */
+export const decidePayoutInactive = (input: {
+  state: IPayoutApiState | undefined;
+  version: number | null;
+  byGuid: IStoredPayoutDoc | null;
+  byNumber: IStoredPayoutDoc | null;
+}): PayoutInactiveDecision => {
+  const { state, version, byGuid, byNumber } = input;
+  if (state && version !== null) {
+    if (version < state.version) return { kind: 'skip', action: 'stale' };
+    if (version === state.version && state.state === 'cancelled') return { kind: 'skip', action: 'unchanged' };
+  }
+  if (byGuid && byNumber) {
+    if (byGuid.origin !== 'api' && !ADOPTABLE_ORIGINS.has(byGuid.origin)) return { kind: 'foreign', stored: byGuid };
+    return { kind: 'conflict', code: 'duplicate_conflict', message: 'номер и дата ведомости — у другой ведомости в ФОТ' };
+  }
+  if (byNumber?.origin === 'api') {
+    return { kind: 'conflict', code: 'duplicate_conflict', message: 'ведомость с тем же номером и датой уже пришла по API под другим ГУИДом' };
+  }
+  const stored = byGuid ?? byNumber;
+  if (!stored) return { kind: 'apply', stored: null, adopt: false };
+  if (stored.origin === 'api') return { kind: 'apply', stored, adopt: false };
+  if (ADOPTABLE_ORIGINS.has(stored.origin)) return { kind: 'apply', stored, adopt: true };
+  return { kind: 'foreign', stored };
 };
 
 export interface IForeignComparison {

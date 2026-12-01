@@ -10,6 +10,7 @@
  * «Остатка»), шапка и журнал остаются; новая версия после отмены возвращает строки (restore).
  * Ведомость из файла (тот же ГУИД или номер и дата) переходит под API — adopt; решения ФОТ (перенос месяца, сотрудник
  * вручную) переносятся на строки из 1С (carryFotDecisions). После записи — сверка «ЗП к выплате» (to-pay.ts).
+ * Ведомость в XML с пометкой удаления или непроведённая снимается так же, как отмена (cancelDoc, decidePayoutInactive).
  */
 import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
@@ -19,6 +20,7 @@ import {
   carryFotDecisions,
   compareForeignPayout,
   decidePayoutCancel,
+  decidePayoutInactive,
   decidePayoutPost,
   payoutApiHash,
   type IFotLineDecision,
@@ -35,7 +37,7 @@ import {
   loadApiStates,
   loadDocsByGuid,
   loadDocsByNumber,
-  loadLastCancelLines,
+  loadLastCancel,
   payoutDocLockKeys,
   payoutGuidLockKey,
   rowsOf,
@@ -44,7 +46,7 @@ import {
   tryPayoutLocks,
   writeApiJournal,
 } from './payroll-1c-payouts.api.store.js';
-import { parsePayout1cApiXml, type IPayoutApiDocument } from './payroll-1c-payouts.month-xml.js';
+import { parsePayout1cApiXml, type IPayoutApiDocument, type PayoutInactiveReason } from './payroll-1c-payouts.month-xml.js';
 import { reconcileToPayLines, toPayWarning, type IToPayChange } from './payroll-1c-payouts.to-pay.js';
 
 export class PayoutApiError extends Error {
@@ -78,6 +80,10 @@ export interface IPayoutApiDocResult {
   unmatched: Array<{ full_name: string; amount: string; reason: string }>;
   differences: string[];
   warnings: string[];
+  /** Ведомость в 1С не действует: помечена на удаление или не проведена (у такой total 0.00, lines 0); иначе null. */
+  inactive_reason: PayoutInactiveReason | null;
+  /** Только у снятой (cancelled): есть ли ведомость в ФОТ — false: записана лишь отметка. */
+  found?: boolean;
 }
 
 /** Снимок одной ведомости в выгрузке: что было до и стало после — для отката. */
@@ -126,6 +132,7 @@ const resultOf = (doc: IPayoutApiDocument, action: PayoutApiAction, targets: rea
       ...(targets ?? []).map(target => target.warning).filter((warning): warning is string => warning !== null),
       ...extraWarnings,
     ],
+    inactive_reason: doc.inactive,
   };
 };
 
@@ -177,7 +184,15 @@ const writeDoc = async (client: PoolClient, doc: IPayoutApiDocument, action: 'ne
     previous = await snapshotDoc(client, documentId);
     revisionBefore = Number(previous?.header.revision ?? 0);
     oldLines = (previous?.lines ?? []) as unknown as IFotLineDecision[];
-    if (action === 'restore' && oldLines.length === 0) oldLines = await loadLastCancelLines(client, documentId);
+    if (action === 'restore' && oldLines.length === 0) {
+      const lastCancel = await loadLastCancel(client, documentId);
+      oldLines = lastCancel.lines;
+      // Снята при переходе из файла под API (пометка удаления в XML): месяц ФОТ ≠ периоду 1С — перенос, как у adopt.
+      const fileHeader = lastCancel.header;
+      if (fileHeader && fileHeader.origin !== 'api' && String(fileHeader.period_month) !== doc.periodMonth) {
+        docMovedTo = String(fileHeader.period_month);
+      }
+    }
     if (action === 'adopt' && previous && String(previous.header.period_month) !== doc.periodMonth) {
       docMovedTo = String(previous.header.period_month);
     }
@@ -223,6 +238,59 @@ const writeDoc = async (client: PoolClient, doc: IPayoutApiDocument, action: 'ne
   return { documentId, revision: revisionBefore + 1, previous, warnings: carried.warnings, finalTargets };
 };
 
+/**
+ * Снятие ведомости версией version (отмена из 1С или ведомость с пометкой удаления / непроведённая в XML): строки
+ * удаляются — суммы уходят из «Выплат на карту» и «Остатка», шапка и журнал остаются, состояние API — cancelled.
+ * Ведомости в ФОТ нет — только состояние (надгробие: поздняя отправка этой версии её не создаст). adopt — ведомость
+ * из файла переходит под API (ГУИД из 1С, origin api; прежняя шапка — в журнале и снимке для отката) и снимается.
+ */
+const cancelDoc = async (client: PoolClient, input: {
+  guid: string;
+  version: number;
+  state: (IPayoutApiState & { raw: Record<string, unknown> }) | undefined;
+  stored: IStoredPayoutDoc | null;
+  adopt: boolean;
+  keyId: string | null;
+  batchId: string;
+  bodySha: string;
+}): Promise<IBatchChange> => {
+  const { guid, version, state, stored, adopt } = input;
+  let previous: Awaited<ReturnType<typeof snapshotDoc>> = null;
+  let revision: number | null = null;
+  if (stored && (stored.lines > 0 || adopt)) {
+    previous = await snapshotDoc(client, stored.id);
+    const revisionBefore = Number(previous?.header.revision ?? 0);
+    await client.query('DELETE FROM payroll_1c_payout_lines WHERE document_id = $1', [stored.id]);
+    await client.query(
+      adopt
+        ? `UPDATE payroll_1c_payout_documents SET doc_guid = $2::uuid, origin = 'api', revision = revision + 1, updated_at = now(),
+             updated_by = NULL WHERE id = $1`
+        : 'UPDATE payroll_1c_payout_documents SET revision = revision + 1, updated_at = now(), updated_by = NULL WHERE id = $1',
+      adopt ? [stored.id, guid] : [stored.id],
+    );
+    await writeApiJournal(client, {
+      documentId: stored.id, action: 'cancel', revisionBefore,
+      contentHashBefore: String(previous?.header.content_hash), contentHashAfter: String(previous?.header.content_hash),
+      previousHeader: adopt ? previous?.header ?? null : null, previousLines: previous?.lines ?? [], bodySha256: input.bodySha,
+      targets: [], amountsCents: new Map(), keyId: input.keyId, batchId: input.batchId,
+    });
+    revision = revisionBefore + 1;
+  }
+  await saveApiState(client, {
+    guid, version, state: 'cancelled', apiHash: state?.apiHash ?? null, documentId: stored?.id ?? null, keyId: input.keyId,
+  });
+  return {
+    guid, document_id: stored?.id ?? null, action: 'cancel',
+    before: { state: stateRow(state), document: previous?.header ?? null, lines: previous?.lines ?? [] },
+    after: { version, state: 'cancelled', api_hash: state?.apiHash ?? null, revision },
+  };
+};
+
+const INACTIVE_WARNINGS = {
+  foreign: 'в 1С не действует, но в ФОТ это ведомость бригады или «ЗП к выплате» — из 1С не снимается',
+  notFound: 'в 1С не действует, в ФОТ её нет — записана отметка: эта версия ведомость не создаст',
+};
+
 /** Приём ведомостей из 1С. Ошибка разбора XML — Payout1cParseError (контроллер — 400 invalid_xml). */
 export const applyPayoutsApi = async (input: { xml: string; keyId: string | null; dryRun: boolean }): Promise<IPayoutApiDocResult[]> => {
   const docs = parsePayout1cApiXml(input.xml);
@@ -239,7 +307,7 @@ export const applyPayoutsApi = async (input: { xml: string; keyId: string | null
     const guids = docs.map(doc => doc.guid);
     const [states, byGuid, byNumber] = [await loadApiStates(client, guids), await loadDocsByGuid(client, guids), await loadDocsByNumber(client, docs)];
 
-    const plans = docs.map(doc => {
+    const plans = docs.filter(doc => doc.inactive === null).map(doc => {
       const apiHash = payoutApiHash(doc);
       const decision = decidePayoutPost({
         state: states.get(doc.guid), version: doc.version, apiHash, byGuid: byGuid.get(doc.guid) ?? null, byNumber: byNumber.get(doc.guid) ?? null,
@@ -248,20 +316,33 @@ export const applyPayoutsApi = async (input: { xml: string; keyId: string | null
         ? compareForeignPayout(doc, decision.stored) : null;
       return { doc, apiHash, decision, comparison };
     });
-    const conflicts = plans.flatMap(plan => {
-      if (plan.decision.kind === 'conflict') return [{ index: plan.doc.index, guid: plan.doc.guid, code: plan.decision.code, message: plan.decision.message }];
-      if (plan.decision.kind === 'foreign' && plan.comparison && !plan.comparison.sameMoney) {
-        return [{ index: plan.doc.index, guid: plan.doc.guid, code: 'duplicate_conflict', message: plan.comparison.differences.join('; ') }];
-      }
-      return [];
-    });
+    // Пометка удаления или не проведена — снять (decidePayoutInactive).
+    const inactivePlans = docs.filter(doc => doc.inactive !== null).map(doc => ({
+      doc,
+      decision: decidePayoutInactive({
+        state: states.get(doc.guid), version: doc.version, byGuid: byGuid.get(doc.guid) ?? null, byNumber: byNumber.get(doc.guid) ?? null,
+      }),
+    }));
+    const conflicts = [
+      ...plans.flatMap(plan => {
+        if (plan.decision.kind === 'conflict') return [{ index: plan.doc.index, guid: plan.doc.guid, code: plan.decision.code, message: plan.decision.message }];
+        if (plan.decision.kind === 'foreign' && plan.comparison && !plan.comparison.sameMoney) {
+          return [{ index: plan.doc.index, guid: plan.doc.guid, code: 'duplicate_conflict', message: plan.comparison.differences.join('; ') }];
+        }
+        return [];
+      }),
+      ...inactivePlans.flatMap(plan => (plan.decision.kind === 'conflict'
+        ? [{ index: plan.doc.index, guid: plan.doc.guid, code: plan.decision.code, message: plan.decision.message }] : [])),
+    ].sort((a, b) => a.index - b.index);
     if (conflicts.length > 0) {
       throw new PayoutApiError(409, conflicts[0].code, 'Ведомости не приняты — в ФОТ эти документы с другими данными', false, conflicts);
     }
 
     const batchId = randomUUID();
     const changes: IBatchChange[] = [];
-    if (plans.some(plan => plan.decision.kind === 'apply')) await insertBatch(client, { batchId, kind: 'payouts', keyId: input.keyId, bodySha });
+    if ([...plans, ...inactivePlans].some(plan => plan.decision.kind === 'apply')) {
+      await insertBatch(client, { batchId, kind: 'payouts', keyId: input.keyId, bodySha });
+    }
     const results: IPayoutApiDocResult[] = [];
     for (const { doc, apiHash, decision, comparison } of plans) {
       if (decision.kind === 'foreign') {
@@ -269,7 +350,12 @@ export const applyPayoutsApi = async (input: { xml: string; keyId: string | null
         continue;
       }
       if (decision.kind === 'skip') {
-        results.push(resultOf(doc, decision.action, null));
+        // Действующая пришла той же версией, которой ведомость снята, — остаётся снятой: 1С должна поднять версию.
+        const snapshot = states.get(doc.guid);
+        const sameVersionCancelled = decision.action === 'stale' && snapshot?.state === 'cancelled' && doc.version === snapshot.version;
+        results.push(resultOf(doc, decision.action, null, [], sameVersionCancelled
+          ? [`в ФОТ ведомость снята этой версией (пометка удаления, не проведена или отмена) — чтобы она снова действовала, нужна «Док_Версия» больше ${doc.version}`]
+          : []));
         continue;
       }
       if (decision.kind !== 'apply') continue;
@@ -297,6 +383,27 @@ export const applyPayoutsApi = async (input: { xml: string; keyId: string | null
       results.push(resultOf(doc, decision.action === 'adopt' ? 'adopted' : decision.action, written.finalTargets,
         decision.action === 'adopt' ? comparison?.differences ?? [] : [], written.warnings));
     }
+    for (const { doc, decision } of inactivePlans) {
+      if (decision.kind === 'foreign') {
+        results.push(resultOf(doc, 'already_loaded', null, [], [INACTIVE_WARNINGS.foreign]));
+        continue;
+      }
+      if (decision.kind === 'skip') {
+        results.push(resultOf(doc, decision.action, null));
+        continue;
+      }
+      if (decision.kind !== 'apply') continue;
+      const state = states.get(doc.guid);
+      const version = doc.version ?? (state?.version ?? 0) + 1;
+      changes.push(await cancelDoc(client, {
+        guid: doc.guid, version, state, stored: decision.stored, adopt: decision.adopt, keyId: input.keyId, batchId, bodySha,
+      }));
+      results.push({
+        ...resultOf(doc, 'cancelled', null, [], decision.stored ? [] : [INACTIVE_WARNINGS.notFound]),
+        found: decision.stored !== null,
+      });
+    }
+    results.sort((a, b) => a.index - b.index);
     if (changes.length > 0) {
       attachToPayWarnings(results, await reconcileToPayLines(client, { batchId, keyId: input.keyId, bodySha }));
       await finishBatch(client, batchId, changes);
@@ -354,31 +461,10 @@ export const cancelPayoutsApi = async (input: {
         results.push({ index, guid: item.guid, version: item.version, action: decision.action, found: byGuid.has(item.guid), warnings: [] });
         continue;
       }
-      const state = states.get(item.guid);
       const stored = byGuid.get(item.guid) ?? null;
-      let previous: Awaited<ReturnType<typeof snapshotDoc>> = null;
-      let revision: number | null = null;
-      if (stored && stored.lines > 0) {
-        previous = await snapshotDoc(client, stored.id);
-        const revisionBefore = Number(previous?.header.revision ?? 0);
-        await client.query('DELETE FROM payroll_1c_payout_lines WHERE document_id = $1', [stored.id]);
-        await client.query('UPDATE payroll_1c_payout_documents SET revision = revision + 1, updated_at = now(), updated_by = NULL WHERE id = $1', [stored.id]);
-        await writeApiJournal(client, {
-          documentId: stored.id, action: 'cancel', revisionBefore,
-          contentHashBefore: String(previous?.header.content_hash), contentHashAfter: String(previous?.header.content_hash),
-          previousHeader: null, previousLines: previous?.lines ?? [], bodySha256: input.bodySha,
-          targets: [], amountsCents: new Map(), keyId: input.keyId, batchId,
-        });
-        revision = revisionBefore + 1;
-      }
-      await saveApiState(client, {
-        guid: item.guid, version: item.version, state: 'cancelled', apiHash: state?.apiHash ?? null, documentId: stored?.id ?? null, keyId: input.keyId,
-      });
-      changes.push({
-        guid: item.guid, document_id: stored?.id ?? null, action: 'cancel',
-        before: { state: stateRow(state), document: previous?.header ?? null, lines: previous?.lines ?? [] },
-        after: { version: item.version, state: 'cancelled', api_hash: state?.apiHash ?? null, revision },
-      });
+      changes.push(await cancelDoc(client, {
+        guid: item.guid, version: item.version, state: states.get(item.guid), stored, adopt: false, keyId: input.keyId, batchId, bodySha: input.bodySha,
+      }));
       results.push({ index, guid: item.guid, version: item.version, action: 'cancelled', found: stored !== null, warnings: [] });
     }
     if (changes.length > 0) {

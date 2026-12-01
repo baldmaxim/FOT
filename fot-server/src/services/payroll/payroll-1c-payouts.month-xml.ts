@@ -17,6 +17,10 @@
  * API (parsePayout1cApiXml, POST /api/public/v1/payroll/payouts): тот же формат, месяц у каждой ведомости — свой
  * ПериодРегистрации; дополнительно читаются «Док_Версия» (номер изменения в очереди 1С), «Комментарий» документа,
  * «ФизЛицо/ID_FOT» и «Основание» строки. Генератор эти теги принимает и не использует.
+ *
+ * «Док_ПометкаУдаления» = true или «Док_Проведен» = false — ведомость в 1С не действует (решение пользователя 01.12):
+ * у неё разбирается только шапка (ГУИД, номер, дата, организация, период, версия), строки и итог не проверяются — ФОТ
+ * её снимает (сервис). Генератор такую ведомость не принимает — убрать из файла.
  */
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 
@@ -41,7 +45,7 @@ const DOC_TAGS = new Set([
   'СпособВыплаты', 'Округление', 'ПроцентВыплаты', 'СуммаПоДокументу', 'Руководитель', 'ДолжностьРуководителя',
   'ГлавныйБухгалтер', 'Бухгалтер', 'ПеречислениеНДФЛВыполнено', 'ПеречислениеНДФЛРеквизиты', 'ВводНачальныхДанных',
   'КраткийСоставДокумента', 'Комментарий', 'Состав', 'Зарплата', 'Зарплата_руководство', 'отпуска', 'Основания',
-  'ФизическиеЛица', 'Док_Версия',
+  'ФизическиеЛица', 'Док_Версия', 'Док_ПометкаУдаления', 'Док_Проведен',
 ]);
 const SECTIONS = ['Зарплата', 'Зарплата_руководство'] as const;
 
@@ -77,12 +81,19 @@ export interface IPayoutApiLine {
   basis: string | null;
 }
 
-/** Ведомость из API: версия очереди 1С, комментарий, строки с ID_FOT и основанием; месяц — свой ПериодРегистрации. */
+/** Почему ведомость в 1С не действует: помечена на удаление или не проведена. */
+export type PayoutInactiveReason = 'deletion_mark' | 'unposted';
+
+/**
+ * Ведомость из API: версия очереди 1С, комментарий, строки с ID_FOT и основанием; месяц — свой ПериодРегистрации.
+ * inactive — ведомость в 1С не действует: только шапка, строк нет (lines = [], totalCents = 0).
+ */
 export interface IPayoutApiDocument extends Omit<IPayout1cMonthDocument, 'lines'> {
   index: number;
   version: number | null;
   comment: string | null;
   lines: IPayoutApiLine[];
+  inactive: PayoutInactiveReason | null;
 }
 
 export interface IPayout1cMonthXmlOptions {
@@ -194,21 +205,53 @@ const sectionLines = (doc: XmlNode, section: (typeof SECTIONS)[number], at: stri
   return { lines, duplicate };
 };
 
-/** Ведомость файла. month = null — API: месяц ведомости — её ПериодРегистрации, перенос не применяется. */
-const parseDocument = (
-  doc: XmlNode, index: number, month: string | null, moveDocs: ReadonlySet<string>,
-): IPayout1cMonthDocument & { rawDoc: XmlNode; apiLines: IRawLine[] } => {
+const TRUE_VALUES = new Set(['true', '1', 'истина', 'да']);
+const FALSE_VALUES = new Set(['false', '0', 'ложь', 'нет']);
+
+/** Булев тег документа: нет тега или пусто — null; не true/false (и «Истина/Ложь», «Да/Нет», 1/0) — ошибка. */
+const flag = (doc: XmlNode, tag: string, where: string): boolean | null => {
+  const raw = text(doc, tag, where, false);
+  if (raw === null) return null;
+  const value = raw.toLowerCase();
+  if (TRUE_VALUES.has(value)) return true;
+  if (FALSE_VALUES.has(value)) return false;
+  return fail(`${where}: «${tag}» — true или false, пришло «${raw}»`);
+};
+
+/** Ведомость в 1С не действует: «Док_ПометкаУдаления» = true или «Док_Проведен» = false. Нет тегов — действует. */
+const inactiveReason = (doc: XmlNode, where: string): PayoutInactiveReason | null => {
+  const deletionMark = flag(doc, 'Док_ПометкаУдаления', where);
+  const posted = flag(doc, 'Док_Проведен', where);
+  if (deletionMark === true) return 'deletion_mark';
+  if (posted === false) return 'unposted';
+  return null;
+};
+
+const INACTIVE_LABELS: Record<PayoutInactiveReason, string> = { deletion_mark: 'помечена на удаление', unposted: 'не проведена' };
+
+/** Начало любой ведомости: известные теги, вид, организация, номер, месяц начисления (первое число). */
+const docHead = (doc: XmlNode, index: number) => {
   const at = `Документ ${index + 1}`;
   assertKnownTags(doc, DOC_TAGS, at);
   const docKind = text(doc, 'имя_док', at) as string;
   if (!(PAYOUT_MONTH_DOC_KINDS as readonly string[]).includes(docKind)) fail(`${at}: вид «${docKind}» не поддержан`);
   const inn = text(doc, 'организация_инн', at) as string;
   if (!PAYOUT_XML_ORGANIZATION_INNS.includes(inn)) fail(`${at}: ведомость другой организации (ИНН ${inn})`);
-  if (!isEmpty(doc.Состав)) fail(`${at}: раздел «Состав» не пустой — формат не поддержан`);
   const docNumber = text(doc, 'Док_Номер', at) as string;
   const where = `${at} (${docNumber})`;
   const periodMonth = isoDate(doc, 'ПериодРегистрации', where);
   if (!periodMonth.endsWith('-01')) fail(`${where}: «ПериодРегистрации» — не первое число месяца`);
+  return { at, docKind, inn, docNumber, where, periodMonth };
+};
+
+/** Ведомость файла. month = null — API: месяц ведомости — её ПериодРегистрации, перенос не применяется. */
+const parseDocument = (
+  doc: XmlNode, index: number, month: string | null, moveDocs: ReadonlySet<string>,
+): IPayout1cMonthDocument & { rawDoc: XmlNode; apiLines: IRawLine[] } => {
+  const { at, docKind, inn, docNumber, where, periodMonth } = docHead(doc, index);
+  if (!isEmpty(doc.Состав)) fail(`${at}: раздел «Состав» не пустой — формат не поддержан`);
+  const inactive = inactiveReason(doc, where);
+  if (inactive !== null) fail(`${where}: ведомость ${INACTIVE_LABELS[inactive]} в 1С — уберите её из файла`);
   const targetMonth = month === null ? periodMonth : `${month}-01`;
   const moved = month !== null && moveDocs.has(docNumber);
   if (moved && periodMonth === targetMonth) fail(`${where}: в списке переноса, но 1С уже провела её за ${month}`);
@@ -258,6 +301,38 @@ const parseDocument = (
     sourcePeriodMonth: moved ? periodMonth : null,
     rawDoc: doc,
     apiLines: rawLines,
+  };
+};
+
+/**
+ * Ведомость API, которая в 1С не действует: только шапка — строк нет, итог 0. «Состав», строки и СуммаПоДокументу не
+ * проверяются: помеченная или недоправленная ведомость не должна отклонять весь запрос.
+ */
+const parseInactiveDocument = (doc: XmlNode, index: number): ReturnType<typeof parseDocument> => {
+  const { docKind, inn, docNumber, where, periodMonth } = docHead(doc, index);
+  const header = {
+    format: 'zup2' as const,
+    guid: guid(text(doc, 'Док_Гуид', where) as string, where),
+    docNumber,
+    zup2Number: null,
+    docDate: isoDate(doc, 'Док_Дата', where),
+    periodMonth,
+    paymentMethod: text(doc, 'СпособВыплаты', where, false) ?? '',
+    salaryProject: text(doc, 'ЗарплатныйПроект', where, false),
+    organizationInn: inn,
+    totalCents: 0,
+  };
+  return {
+    ...header,
+    contentHash: payoutContentHash({ ...header, lineKeys: [] }),
+    lines: [],
+    docKind,
+    fileTotalCents: 0,
+    duplicateCents: 0,
+    leadershipLines: 0,
+    sourcePeriodMonth: null,
+    rawDoc: doc,
+    apiLines: [],
   };
 };
 
@@ -332,7 +407,8 @@ export const PAYOUT_API_MAX_DOCS = 200;
 
 /**
  * Разбор выгрузки ведомостей из API: месяц каждой — свой ПериодРегистрации, «Док_Версия» — целое > 0 или нет (без
- * версии запись не принимается — проверяет сервис), комментарий документа, ID_FOT и основание строк.
+ * версии запись не принимается — проверяет сервис), комментарий документа, ID_FOT и основание строк. Ведомость с пометкой
+ * удаления или непроведённая — inactive, только шапка (parseInactiveDocument).
  */
 export const parsePayout1cApiXml = (xml: string): IPayoutApiDocument[] => {
   const root = parseZupXmlTree(xml, ARRAY_PATHS);
@@ -344,7 +420,10 @@ export const parsePayout1cApiXml = (xml: string): IPayoutApiDocument[] => {
   if (raw.length === 0) fail('В файле нет документов');
   if (raw.length > PAYOUT_API_MAX_DOCS) fail(`В одном запросе — не больше ${PAYOUT_API_MAX_DOCS} ведомостей`);
   const docs = raw.map((node, index): IPayoutApiDocument => {
-    const { rawDoc, apiLines, ...parsed } = parseDocument(node, index, null, new Set());
+    const inactive = inactiveReason(node, `Документ ${index + 1}`);
+    const { rawDoc, apiLines, ...parsed } = inactive === null
+      ? parseDocument(node, index, null, new Set())
+      : parseInactiveDocument(node, index);
     const where = `Документ ${index + 1} (${parsed.docNumber})`;
     const versionRaw = text(rawDoc, 'Док_Версия', where, false);
     if (versionRaw !== null && !/^[1-9]\d{0,14}$/.test(versionRaw)) fail(`${where}: «Док_Версия» — целое больше нуля`);
@@ -354,6 +433,7 @@ export const parsePayout1cApiXml = (xml: string): IPayoutApiDocument[] => {
       version: versionRaw === null ? null : Number(versionRaw),
       comment: plainText(text(rawDoc, 'Комментарий', where, false), 1000, `${where}, «Комментарий»`),
       lines: parsed.lines.map((line, i) => ({ ...line, idFot: apiLines[i].idFot, basis: apiLines[i].basis })),
+      inactive,
     };
   });
   assertUniqueDocs(docs);

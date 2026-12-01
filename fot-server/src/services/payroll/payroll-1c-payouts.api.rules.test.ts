@@ -4,6 +4,7 @@ import {
   carryFotDecisions,
   compareForeignPayout,
   decidePayoutCancel,
+  decidePayoutInactive,
   decidePayoutPost,
   payoutApiHash,
   type IStoredPayoutDoc,
@@ -78,6 +79,39 @@ describe('payroll-1c-payouts.api.rules', () => {
     // Ведомость из файла до приёма по API из 1С не отменяется.
     expect(decidePayoutCancel({ state: undefined, version: 9, byGuid: apiDoc({ origin: 'file' }) }))
       .toMatchObject({ kind: 'conflict', code: 'not_api_owned' });
+  });
+
+  it('пометка удаления / не проведена: та же версия снимает действующую, ведомость файла — под API, бригада не трогается', () => {
+    const inactive = (state: ReturnType<typeof active> | ReturnType<typeof cancelled> | undefined, version: number | null,
+      byGuid: IStoredPayoutDoc | null = apiDoc(), byNumber: IStoredPayoutDoc | null = null) => decidePayoutInactive({ state, version, byGuid, byNumber });
+    const doc = apiDoc();
+    expect(inactive(active(3), 2)).toEqual({ kind: 'skip', action: 'stale' });
+    // Та же версия, что принята действующей (история ушла без признака), — снять; новее — снять.
+    expect(inactive(active(3), 3)).toEqual({ kind: 'apply', stored: doc, adopt: false });
+    expect(inactive(active(3), 4)).toEqual({ kind: 'apply', stored: doc, adopt: false });
+    // Уже снята: та же версия — без изменений; старее — stale; новее — снять (версия растёт).
+    expect(inactive(cancelled(4), 4, apiDoc({ lines: 0 }))).toEqual({ kind: 'skip', action: 'unchanged' });
+    expect(inactive(cancelled(4), 3, apiDoc({ lines: 0 }))).toEqual({ kind: 'skip', action: 'stale' });
+    expect(inactive(cancelled(4), 5, apiDoc({ lines: 0 }))).toMatchObject({ kind: 'apply', adopt: false });
+    // В ФОТ нет — надгробие; без версии (dry_run) — как новее.
+    expect(inactive(undefined, 1, null)).toEqual({ kind: 'apply', stored: null, adopt: false });
+    expect(inactive(active(3), null)).toMatchObject({ kind: 'apply' });
+    // Ведомость из файла, регистра, генератора — по ГУИДу и по номеру: под API и снять.
+    for (const origin of ['file', 'register', 'generator']) {
+      const file = apiDoc({ origin });
+      expect(inactive(undefined, 1, file)).toEqual({ kind: 'apply', stored: file, adopt: true });
+      expect(inactive(undefined, 1, null, file)).toEqual({ kind: 'apply', stored: file, adopt: true });
+    }
+    // Бригада и «ЗП к выплате» — не трогаются, запрос не отклоняется.
+    for (const origin of ['brigade_sheet', 'to_pay']) {
+      const other = apiDoc({ origin });
+      expect(inactive(undefined, 1, other)).toEqual({ kind: 'foreign', stored: other });
+      expect(inactive(undefined, 1, null, other)).toEqual({ kind: 'foreign', stored: other });
+      expect(inactive(undefined, 1, other, apiDoc({ id: 8, origin: 'file' }))).toEqual({ kind: 'foreign', stored: other });
+    }
+    // Номер и дата — у ведомости API под другим ГУИДом; ГУИД у одной, номер у другой — конфликт.
+    expect(inactive(undefined, 1, null, apiDoc())).toMatchObject({ kind: 'conflict', code: 'duplicate_conflict' });
+    expect(inactive(active(3), 4, apiDoc(), apiDoc({ id: 8, origin: 'file' }))).toMatchObject({ kind: 'conflict', code: 'duplicate_conflict' });
   });
 
   it('денежное ядро: итог и вид; месяц и число строк — только отличия', () => {
