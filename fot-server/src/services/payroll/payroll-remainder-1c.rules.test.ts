@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { IPayrollCalcClosed } from './payroll-calc.service.js';
 import {
+  approvalGate,
   matchesUnmatchedLine,
   personNameKey,
   remainderRow,
@@ -150,6 +151,36 @@ describe('remainderRow — причины', () => {
   it('несколько причин — в порядке списка, суммы нет', () => {
     const row = remainderRow(input({ gph: true, toPayPending: true, calc: { state: 'not_closed', reason: 'brigade_open' }, net: null }));
     expect(row).toMatchObject({ ready: false, remainder: null, reasons: ['brigade_not_fixed', 'to_pay_pending', 'gph'] });
+  });
+});
+
+describe('approvalGate — отметка «К выплате»', () => {
+  const ready = remainderRow(input({ payouts: [pay('Аванс', '50000.00')] }));
+
+  it('отметка с теми же «Суммой» и выплатами — остаток как есть', () => {
+    expect(approvalGate(ready, { net: '120000.00', paid: '50000.00' })).toEqual(ready);
+    expect(approvalGate(ready, { net: '120000', paid: '50000.0' }).remainder).toBe('70000.00');
+  });
+
+  it('нет отметки, изменилась «Сумма» или выплаты — not_approved, суммы нет', () => {
+    const blocked = { ready: false, reasons: ['not_approved'], remainder: null, net: '120000.00', paid: '50000.00' };
+    expect(approvalGate(ready, null)).toEqual(blocked);
+    expect(approvalGate(ready, { net: '119999.99', paid: '50000.00' })).toEqual(blocked);
+    expect(approvalGate(ready, { net: '120000.00', paid: '40000.00' })).toEqual(blocked);
+  });
+
+  it('0,00 и минус — без отметки: платить нечего, 0,00 после «Премий» — проверка 1С', () => {
+    const paidOff = remainderRow(input({ payouts: [pay('Аванс', '50000.00'), pay('Премии', '70000.00')] }));
+    expect(approvalGate(paidOff, null)).toMatchObject({ ready: true, remainder: '0.00' });
+    // Отправили, 1С заплатила: выплаты другие, но остаток 0,00 — отдаётся.
+    expect(approvalGate(paidOff, { net: '120000.00', paid: '50000.00' })).toMatchObject({ ready: true, remainder: '0.00' });
+    const overpaid = remainderRow(input({ payouts: [pay('Премии', '171000.00')] }));
+    expect(approvalGate(overpaid, null)).toMatchObject({ ready: true, remainder: '-51000.00' });
+  });
+
+  it('не готовая строка — прежние причины, отметка не нужна', () => {
+    const notReady = remainderRow(input({ gph: true }));
+    expect(approvalGate(notReady, null)).toEqual(notReady);
   });
 });
 

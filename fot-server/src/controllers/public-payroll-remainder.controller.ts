@@ -1,6 +1,7 @@
 // «Остаток к выплате» для 1С (GET /api/public/v1/payroll/remainder?month=YYYY-MM): по сотруднику — одно число, премия к
 // выплате, только там, где по нему можно платить; иначе remainder null и причины. Решения пользователя 02.12.2026:
-// 1С по остатку формирует «Премии» и платит, защита от повторной оплаты — на стороне 1С (counted_payouts). Доступ —
+// 1С по остатку формирует «Премии» и платит, защита от повторной оплаты — на стороне 1С (counted_payouts); положительный
+// остаток — только по отметке «К выплате» с «Расчётов» (миграция 391, not_approved). Доступ —
 // ключу открыта таблица employees и право allow_payroll_remainder_read. Правила и расчёт —
 // services/payroll/payroll-remainder-1c.*.
 
@@ -90,7 +91,8 @@ export const publicPayrollRemainderController = {
       }
       const filters = parseRemainderFilters(req);
       // Очередь расчётов «Зарплаты», последним: экраны 1С не ждут.
-      const slot = await runInPayrollCalcSlot(req, res, 'low', () => listPayrollRemainder(filters));
+      // Положительный остаток — только отправленный «К выплате» на «Расчётах» и не изменившийся с тех пор.
+      const slot = await runInPayrollCalcSlot(req, res, 'low', () => listPayrollRemainder(filters, { requireApproval: true }));
       if (slot.status === 'aborted') return;
       const page = slot.result;
       res.json({

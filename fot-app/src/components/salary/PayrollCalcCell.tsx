@@ -31,6 +31,8 @@ interface IPayrollCalcCellProps {
   className?: string;
   /** Клик по «Выплатам на карту (1С)»: окно ведомостей сотрудника; trigger — куда вернуть фокус. */
   onOpenCardPayouts?: (row: IPayrollTermsRow, trigger: HTMLButtonElement) => void;
+  /** «Остаток к выплате»: пометка «К выплате» («к выплате» / «изменился — отправьте заново»). */
+  remainderMark?: string;
 }
 
 const formatAmount = (value: string | null | undefined): string => (
@@ -43,7 +45,7 @@ const formatAmount = (value: string | null | undefined): string => (
  * частичная, «Сумма» и «Остаток к выплате» — «—». Выработка бригады не введена — без ⚠: подпись «выработка не внесена»
  * под «Начислено по табелю», «Суммой» и «Остатком».
  */
-export const PayrollCalcCell: FC<IPayrollCalcCellProps> = ({ column, row, className, onOpenCardPayouts }) => {
+export const PayrollCalcCell: FC<IPayrollCalcCellProps> = ({ column, row, className, onOpenCardPayouts, remainderMark }) => {
   const cellClass = cx(styles.cellNumber, className);
   // Столбцы ФОТ считаются отдельным запросом после строк: идёт — «…», не удалось — «—» (над таблицей «Повторить»).
   if (row.calc_status && isCalcColumn(column)) {
@@ -115,8 +117,8 @@ export const PayrollCalcCell: FC<IPayrollCalcCellProps> = ({ column, row, classN
       const outputSub = column === 'calc_timesheet' || column === 'calc_timesheet_base' || isResult
         ? calcBrigadeOutputSub(issuesCalc)
         : null;
-      // Вторая строка: выработка не внесена, вид проживания, из чего переработка.
-      const sub = outputSub ?? (amount === null ? null
+      // Вторая строка: выработка не внесена, «К выплате», вид проживания, из чего переработка.
+      const sub = outputSub ?? remainderMark ?? (amount === null ? null
         : column === 'calc_housing' ? housingKindsLabel(row.calc)
           : column === 'calc_overtime' ? overtimeNote(row.calc)
             : column === 'calc_vacation' && row.calc?.vacation_compensation

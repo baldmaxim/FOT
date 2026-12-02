@@ -21,6 +21,7 @@ import { payrollPaidController } from '../controllers/payroll-paid.controller.js
 import { payrollPlannedDeductionsController } from '../controllers/payroll-planned-deductions.controller.js';
 import { payrollRatesController } from '../controllers/payroll-rates.controller.js';
 import { payrollRegistryController } from '../controllers/payroll-registry.controller.js';
+import { payrollRemainderApprovalsController } from '../controllers/payroll-remainder-approvals.controller.js';
 import { dormitoryStaysController } from '../controllers/dormitory-stays.controller.js';
 import { payrollSectionAccessController } from '../controllers/payroll-section-access.controller.js';
 import { payrollStaffDeductionsController } from '../controllers/payroll-staff-deductions.controller.js';
@@ -194,6 +195,12 @@ router.patch('/1c-payouts/documents/:id', paymentsEdit, payroll1cPayoutsControll
 router.patch('/1c-payouts/documents/:id/lines/:lineNo', paymentsEdit, payroll1cPayoutsController.editLine);
 router.post('/1c-payouts/documents/:id/lines', paymentsEdit, payroll1cPayoutsController.addLine);
 router.delete('/1c-payouts/documents/:id/lines/:lineNo', paymentsEdit, payroll1cPayoutsController.deleteLine);
+
+// «К выплате» (391): 1С получает положительный остаток только отправленных. Отметки видит журнал ведомостей, отправляет и
+// снимает правка ведомостей — весь штат (canViewPayouts1cJournal / canEditPayouts1c в контроллере).
+router.get('/remainder-approvals', paymentsView, payrollRemainderApprovalsController.list);
+router.post('/remainder-approvals', paymentsEdit, payrollRemainderApprovalsController.approve);
+router.post('/remainder-approvals/revoke', paymentsEdit, payrollRemainderApprovalsController.revoke);
 
 // ─── Отпуск в карточке сотрудника (только чтение) ────────────────────────────
 router.get('/vacation/employee/:empId', termsView, payrollVacationController.getByEmployee);

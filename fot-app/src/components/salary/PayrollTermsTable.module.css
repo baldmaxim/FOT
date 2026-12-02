@@ -228,6 +228,18 @@
 .calcMuted { color: var(--text-secondary); }
 .calcTotal { font-weight: 600; }
 .calcSub { display: block; color: var(--text-secondary); font-size: 11px; }
+
+/* «К выплате»: галочка в «№» — вся ячейка тап-зона (44px), клик не открывает карточку строки. */
+.selectCheck {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.selectCheck input { width: 16px; height: 16px; margin: 0; cursor: pointer; accent-color: var(--accent); }
 .calcLine { display: block; }
 .calcLineLabel { display: inline-block; min-width: 84px; margin-right: 6px; color: var(--text-secondary); }
 

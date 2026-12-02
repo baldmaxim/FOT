@@ -1,0 +1,142 @@
+/**
+ * «К выплате» на «Расчётах» (миграция 391, решение пользователя 02.12.2026): бухгалтер проверил «Остаток к выплате» на
+ * экране и отправил сотрудников — только по ним метод для 1С (GET /api/public/v1/payroll/remainder) отдаёт
+ * положительный остаток, и только пока «Сумма» и выплаты месяца те же (approvalGate).
+ *
+ * Отправка не верит экрану: остаток пересчитывается тем же путём, что у 1С (listPayrollRemainder без ворот), и
+ * отмечается, только если строка готова к оплате, остаток больше нуля и равен тому, что видел бухгалтер. Запись —
+ * после снимка: изменилось что-то между ними — net/paid отметки уже не совпадут, и ворота её не пропустят.
+ */
+import { execute, query } from '../../config/postgres.js';
+import { centsToAmount, toCents } from './payroll-summary.attribution.js';
+import type { RemainderReason } from './payroll-remainder-1c.rules.js';
+import { listPayrollRemainder, type IRemainderPage } from './payroll-remainder-1c.service.js';
+
+/** Строк в одной отправке: расчёт порции, как у метода для 1С (≈ 20 с на 200). */
+export const APPROVAL_MAX_ROWS = 200;
+
+/**
+ * Почему строку не отметили: причины остатка или
+ * changed — остаток сейчас другой, чем на экране (обновить и проверить);
+ * not_positive — остатка к выплате нет (0,00 или переплата);
+ * not_in_list — сотрудника нет в остатке для 1С месяца (подрядчик, «не выгружать в 1С», не работал).
+ */
+export type ApprovalRejectReason = RemainderReason | 'changed' | 'not_positive' | 'not_in_list';
+
+/** Что видел бухгалтер: сотрудник и «Остаток к выплате» на экране (NUMERIC текстом). */
+export interface IApprovalRequestRow {
+  employee_id: number;
+  remainder: string;
+}
+
+export interface IApprovalAccepted {
+  employee_id: number;
+  amount: string;
+  net: string;
+  paid: string;
+}
+
+export interface IApprovalRejected {
+  employee_id: number;
+  reasons: ApprovalRejectReason[];
+  /** Остаток сейчас — для changed; иначе null. */
+  remainder: string | null;
+}
+
+export interface IApprovalOutcome {
+  accepted: IApprovalAccepted[];
+  rejected: IApprovalRejected[];
+}
+
+export interface IRemainderApprovalItem {
+  employee_id: number;
+  amount: string;
+  net: string;
+  paid: string;
+  approved_at: string;
+  approved_by_name: string | null;
+}
+
+/** Решение по каждой присланной строке — по пересчёту без ворот. */
+export const decideApprovals = (requested: readonly IApprovalRequestRow[], page: IRemainderPage): IApprovalOutcome => {
+  const rows = new Map(page.rows.map(row => [row.employee_id, row]));
+  const outcome: IApprovalOutcome = { accepted: [], rejected: [] };
+  for (const { employee_id: employeeId, remainder: seen } of requested) {
+    const row = rows.get(employeeId);
+    const diag = page.diagnostics.get(employeeId);
+    if (!row || !diag) {
+      outcome.rejected.push({ employee_id: employeeId, reasons: ['not_in_list'], remainder: null });
+    } else if (!row.ready || row.remainder === null || diag.net === null) {
+      outcome.rejected.push({ employee_id: employeeId, reasons: row.reasons, remainder: null });
+    } else if (toCents(row.remainder) <= 0) {
+      outcome.rejected.push({ employee_id: employeeId, reasons: ['not_positive'], remainder: row.remainder });
+    } else if (toCents(row.remainder) !== toCents(seen)) {
+      outcome.rejected.push({ employee_id: employeeId, reasons: ['changed'], remainder: row.remainder });
+    } else {
+      outcome.accepted.push({
+        employee_id: employeeId,
+        amount: centsToAmount(toCents(row.remainder)),
+        net: centsToAmount(toCents(diag.net)),
+        paid: centsToAmount(toCents(diag.paid)),
+      });
+    }
+  }
+  return outcome;
+};
+
+const UPSERT_SQL = `
+  INSERT INTO payroll_remainder_approvals (employee_id, month, amount, net, paid, approved_by, approved_at)
+  SELECT u.employee_id, $1::date, u.amount, u.net, u.paid, $2::uuid, now()
+    FROM unnest($3::int[], $4::numeric[], $5::numeric[], $6::numeric[]) AS u(employee_id, amount, net, paid)
+  ON CONFLICT (employee_id, month) DO UPDATE
+     SET amount = EXCLUDED.amount, net = EXCLUDED.net, paid = EXCLUDED.paid,
+         approved_by = EXCLUDED.approved_by, approved_at = EXCLUDED.approved_at`;
+
+/** «К выплате»: пересчитать присланных и отметить годных (повторная отправка перезаписывает отметку). */
+export const approveRemainders = async (
+  month: string,
+  requested: readonly IApprovalRequestRow[],
+  userId: string,
+): Promise<IApprovalOutcome> => {
+  const ids = requested.map(row => row.employee_id);
+  const page = await listPayrollRemainder(
+    { month, organizationInn: null, employeeIds: ids, afterId: null, limit: ids.length },
+    { requireApproval: false },
+  );
+  const outcome = decideApprovals(requested, page);
+  if (outcome.accepted.length > 0) {
+    await execute(UPSERT_SQL, [
+      `${month}-01`,
+      userId,
+      outcome.accepted.map(row => row.employee_id),
+      outcome.accepted.map(row => row.amount),
+      outcome.accepted.map(row => row.net),
+      outcome.accepted.map(row => row.paid),
+    ]);
+  }
+  return outcome;
+};
+
+/** «Снять с выплаты»: id, с которых отметка снята (без отметки — не в списке). */
+export const revokeRemainderApprovals = async (month: string, employeeIds: readonly number[]): Promise<number[]> => {
+  const rows = await query<{ employee_id: number }>(
+    `DELETE FROM payroll_remainder_approvals WHERE month = $1::date AND employee_id = ANY($2::int[]) RETURNING employee_id`,
+    [`${month}-01`, employeeIds],
+  );
+  return rows.map(row => Number(row.employee_id)).sort((a, b) => a - b);
+};
+
+/** Отметки месяца — пометки «к выплате» / «изменился» под «Остатком» на экране. */
+export const listRemainderApprovals = async (month: string): Promise<IRemainderApprovalItem[]> => {
+  const rows = await query<IRemainderApprovalItem>(
+    `SELECT a.employee_id, a.amount::text AS amount, a.net::text AS net, a.paid::text AS paid,
+            to_char(a.approved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS approved_at,
+            up.full_name AS approved_by_name
+       FROM payroll_remainder_approvals a
+       LEFT JOIN user_profiles up ON up.id = a.approved_by
+      WHERE a.month = $1::date
+      ORDER BY a.employee_id`,
+    [`${month}-01`],
+  );
+  return rows.map(row => ({ ...row, employee_id: Number(row.employee_id) }));
+};

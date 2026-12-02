@@ -1200,7 +1200,9 @@ paths:
       description: |
         То же число, что в «Зарплата → Расчёты»: «Сумма» ФОТ (на руки, минус удержания ФОТ) минус все ведомости 1С месяца
         начисления. Только там, где по нему можно платить (`ready: true`), иначе `remainder: null` и `reasons`. Платить
-        `ready: true` и `remainder > 0`; минус — переплата. Порция считается из одного снимка базы, ответ не кешируется.
+        `ready: true` и `remainder > 0`; минус — переплата. Положительный остаток — только по сотрудникам, которых
+        бухгалтер отправил «К выплате» в «Расчётах» ФОТ и у которых он с тех пор не изменился; иначе `not_approved`.
+        Порция считается из одного снимка базы, ответ не кешируется.
         Порядок, защищающий от двойной оплаты, — API_1C.md, раздел «Остаток к выплате», п. 4. Нужны доступ ключа к таблице
         `employees` и право `allow_payroll_remainder_read`.
       parameters:
@@ -2337,7 +2339,8 @@ components:
             enum: [timesheet_not_closed, dismissed_in_month, brigade_not_fixed, not_worked, hourly, no_terms, no_norm, brigade_output,
                    brigade_no_hours, brigade_error, unknown_amount, no_days, vacation_pay, sick_pay, educational_pay,
                    absence_payout_mismatch, dismissal_payout_pending, to_pay_pending, unmatched_payout,
-                   payout_id_conflict, organization_changed, organization_unknown, organization_not_connected, gph]
+                   payout_id_conflict, organization_changed, organization_unknown, organization_not_connected, gph,
+                   not_approved]
         remainder:
           type: [string, 'null']
           description: Остаток к выплате с копейками (`20000.00`, может быть `0.00` и с минусом); null — не готово.

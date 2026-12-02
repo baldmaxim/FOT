@@ -10,6 +10,9 @@
  * дали бы неверную или повторную выплату: отпуск/больничный без суммы 1С или с суммой «Оплачено» без ведомости,
  * увольнение без ведомости «Увольнения», действующая «ЗП к выплате» ЗУП2 (её снимут «Премии» — остаток вырастет),
  * похожая ведомость без сотрудника, расхождение кода физлица, перевод между организациями, ГПХ.
+ *
+ * Отметка «К выплате» (решение пользователя 02.12.2026, миграция 391): положительный остаток 1С получает, только если
+ * бухгалтер отправил сотрудника с «Расчётов» и с тех пор не изменились ни «Сумма», ни выплаты (approvalGate).
  */
 import type { CalcColumnsIssue } from './payroll-calc-columns.service.js';
 import type { PayrollCalc } from './payroll-calc.service.js';
@@ -24,7 +27,7 @@ export const REMAINDER_REASONS = [
   'no_days', 'vacation_pay', 'sick_pay', 'educational_pay',
   'absence_payout_mismatch', 'dismissal_payout_pending', 'to_pay_pending',
   'unmatched_payout', 'payout_id_conflict', 'organization_changed', 'organization_unknown', 'organization_not_connected',
-  'gph',
+  'gph', 'not_approved',
 ] as const;
 
 export type RemainderReason = typeof REMAINDER_REASONS[number];
@@ -125,6 +128,25 @@ const closedReasons = (
     .map(line => line.amount as string));
   const dismissalPaid = input.payouts.some(payout => payout.method === DISMISSAL_PAYOUT_METHOD && toCents(payout.amount) !== 0);
   if (dismissalCents !== 0 && !dismissalPaid) reasons.add('dismissal_payout_pending');
+};
+
+/** Отметка «К выплате»: «Сумма» и выплаты месяца на экране в момент отправки (NUMERIC текстом). */
+export interface IRemainderApproval {
+  net: string;
+  paid: string;
+}
+
+/**
+ * Ворота «К выплате» для 1С: положительный готовый остаток отдаётся, только если есть отметка и «Сумма» и выплаты с
+ * тех пор те же до копейки; иначе not_approved (изменился — отправить заново). 0,00 и минус — без отметки: платить
+ * нечего, а 0,00 после «Премий» — шаг проверки 1С «мои "Премии" учтены».
+ */
+export const approvalGate = (row: IRemainderRowResult, approval: IRemainderApproval | null): IRemainderRowResult => {
+  if (!row.ready || row.remainder === null || toCents(row.remainder) <= 0) return row;
+  if (approval && row.net !== null && toCents(approval.net) === toCents(row.net) && toCents(approval.paid) === toCents(row.paid)) {
+    return row;
+  }
+  return { ...row, ready: false, reasons: ['not_approved'], remainder: null };
 };
 
 /** Строка «сотрудник × месяц»: готов ли остаток к оплате и сколько. */

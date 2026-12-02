@@ -11,6 +11,9 @@
  *
  * Организация строки — за расчётный месяц: отделы назначений, пересекающих месяц, и отдел увольнения в месяце (нет
  * таких — отдел, по которому строку показывает экран); два разных — organization_changed, ни одного — unknown.
+ *
+ * Отметки «К выплате» (миграция 391) читаются в том же снимке и применяются только для 1С (requireApproval): проверка
+ * при нажатии «К выплате» и сверка скрипта смотрят остаток без них.
  */
 import { query, queryOne, runInReadOnlySnapshot } from '../../config/postgres.js';
 import { getContractorRootId } from '../../config/contractor.js';
@@ -28,8 +31,10 @@ import {
   resolvePayrollArchiveDepartmentId,
 } from './payroll-registry-scope.service.js';
 import {
+  approvalGate,
   matchesUnmatchedLine,
   remainderRow,
+  type IRemainderApproval,
   type IRemainderPayout,
   type IUnmatchedPayoutLine,
   type RemainderReason,
@@ -102,6 +107,14 @@ export interface IUnmatchedPayoutMeta {
   id_fot_1c: number | null;
   amount: string;
   reason: string | null;
+}
+
+export interface IRemainderOptions {
+  /**
+   * true — только метод для 1С: положительный остаток без отметки «К выплате» (или изменившийся после неё) —
+   * not_approved. false — остаток как есть: проверка при нажатии «К выплате», сверка с экраном.
+   */
+  requireApproval: boolean;
 }
 
 export interface IRemainderDiagnostics {
@@ -197,6 +210,11 @@ const PAYOUTS_SQL = `
    GROUP BY l.employee_id, d.id
    ORDER BY l.employee_id, d.doc_date, d.doc_number, d.id`;
 
+const APPROVALS_SQL = `
+  SELECT employee_id, net::text AS net, paid::text AS paid
+    FROM payroll_remainder_approvals
+   WHERE month = $1::date AND employee_id = ANY($2::int[])`;
+
 const UNMATCHED_SQL = `
   SELECT d.doc_guid::text AS doc_guid, d.doc_number, to_char(d.doc_date, 'YYYY-MM-DD') AS doc_date,
          d.payment_method, d.organization_inn, l.full_name_1c, l.person_id_all::text AS person_id_all, l.id_fot_1c,
@@ -232,6 +250,7 @@ const organizationCode = (inn: string | null): string | null => {
  */
 export const listPayrollRemainder = async (
   filters: IRemainderFilters,
+  options: IRemainderOptions,
   metrics?: IPayoutMetrics,
 ): Promise<IRemainderPage> => {
   const orgCode = organizationCode(filters.organizationInn);
@@ -259,6 +278,11 @@ export const listPayrollRemainder = async (
     const terms = await getTermsForPeriod(ids, monthStart, monthEnd);
     const payoutRows = ids.length === 0 ? [] : await query<IPayoutRow>(PAYOUTS_SQL, [ids, [monthStart]]);
     const unmatchedRows = await query<IUnmatchedPayoutMeta>(UNMATCHED_SQL, [monthStart]);
+    const approvals = new Map<number, IRemainderApproval>();
+    if (options.requireApproval && ids.length > 0) {
+      const approvalRows = await query<IRemainderApproval & { employee_id: number }>(APPROVALS_SQL, [monthStart, ids]);
+      for (const row of approvalRows) approvals.set(Number(row.employee_id), { net: row.net, paid: row.paid });
+    }
 
     const payoutsByEmployee = new Map<number, IPayoutRow[]>();
     for (const row of payoutRows) {
@@ -279,7 +303,7 @@ export const listPayrollRemainder = async (
       const payouts = payoutsByEmployee.get(employeeId) ?? [];
       const codes = person.org_codes ?? [];
       const byDocument = payouts.map((payout): IRemainderPayout => ({ method: payout.method, amount: payout.amount }));
-      const result = remainderRow({
+      const computed = remainderRow({
         calc,
         net: columns.net,
         issues: columns.incomplete.flatMap(item => item.reasons),
@@ -292,6 +316,7 @@ export const listPayrollRemainder = async (
         dismissedInMonth: person.dismissed_in_month === true,
         organizationConnected: codes.length !== 1 || REMAINDER_CONNECTED_ORGANIZATIONS.has(codes[0]),
       });
+      const result = options.requireApproval ? approvalGate(computed, approvals.get(employeeId) ?? null) : computed;
       diagnostics.set(employeeId, { net: result.net, paid: result.paid, payouts: byDocument });
       return {
         employee_id: employeeId,

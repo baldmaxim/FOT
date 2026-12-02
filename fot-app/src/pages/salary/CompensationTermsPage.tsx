@@ -18,9 +18,9 @@ import { usePayrollTermsInfiniteList } from '../../hooks/usePayrollTermsInfinite
 import { usePayrollTermsPayouts } from '../../hooks/usePayrollTermsPayouts';
 import { usePayrollExpandedColumns } from '../../hooks/usePayrollExpandedColumns';
 import { usePayrollHiddenColumns } from '../../hooks/usePayrollHiddenColumns';
-import { usePayrollStructureTree } from '../../hooks/useStructure';
-import { useStaffSectionDepartments } from '../../hooks/useStaffSectionDepartments';
-import { filterDepartmentTreeByIds, findDepartmentName } from '../../utils/departmentUtils';
+import { usePayrollRemainderApproval } from '../../hooks/usePayrollRemainderApproval';
+import { usePayrollDepartmentsTree } from '../../hooks/usePayrollDepartmentsTree';
+import { findDepartmentName } from '../../utils/departmentUtils';
 import { payrollAccrualMonths } from '../../utils/payrollAccruals';
 import {
   countActivePayrollColumnFilters,
@@ -49,6 +49,7 @@ import { SearchInput } from '../../components/ui/SearchInput';
 import { PayrollColumnFilterPopover } from '../../components/salary/PayrollColumnFilterPopover';
 import { PayrollColumnsMenu } from '../../components/salary/PayrollColumnsMenu';
 import { PayrollObjectFilterField } from '../../components/salary/PayrollObjectFilterField';
+import { PayrollRemainderApprovalBar, PayrollRemainderApprovalToggle } from '../../components/salary/PayrollRemainderApprovalBar';
 import { PayrollTermsTable } from '../../components/salary/PayrollTermsTable';
 import { DepartmentTreeSelect } from '../../components/staff/DepartmentTreeSelect';
 import styles from './CompensationTermsPage.module.css';
@@ -180,17 +181,8 @@ export const CompensationTermsPage: FC<ICompensationTermsPageProps> = ({
     if (shownPaidMonths !== null) onOpenCardPayouts?.(row, trigger, shownPaidMonths);
   }, [onOpenCardPayouts, shownPaidMonths]);
 
-  const structureTree = usePayrollStructureTree();
-  const sectionDepartments = useStaffSectionDepartments();
-  // Только ветки компаний (СУ-10, СМ, Бригады), как «Все отделы» в «Управлении кадрами»:
-  // «Уволенные», «test», «Допуск Везде» скрыты; подрядчики исключены из списка и так.
-  // Пока id не загрузились или запрос упал — дерево без фильтра, а не пустой список.
-  const departments = useMemo(() => {
-    const tree = structureTree.data?.departments ?? [];
-    const sections = sectionDepartments.data;
-    if (!sections) return tree;
-    return filterDepartmentTreeByIds(tree, new Set([...sections.su10, ...sections.sm, ...sections.brigades]));
-  }, [structureTree.data, sectionDepartments.data]);
+  // Только ветки компаний (СУ-10, СМ, Бригады), как «Все отделы» в «Управлении кадрами».
+  const { structureTree, departments } = usePayrollDepartmentsTree();
 
   const handleOpenFilter = useCallback((column: PayrollSortKey, anchor: HTMLElement) => {
     setOpenFilter({ column, anchor });
@@ -306,6 +298,11 @@ export const CompensationTermsPage: FC<ICompensationTermsPageProps> = ({
     () => (isCalcScreen ? { rows: rowsStatus, calc: calcStatus } : undefined),
     [isCalcScreen, rowsStatus, calcStatus],
   );
+  // «К выплате» (391): выбор строк таблицы за один месяц, когда суммы на экране окончательные (как «Итого»).
+  const approval = usePayrollRemainderApproval({
+    enabled: isCalcScreen, active, months: shownPaidMonths, rows: amountView.viewRows,
+    loaded: rowsStatus === 'ready' && calcStatus === 'ready' && search.trim() === debouncedSearch,
+  });
 
   // Варианты фильтра столбца — по тем же людям, что в строках за выбранные месяцы.
   const columnValuesParams = useMemo<IPayrollColumnValuesParams>(
@@ -375,6 +372,7 @@ export const CompensationTermsPage: FC<ICompensationTermsPageProps> = ({
         )}
         <div className={styles.actions}>
           {actionsExtra}
+          {approval.canEdit && <PayrollRemainderApprovalToggle approval={approval} className={styles.exportButton} />}
           {isCalcScreen && (
             <button
               type="button"
@@ -415,6 +413,8 @@ export const CompensationTermsPage: FC<ICompensationTermsPageProps> = ({
         </div>
       )}
 
+      {approval.selecting && <PayrollRemainderApprovalBar approval={approval} />}
+
       {termsQuery.isPending && <div className={styles.state}>Загрузка…</div>}
       {termsQuery.isError && !data && (
         <div className={styles.stateError}>
@@ -454,6 +454,7 @@ export const CompensationTermsPage: FC<ICompensationTermsPageProps> = ({
             onShowUncounted={isCalcScreen && !tableHiddenColumns.has('calc_net') ? amountState.showUncounted : undefined}
             onHideUncounted={uncountedShown ? amountState.hideUncounted : undefined}
             columnWidthsKey={isCalcScreen ? PAYROLL_CALC_WIDTHS_KEY : undefined}
+            remainderApproval={approval.table}
           />
           <div className={styles.footer}>
             {isFetchNextPageError ? (

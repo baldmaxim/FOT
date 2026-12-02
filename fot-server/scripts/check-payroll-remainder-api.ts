@@ -86,7 +86,8 @@ async function main(): Promise<void> {
   const pageMs: number[] = [];
   do {
     const started = performance.now();
-    const page = await service.listPayrollRemainder({ month, organizationInn, employeeIds: null, afterId, limit });
+    // Без отметок «К выплате»: сверяется сам остаток (с ними положительный без отметки был бы not_approved).
+    const page = await service.listPayrollRemainder({ month, organizationInn, employeeIds: null, afterId, limit }, { requireApproval: false });
     pageMs.push(Math.round(performance.now() - started));
     for (const line of page.unmatched) {
       unmatched.set(`${line.doc_guid}|${line.full_name_1c}|${line.amount}`, {

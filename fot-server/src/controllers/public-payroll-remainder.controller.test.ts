@@ -81,7 +81,7 @@ describe('public-payroll-remainder.controller', () => {
     }), res);
     expect(listPayrollRemainder).toHaveBeenCalledWith({
       month: '2026-10', organizationInn: '7736255508', employeeIds: [6112, 6200], afterId: 100, limit: 500,
-    });
+    }, { requireApproval: true });
     expect(res.headers['Cache-Control']).toBe('no-store');
     expect(res.payload).toEqual({
       success: true,
@@ -93,7 +93,7 @@ describe('public-payroll-remainder.controller', () => {
     await publicPayrollRemainderController.list(makeReq({ month: '2026-09' }), defaults);
     expect(listPayrollRemainder).toHaveBeenLastCalledWith({
       month: '2026-09', organizationInn: null, employeeIds: null, afterId: null, limit: 200,
-    });
+    }, { requireApproval: true });
   });
 
   it.each([

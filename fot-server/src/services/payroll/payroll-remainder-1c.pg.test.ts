@@ -6,8 +6,9 @@ import type { Pool } from 'pg';
 // «Остаток к выплате» для 1С на настоящем PostgreSQL: состав (подрядчик, «не выгружать в 1С», не работавший в месяце,
 // уволенный с ведомостью), организация за месяц (перевод СУ-10 → СМ), фильтры и порции, ведомости месяца начисления
 // (перенос строки), «ЗП к выплате», похожая ведомость без сотрудника; сквозной «прочитать → «Премии» по API →
-// перечитать = 0,00» и повтор той же ведомости; один снимок БД на порцию. Расчёт ФОТ замокан (его правила — свои
-// тесты), postgres.js — настоящий (снимок). Запускается только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД.
+// перечитать = 0,00» и повтор той же ведомости; один снимок БД на порцию; «К выплате» (391): отправка, ворота для 1С,
+// аванс после отправки, снятие, «Премии» после отправки. Расчёт ФОТ замокан (его правила — свои тесты), postgres.js —
+// настоящий (снимок). Запускается только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД.
 
 const PG_URL = process.env.FOT_TEST_PG_URL;
 vi.hoisted(() => {
@@ -54,6 +55,7 @@ import { closeDb } from '../../config/postgres.js';
 import { getPayoutForEmployees, type IPayrollCalcClosed } from './payroll-calc.service.js';
 import { applyPayoutsApi } from './payroll-1c-payouts.api.service.js';
 import { listPayrollRemainder, type IRemainderFilters } from './payroll-remainder-1c.service.js';
+import { approveRemainders, listRemainderApprovals, revokeRemainderApprovals } from './payroll-remainder-approvals.service.js';
 
 const read = (name: string) => readFileSync(fileURLToPath(new URL(`../../../../docs/migrations/${name}`, import.meta.url)), 'utf8');
 let raw: Pool | null = null;
@@ -100,16 +102,18 @@ const closedCalc = (net: string): IPayrollCalcClosed => ({
 const filters = (over: Partial<IRemainderFilters> = {}): IRemainderFilters => ({
   month: '2026-10', organizationInn: null, employeeIds: null, afterId: null, limit: 200, ...over,
 });
-const byId = async (over: Partial<IRemainderFilters> = {}) => {
-  const page = await listPayrollRemainder(filters(over));
+const NO_GATE = { requireApproval: false };
+const byId = async (over: Partial<IRemainderFilters> = {}, requireApproval = false) => {
+  const page = await listPayrollRemainder(filters(over), { requireApproval });
   return new Map(page.rows.map(row => [row.employee_id, row]));
 };
+const USER = 'b0000000-0000-4000-8000-000000000000';
 
 describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
   beforeAll(async () => {
     const { Pool: PgPool } = await import('pg');
     raw = new PgPool({ connectionString: PG_URL, max: 3 });
-    await sql(`DROP TABLE IF EXISTS payroll_1c_payout_to_pay_superseded, payroll_1c_payout_api_states, payroll_1c_payout_api_batches,
+    await sql(`DROP TABLE IF EXISTS payroll_remainder_approvals, payroll_1c_payout_to_pay_superseded, payroll_1c_payout_api_states, payroll_1c_payout_api_batches,
                  payroll_1c_payout_imports, payroll_1c_payout_lines, payroll_1c_payout_documents, employee_hr_profiles,
                  employee_assignments, employee_dismissal_events, payroll_paid_amounts, skud_daily_summary,
                  attendance_adjustments, employees, org_departments, user_profiles, data_api_keys, schema_migrations CASCADE`);
@@ -124,7 +128,7 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
     await sql(`CREATE TABLE employees (id int PRIMARY KEY, full_name text, last_name text, first_name text,
                  employment_status text NOT NULL DEFAULT 'active', is_archived boolean NOT NULL DEFAULT false,
                  org_department_id uuid, hire_date date, dismissal_date date, excluded_from_1c boolean NOT NULL DEFAULT false)`);
-    await sql('CREATE TABLE user_profiles (id uuid PRIMARY KEY)');
+    await sql('CREATE TABLE user_profiles (id uuid PRIMARY KEY, full_name text)');
     await sql('CREATE TABLE data_api_keys (id uuid PRIMARY KEY)');
     await sql('CREATE TABLE employee_hr_profiles (employee_id int PRIMARY KEY, passdesk_id_all uuid)');
     await sql('CREATE TABLE employee_assignments (employee_id int, org_department_id uuid, effective_from date NOT NULL, effective_to date)');
@@ -134,10 +138,12 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
     await sql('CREATE TABLE skud_daily_summary (employee_id int, date date, total_minutes int)');
     await sql('CREATE TABLE attendance_adjustments (employee_id int, work_date date)');
     for (const name of ['328_payroll_1c_payouts.sql', '366_payroll_1c_payouts_sm_inn.sql', '367_payroll_payouts_brigade_sheet.sql',
-      '379_payroll_1c_payouts_api.sql', '388_payroll_1c_payouts_manual_edit.sql', '389_payroll_1c_payout_lines_added.sql']) {
+      '379_payroll_1c_payouts_api.sql', '388_payroll_1c_payouts_manual_edit.sql', '389_payroll_1c_payout_lines_added.sql',
+      '391_payroll_remainder_approvals.sql']) {
       await sql(read(name));
     }
 
+    await sql(`INSERT INTO user_profiles (id, full_name) VALUES ($1, 'Бухгалтер Ведомостей')`, [USER]);
     await sql(`INSERT INTO org_departments (id, parent_id, name, kind) VALUES
       ($1, NULL, 'Объект', 'object'), ($2, $1, '(СУ-10) ООО СУ-10', NULL), ($3, $1, '(СМ) Служба Механизации', NULL),
       ($4, $2, 'Отдел СУ-10', NULL), ($5, $3, 'Отдел СМ', NULL), ($6, $1, 'Подрядные организации', NULL),
@@ -209,7 +215,7 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
   });
 
   it('состав, организация месяца, причины, ведомости месяца начисления, строки без сотрудника', async () => {
-    const page = await listPayrollRemainder(filters());
+    const page = await listPayrollRemainder(filters(), NO_GATE);
     expect(page.rows.map(row => row.employee_id)).toEqual([1, 2, 5, 7, 8, 9, 10]);
     expect(getPayoutForEmployees).toHaveBeenLastCalledWith([1, 2, 5, 7, 8, 9, 10], '2026-10', null, undefined, { fixBrigades: false, strictSources: true });
     const rows = new Map(page.rows.map(row => [row.employee_id, row]));
@@ -241,13 +247,13 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
   it('фильтры: организация, порции по ID_FOT, перепроверка по employee_ids', async () => {
     expect([...(await byId({ organizationInn: INN_SM })).keys()]).toEqual([2, 10]);
     expect([...(await byId({ organizationInn: INN_SU10 })).keys()]).toEqual([1, 2, 5, 7, 8, 9]);
-    const first = await listPayrollRemainder(filters({ limit: 2 }));
+    const first = await listPayrollRemainder(filters({ limit: 2 }), NO_GATE);
     expect([first.rows.map(row => row.employee_id), first.nextAfterId]).toEqual([[1, 2], 2]);
-    const second = await listPayrollRemainder(filters({ limit: 2, afterId: 2 }));
+    const second = await listPayrollRemainder(filters({ limit: 2, afterId: 2 }), NO_GATE);
     expect([second.rows.map(row => row.employee_id), second.nextAfterId]).toEqual([[5, 7], 7]);
-    const recheck = await listPayrollRemainder(filters({ employeeIds: [8, 1, 3, 6], limit: 1 }));
+    const recheck = await listPayrollRemainder(filters({ employeeIds: [8, 1, 3, 6], limit: 1 }), NO_GATE);
     expect([recheck.rows.map(row => row.employee_id), recheck.nextAfterId]).toEqual([[1, 8], null]);
-    await expect(listPayrollRemainder(filters({ organizationInn: '1234567890' }))).rejects.toMatchObject({ code: 'invalid_filter' });
+    await expect(listPayrollRemainder(filters({ organizationInn: '1234567890' }), NO_GATE)).rejects.toMatchObject({ code: 'invalid_filter' });
   });
 
   it('один снимок на порцию: ведомость, записанная во время расчёта, войдёт только в следующее чтение', async () => {
@@ -265,14 +271,56 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
     await sql(`DELETE FROM payroll_1c_payout_documents WHERE doc_guid = '77777777-7777-4777-8777-777777777777'`);
   });
 
+  it('«К выплате»: без отметки 1С не видит остаток; отметка — видит; аванс после неё или снятие — опять нет', async () => {
+    const G_AV2 = '88888888-8888-4888-8888-888888888888';
+    expect((await byId({ employeeIds: [1] }, true)).get(1)).toMatchObject({ ready: false, reasons: ['not_approved'], remainder: null });
+    // Экран показал другое число — не отмечается; не готовые и не из списка — со своими причинами.
+    const stale = await approveRemainders('2026-10', [
+      { employee_id: 1, remainder: '68000.00' }, { employee_id: 8, remainder: '20000.00' }, { employee_id: 3, remainder: '100.00' },
+    ], USER);
+    expect(stale).toEqual({ accepted: [], rejected: [
+      { employee_id: 1, reasons: ['changed'], remainder: '69000.00' },
+      { employee_id: 8, reasons: ['to_pay_pending'], remainder: null },
+      { employee_id: 3, reasons: ['not_in_list'], remainder: null },
+    ] });
+    expect(await listRemainderApprovals('2026-10')).toEqual([]);
+
+    const done = await approveRemainders('2026-10', [{ employee_id: 1, remainder: '69000.00' }], USER);
+    expect(done.accepted).toEqual([{ employee_id: 1, amount: '69000.00', net: '120000.00', paid: '51000.00' }]);
+    expect(await listRemainderApprovals('2026-10')).toEqual([expect.objectContaining({
+      employee_id: 1, amount: '69000.00', net: '120000.00', paid: '51000.00', approved_by_name: 'Бухгалтер Ведомостей',
+    })]);
+    expect((await byId({ employeeIds: [1] }, true)).get(1)).toMatchObject({ ready: true, reasons: [], remainder: '69000.00' });
+
+    // Аванс после отправки (ведомость из файла: её можно удалить в конце) — остаток другой, 1С его не получит, пока не
+    // отправят заново.
+    const [advance] = await sql(`INSERT INTO payroll_1c_payout_documents (doc_guid, doc_number, doc_date, period_month, payment_method,
+                                   organization_inn, total_amount, content_hash, revision, origin)
+                                 VALUES ($1, '0000-003100', '2026-10-25', '2026-10-01', 'Аванс', $2, 9000, $3, 1, 'file')
+                                 RETURNING id`, [G_AV2, INN_SU10, 'f'.repeat(64)]);
+    await sql(`INSERT INTO payroll_1c_payout_lines (document_id, line_no, line_key, full_name_1c, amount, employee_id, resolution,
+                 resolution_reason) VALUES ($1, 1, 'k1c', 'Иванов Иван Иванович', 9000, 1, 'confirmed', 'файл')`, [advance.id]);
+    expect((await byId({ employeeIds: [1] }, true)).get(1)).toMatchObject({ ready: false, reasons: ['not_approved'], remainder: null });
+    await approveRemainders('2026-10', [{ employee_id: 1, remainder: '60000.00' }], USER);
+    expect((await byId({ employeeIds: [1] }, true)).get(1)).toMatchObject({ ready: true, remainder: '60000.00' });
+
+    // Снять с выплаты — снова not_approved; повторное снятие ничего не снимает.
+    expect(await revokeRemainderApprovals('2026-10', [1, 2])).toEqual([1]);
+    expect(await revokeRemainderApprovals('2026-10', [1])).toEqual([]);
+    expect((await byId({ employeeIds: [1] }, true)).get(1)).toMatchObject({ reasons: ['not_approved'] });
+    await sql(`DELETE FROM payroll_1c_payout_documents WHERE doc_guid = $1`, [G_AV2]);
+  });
+
   it('сквозной: остаток → «Премии» по API → 0,00; повтор той же ведомости ничего не удваивает', async () => {
-    const before = (await byId({ employeeIds: [1] })).get(1)!;
+    expect((await approveRemainders('2026-10', [{ employee_id: 1, remainder: '69000.00' }], USER)).accepted).toHaveLength(1);
+    const before = (await byId({ employeeIds: [1] }, true)).get(1)!;
     expect(before.remainder).toBe('69000.00');
     const premium = xml(xmlDoc({ guid: G_PR, version: 1, number: '0000-003283', method: 'Премии', day: 30, lines: [
       { name: 'Иванов Иван Иванович', amount: before.remainder!, idFot: 1 },
     ] }));
     expect((await post(premium)).map(result => result.action)).toEqual(['new']);
-    const after = (await byId({ employeeIds: [1] })).get(1)!;
+    // Как читает 1С (с воротами): выплаты уже другие, но 0,00 отдаётся — проверка «мои "Премии" учтены».
+    const after = (await byId({ employeeIds: [1] }, true)).get(1)!;
     expect(after).toMatchObject({ ready: true, remainder: '0.00' });
     expect(after.counted_payouts).toContainEqual({
       doc_guid: G_PR, doc_version: 1, doc_number: '0000-003283', doc_date: '2026-10-30', amount: '69000.00',

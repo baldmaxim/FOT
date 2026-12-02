@@ -1,0 +1,120 @@
+/*
+ * «К выплате» на «Расчётах»: панель режима выбора над таблицей и окна подтверждения и итога.
+ * Mobile-first: на телефоне текст над кнопками, кнопки во всю ширину; с 768px — в одну строку.
+ */
+.bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--primary);
+  border-radius: var(--radius-sm);
+  background: var(--accent-muted);
+}
+
+.info {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.info strong { font-variant-numeric: tabular-nums; }
+.hint { color: var(--text-secondary); }
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.primary,
+.secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: var(--radius-sm);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.15s ease-out, border-color 0.15s ease-out;
+}
+.primary { border: 1px solid var(--primary); background: var(--primary); color: #fff; }
+.primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
+.secondary { border: 1px solid var(--border); background: var(--surface); color: var(--text-primary); }
+.secondary:hover:not(:disabled) { border-color: var(--text-tertiary); }
+.primary:focus-visible,
+.secondary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.primary:disabled,
+.secondary:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* Окна подтверждения и итога: по содержимому, не выше экрана. */
+.dialog {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 560px;
+  max-height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-xl);
+  font-family: var(--font-primary);
+}
+
+.lead { margin: 0 0 8px; font-size: 14px; color: var(--text-primary); }
+.lead strong { font-variant-numeric: tabular-nums; }
+.note { margin: 0 0 8px; font-size: 13px; line-height: 1.45; color: var(--text-secondary); }
+.error { margin: 0 0 8px; font-size: 13px; line-height: 1.45; color: var(--error); }
+
+.rejected {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  border-top: 1px solid var(--border);
+}
+.rejected li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+.rejectedName { color: var(--text-primary); font-weight: 500; }
+.rejectedReason { color: var(--text-secondary); overflow-wrap: anywhere; }
+
+.dialogActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+.dialogActions .primary,
+.dialogActions .secondary { flex: 0 1 auto; min-width: 120px; }
+
+@media (min-width: 768px) {
+  .bar {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .actions { flex-wrap: nowrap; flex-shrink: 0; }
+  .primary,
+  .secondary { flex: 0 0 auto; min-height: 36px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .primary,
+  .secondary { transition: none; }
+}

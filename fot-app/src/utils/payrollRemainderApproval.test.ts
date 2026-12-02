@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+
+import type { IPayrollCalcColumns, IPayrollTermsRow } from '../services/payrollService';
+import type { IRemainderApproval } from '../services/payrollRemainderApprovalsService';
+import {
+  chunkRows,
+  remainderApprovalMark,
+  remainderReasonsText,
+  summarizeApprovalSelection,
+} from './payrollRemainderApproval';
+
+const row = (employeeId: number, net: string | null, paid: string[] = [], over: Partial<IPayrollTermsRow> = {}): IPayrollTermsRow => ({
+  employee_id: employeeId,
+  full_name: `Сотрудник ${employeeId}`,
+  calc: { net } as IPayrollCalcColumns,
+  card_payouts_by_method: paid.map((amount, index) => ({ method: `Вид ${index}`, amount })),
+  ...over,
+} as IPayrollTermsRow);
+
+const approval = (employeeId: number, amount: string, net: string, paid: string): IRemainderApproval => ({
+  employee_id: employeeId, amount, net, paid, approved_at: '2026-12-02T10:00:00Z', approved_by_name: null,
+});
+
+describe('remainderApprovalMark', () => {
+  it('тот же остаток и «Сумма» — к выплате; иначе — изменился', () => {
+    expect(remainderApprovalMark(row(1, '120000.00', ['50000.00']), approval(1, '70000.00', '120000.00', '50000.00'))).toBe('approved');
+    expect(remainderApprovalMark(row(1, '120000.00', ['50000.00', '9000.00']), approval(1, '70000.00', '120000.00', '50000.00')))
+      .toBe('changed');
+    expect(remainderApprovalMark(row(1, '121000.00', ['51000.00']), approval(1, '70000.00', '120000.00', '50000.00'))).toBe('changed');
+  });
+
+  it('без отметки, 0,00 после «Премий», минус, не посчитан — без пометки', () => {
+    const sent = approval(1, '70000.00', '120000.00', '50000.00');
+    expect(remainderApprovalMark(row(1, '120000.00', ['50000.00']), undefined)).toBeNull();
+    expect(remainderApprovalMark(row(1, '120000.00', ['50000.00', '70000.00']), sent)).toBeNull();
+    expect(remainderApprovalMark(row(1, '120000.00', ['130000.00']), sent)).toBeNull();
+    expect(remainderApprovalMark(row(1, null), sent)).toBeNull();
+    expect(remainderApprovalMark(row(1, '120000.00', [], { calc_status: 'pending' }), sent)).toBeNull();
+  });
+});
+
+describe('summarizeApprovalSelection', () => {
+  const rows = [
+    row(1, '100.10', ['50.00']),
+    row(2, '200.00'),
+    row(3, '10.00', ['10.00']),
+    row(4, null),
+    row(5, '300.00', ['100.00']),
+    row(6, '999.00'),
+  ];
+
+  it('к отправке — выбранные с остатком > 0, кроме уже отправленных; снять — выбранные с отметкой', () => {
+    const approvals = new Map([
+      [5, approval(5, '200.00', '300.00', '100.00')],
+      [3, approval(3, '5.00', '10.00', '5.00')],
+    ]);
+    expect(summarizeApprovalSelection(rows, new Set([1, 2, 3, 4, 5, 99]), approvals)).toEqual({
+      send: [{ employee_id: 1, remainder: '50.10' }, { employee_id: 2, remainder: '200.00' }],
+      sendTotal: '250.10',
+      skipped: 2,
+      alreadyApproved: 1,
+      approvedIds: [3, 5],
+    });
+  });
+
+  it('ничего не выбрано — пусто', () => {
+    expect(summarizeApprovalSelection(rows, new Set(), new Map())).toEqual({
+      send: [], sendTotal: '0.00', skipped: 0, alreadyApproved: 0, approvedIds: [],
+    });
+  });
+});
+
+describe('причины и порции', () => {
+  it('коды словами, у changed — остаток сейчас', () => {
+    expect(remainderReasonsText(['timesheet_not_closed', 'gph'], null)).toBe('табель месяца не закрыт; договор ГПХ');
+    expect(remainderReasonsText(['changed'], '1234.50')).toMatch(/^остаток изменился — обновите страницу и проверьте: сейчас 1\s234,50 ₽$/);
+    expect(remainderReasonsText(['new_code'], null)).toBe('new_code');
+  });
+
+  it('порции по размеру', () => {
+    expect(chunkRows([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]);
+    expect(chunkRows([], 100)).toEqual([]);
+  });
+});

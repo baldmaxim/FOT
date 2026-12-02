@@ -41,6 +41,7 @@ import { ColumnResizeHandle } from '../ui/ColumnResizeHandle';
 import { TableSortHeader } from '../ui/TableSortHeader';
 import { PayrollAccrualsText } from './PayrollAccrualsText';
 import { PayrollCalcCell } from './PayrollCalcCell';
+import { PayrollNumCell, PayrollNumHeadCell, type IPayrollRemainderApprovalView } from './PayrollSelectCells';
 import { PayrollSortHeader } from './PayrollSortHeader';
 import { PayrollSubColumnCell } from './PayrollSubColumnCell';
 import { PayrollTotalsRow } from './PayrollTotalsRow';
@@ -90,6 +91,8 @@ interface IPayrollTermsTableProps {
   onHideUncounted?: () => void;
   /** Передан — ширина столбцов меняется, как в Excel («Расчёты»), и запоминается по этому ключу. */
   columnWidthsKey?: string;
+  /** «Расчёты», «К выплате»: галочки в «№» в режиме выбора и пометки под «Остатком к выплате». */
+  remainderApproval?: IPayrollRemainderApprovalView;
 }
 
 /** Оценка до измерения: строка в одну линию ≈ 36px, переносы подразделения/должности — выше. */
@@ -130,6 +133,7 @@ export const PayrollTermsTable: FC<IPayrollTermsTableProps> = memo(({
   onShowUncounted,
   onHideUncounted,
   columnWidthsKey,
+  remainderApproval,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const accrualPeriodShort = useMemo(() => formatAccrualPeriodShort(accrualMonths), [accrualMonths]);
@@ -379,6 +383,7 @@ export const PayrollTermsTable: FC<IPayrollTermsTableProps> = memo(({
             row={row}
             className={groupClasses.get(column)?.cell}
             onOpenCardPayouts={column === 'card_payouts' ? onOpenCardPayouts : undefined}
+            remainderMark={column === 'calc_remainder' ? remainderApproval?.marks.get(row.employee_id) : undefined}
           />
         );
     }
@@ -401,7 +406,7 @@ export const PayrollTermsTable: FC<IPayrollTermsTableProps> = memo(({
         </colgroup>
         <thead>
           <tr>
-            <th className={`${styles.stickyNum} ${styles.cellNum}`}>№</th>
+            <PayrollNumHeadCell selection={remainderApproval?.selection ?? null} />
             {renderSortHeader('name', 'Сотрудник', styles.stickyName)}
             {tableColumns.map(entry => (entry.kind === 'column' ? renderHeader(entry.column) : renderSubHeader(entry.key, entry.sub)))}
           </tr>
@@ -448,7 +453,7 @@ export const PayrollTermsTable: FC<IPayrollTermsTableProps> = memo(({
                       }
                     }}
                   >
-                    <td className={`${styles.stickyNum} ${styles.cellNum}`}>{item.index + 1}</td>
+                    <PayrollNumCell index={item.index} row={row} selection={remainderApproval?.selection ?? null} />
                     <td className={`${styles.stickyName} ${styles.cellName}`}>
                       <span className={styles.clamp2}>{row.full_name ?? '—'}</span>
                       {isPayrollGphRow(row) && (

@@ -1,0 +1,124 @@
+import type { IPayrollTermsRow } from '../services/payrollService';
+import type { IRemainderApproval, IRemainderApprovalRequestRow } from '../services/payrollRemainderApprovalsService';
+import { calcRemainderAmount } from './payrollCalcColumns';
+import { formatPaidAmount } from './payrollPaid';
+
+/**
+ * «К выплате» на «Расчётах» (миграция 391): пометки под «Остатком к выплате», что уйдёт при отправке, причины отказа
+ * словами. Остаток экрана — calcRemainderAmount (тот же, что у 1С по готовым строкам); окончательно решает сервер.
+ */
+
+/** approved — 1С получит этот остаток; changed — после отправки он изменился, 1С его не получит. */
+export type RemainderApprovalMark = 'approved' | 'changed';
+
+export const REMAINDER_APPROVAL_MARK_LABELS: Record<RemainderApprovalMark, string> = {
+  approved: 'к выплате',
+  changed: 'изменился — отправьте заново',
+};
+
+const cents = (amount: string): number => Math.round(Number(amount) * 100);
+
+/**
+ * Пометка строки: отметка есть, а остаток на экране больше нуля — совпадает ли он с отправленным («Сумма» и остаток
+ * те же — значит, и выплаты те же). 0,00 и минус — без пометки: после «Премий» платить уже нечего.
+ */
+export const remainderApprovalMark = (
+  row: IPayrollTermsRow,
+  approval: IRemainderApproval | undefined,
+): RemainderApprovalMark | null => {
+  if (!approval || row.calc_status) return null;
+  const remainder = calcRemainderAmount(row);
+  const net = row.calc?.net;
+  if (remainder === null || net === null || net === undefined || cents(remainder) <= 0) return null;
+  return cents(net) === cents(approval.net) && cents(remainder) === cents(approval.amount) ? 'approved' : 'changed';
+};
+
+export interface IApprovalSelectionSummary {
+  /** К отправке: выбранные с посчитанным остатком больше нуля, кроме уже отправленных с тем же остатком. */
+  send: IRemainderApprovalRequestRow[];
+  /** Их сумма, NUMERIC строкой. */
+  sendTotal: string;
+  /** Выбраны, но остатка к выплате нет (0,00, минус, не посчитан) — не отправляются. */
+  skipped: number;
+  /** Уже «к выплате» с тем же остатком — повторно не отправляются. */
+  alreadyApproved: number;
+  /** Выбранные с отметкой — их можно снять с выплаты. */
+  approvedIds: number[];
+}
+
+/** Что сделают кнопки панели для выбранных строк (только тех, что сейчас в таблице). */
+export const summarizeApprovalSelection = (
+  rows: readonly IPayrollTermsRow[],
+  selected: ReadonlySet<number>,
+  approvals: ReadonlyMap<number, IRemainderApproval>,
+): IApprovalSelectionSummary => {
+  const send: IRemainderApprovalRequestRow[] = [];
+  const approvedIds: number[] = [];
+  let total = 0;
+  let skipped = 0;
+  let alreadyApproved = 0;
+  for (const row of rows) {
+    if (!selected.has(row.employee_id)) continue;
+    const approval = approvals.get(row.employee_id);
+    if (approval) approvedIds.push(row.employee_id);
+    const remainder = row.calc_status ? null : calcRemainderAmount(row);
+    if (remainder === null || cents(remainder) <= 0) {
+      skipped += 1;
+      continue;
+    }
+    if (remainderApprovalMark(row, approval) === 'approved') {
+      alreadyApproved += 1;
+      continue;
+    }
+    send.push({ employee_id: row.employee_id, remainder });
+    total += cents(remainder);
+  }
+  return { send, sendTotal: (total / 100).toFixed(2), skipped, alreadyApproved, approvedIds };
+};
+
+/** Причины отказа сервера — словами (коды — API_1C.md «Остаток к выплате» и сервис отметок). */
+export const REMAINDER_REASON_LABELS: Record<string, string> = {
+  timesheet_not_closed: 'табель месяца не закрыт',
+  dismissed_in_month: 'уволен в месяце — расчёт ведомостью «Увольнения»',
+  brigade_not_fixed: 'доли бригады не зафиксированы',
+  not_worked: 'в месяце не работал',
+  hourly: 'почасовая ставка без часов',
+  no_terms: 'нет условий оплаты',
+  no_norm: 'нет нормы',
+  brigade_output: 'выработка бригады не внесена',
+  brigade_no_hours: 'у бригады нет часов',
+  brigade_error: 'ошибка расчёта бригады',
+  unknown_amount: 'сумма не посчитана',
+  no_days: 'в табеле нет дней',
+  vacation_pay: 'нет отпускных из 1С',
+  sick_pay: 'нет больничных из 1С',
+  educational_pay: 'нет оплаты учебного отпуска из 1С',
+  absence_payout_mismatch: 'отпускные или больничные не равны ведомостям 1С',
+  dismissal_payout_pending: 'нет ведомости «Увольнения»',
+  to_pay_pending: 'действует «ЗП к выплате» ЗУП2',
+  unmatched_payout: 'есть похожая ведомость без сотрудника',
+  payout_id_conflict: 'в ведомости код физлица другого человека',
+  organization_changed: 'в месяце работал и в СУ-10, и в СМ',
+  organization_unknown: 'организация не определена',
+  organization_not_connected: 'СМ пока не подключена к выплате',
+  gph: 'договор ГПХ',
+  not_approved: 'не отправлен',
+  changed: 'остаток изменился — обновите страницу и проверьте',
+  not_positive: 'остатка к выплате нет',
+  not_in_list: 'не выгружается в 1С (подрядчик, «не выгружать в 1С» или не работал)',
+};
+
+/** Причины строки словами; у changed — какой остаток сейчас. */
+export const remainderReasonsText = (reasons: readonly string[], remainder: string | null): string => reasons
+  .map(reason => {
+    const label = REMAINDER_REASON_LABELS[reason] ?? reason;
+    return reason === 'changed' && remainder !== null ? `${label}: сейчас ${formatPaidAmount(Number(remainder))} ₽` : label;
+  })
+  .join('; ');
+
+/** Порции по size — отправка идёт по очереди. */
+export const chunkRows = <T>(items: readonly T[], size: number): T[][] => {
+  const chunks: T[][] = [];
+  for (let index = 0; index < items.length; index += size) chunks.push(items.slice(index, index + size));
+  return chunks;
+};
