@@ -190,29 +190,14 @@ export const paidMonthOptions = (windowMonths: readonly string[], paidMonths: Re
   paidMonths ? windowMonths.filter(month => paidMonths.has(month)) : [...windowMonths]
 );
 
-/**
- * Месяц «Оплачено» по умолчанию: последний с суммами раньше текущего (текущий ещё не закрыт); раньше текущего
- * сумм нет — последний с суммами (данные только за текущий — текущий). Сумм нет или ещё грузятся — прошлый месяц.
- * Так умолчание и «Очистить» указывают на доступный месяц, если он есть.
- */
-export const defaultPaidMonth = (
-  options: readonly string[],
-  paidMonths: ReadonlySet<string> | null,
-  currentMonth: string,
-): string => {
-  const previous = shiftMonth(currentMonth, -1);
-  if (!paidMonths) return previous;
-  return options.filter(month => month < currentMonth).at(-1) ?? options.at(-1) ?? previous;
-};
-
 /** Сколько прошлых месяцев «Расчёты» дают выбрать без сумм 1С: у них — расчёт ФОТ по закрытому табелю. */
 export const CALC_RECENT_MONTHS = 6;
 
 /**
  * Месяцы выбора «Расчётов» (столбцы по расчёту ФОТ и из 1С). Допустимы месяцы «Оплачено», месяцы ведомостей в банк,
  * CALC_RECENT_MONTHS прошлых и текущий (ФОТ — предварительно по табелю на вчера, решение 28.10.2026); по умолчанию —
- * по «Оплачено», как прежде (на нём и «Свод»). paidMonths = null —
- * месяцы 1С ещё грузятся: допустимо всё окно, выбор не блокируется. payoutMonths = null — ведомостей нет или не
+ * прошлый месяц, и у таблицы, и у «Свода» (02.12.2026: раньше — последний с «Оплачено» из 1С, а он отстаёт на месяцы).
+ * paidMonths = null — месяцы 1С ещё грузятся: допустимо всё окно, выбор не блокируется. payoutMonths = null — ведомостей нет или не
  * загрузились.
  */
 export const calcMonthsSelection = (input: {
@@ -229,7 +214,8 @@ export const calcMonthsSelection = (input: {
   return {
     options: paidMonthOptions(allMonths, selectable),
     selectable,
-    defaultMonth: defaultPaidMonth(paidMonthOptions(allMonths, paid), paid, input.currentMonth),
+    // Прошлый месяц всегда среди recent — выбирается и без сумм 1С.
+    defaultMonth: shiftMonth(input.currentMonth, -1),
   };
 };
 

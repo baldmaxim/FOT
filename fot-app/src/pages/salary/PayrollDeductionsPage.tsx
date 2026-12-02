@@ -130,7 +130,7 @@ export const PayrollDeductionsPage: FC<IPayrollDeductionsPageProps> = ({
     paidMonths: monthsQuery.data ?? null,
     payoutMonths: payoutMonthsQuery.data ?? null,
   }), [currentMonth, monthsQuery.data, payoutMonthsQuery.data]);
-  // Не выбирали — последний закрытый месяц с «Оплачено» (пока грузится — прошлый). Выбранный до загрузки
+  // Не выбирали — прошлый месяц. Выбранный до загрузки
   // недопустимый месяц после неё отбрасывается. Суммы таблицы — за те же месяцы.
   const [chosenMonths, setChosenMonths] = useState<string[] | null>(initialMonths ?? null);
   const summaryMonths = useMemo(

@@ -55,6 +55,13 @@
 .primary:disabled,
 .secondary:disabled { opacity: 0.5; cursor: not-allowed; }
 
+/*
+ * «К выплате» в панели «Расчётов», пока идёт выбор: залита, как активная вкладка, — видно, что нажата. Двойной класс —
+ * сильнее стиля кнопок панели из другого модуля при любом порядке загрузки CSS.
+ */
+.toggleOn.toggleOn { border-color: var(--primary); background: var(--primary); color: #fff; }
+.toggleOn.toggleOn:hover:not(:disabled) { border-color: var(--primary-hover); background: var(--primary-hover); }
+
 /* Окна подтверждения и итога: по содержимому, не выше экрана. */
 .dialog {
   box-sizing: border-box;

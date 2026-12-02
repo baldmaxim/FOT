@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import {
   calcMonthsSelection,
-  defaultPaidMonth,
   effectivePaidMonths,
   formatAsOfDay,
   formatPaidAmount,
@@ -383,21 +382,6 @@ describe('выбор месяцев «Оплачено» в карточке', (
     expect(paidMonthOptions(WINDOW, new Set())).toEqual([]);
   });
 
-  it('по умолчанию — последний месяц с суммами раньше текущего, иначе прошлый', () => {
-    const paid = new Set(['2026-07', '2026-08']);
-    expect(defaultPaidMonth(paidMonthOptions(WINDOW, paid), paid, '2026-10')).toBe('2026-08');
-    // Суммы за текущий месяц не делают его умолчанием: он ещё не закрыт.
-    const withCurrent = new Set(['2026-08', '2026-10']);
-    expect(defaultPaidMonth(paidMonthOptions(WINDOW, withCurrent), withCurrent, '2026-10')).toBe('2026-08');
-    expect(defaultPaidMonth(WINDOW, null, '2026-10')).toBe('2026-09');
-    expect(defaultPaidMonth([], new Set(), '2026-10')).toBe('2026-09');
-  });
-
-  it('суммы только за текущий месяц — умолчание он, а не пустой прошлый', () => {
-    const onlyCurrent = new Set(['2026-10']);
-    expect(defaultPaidMonth(paidMonthOptions(WINDOW, onlyCurrent), onlyCurrent, '2026-10')).toBe('2026-10');
-  });
-
   it('старые месяцы с суммами за окном — доступны («Расчёты»: окно ∪ месяцы с суммами)', () => {
     const paid = new Set(['2025-03', '2026-08']);
     const candidates = [...new Set([...WINDOW, ...paid])].sort();
@@ -430,11 +414,12 @@ describe('месяцы «Расчётов»: 1С, расчёт ФОТ и вед�
     payoutMonths: ['2026-03'],
   };
 
-  it('сентябрь и текущий октябрь без сумм 1С выбираются (расчёт ФОТ), по умолчанию — прежний месяц по «Оплачено»', () => {
+  it('сентябрь и текущий октябрь без сумм 1С выбираются (расчёт ФОТ), по умолчанию — прошлый сентябрь, не август с «Оплачено»', () => {
     const { options, selectable, defaultMonth } = calcMonthsSelection(input);
 
     expect(options).toEqual(['2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10']);
-    expect(defaultMonth).toBe('2026-08');
+    expect(defaultMonth).toBe('2026-09');
+    expect(effectivePaidMonths(null, selectable, defaultMonth)).toEqual(['2026-09']);
     // Выбор ФОТ-месяца после загрузки месяцев не отбрасывается; текущий — предварительно по табелю на вчера.
     expect(effectivePaidMonths(['2026-09'], selectable, defaultMonth)).toEqual(['2026-09']);
     expect(effectivePaidMonths(['2026-10'], selectable, defaultMonth)).toEqual(['2026-10']);

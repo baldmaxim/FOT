@@ -1,4 +1,5 @@
-import { useState, type FC } from 'react';
+import { useEffect, useState, type FC } from 'react';
+import { X } from 'lucide-react';
 
 import { ApiError } from '../../api/client';
 import type { IPayrollRemainderApprovalState } from '../../hooks/usePayrollRemainderApproval';
@@ -22,20 +23,21 @@ const sumCents = (amounts: readonly string[]): string => (
   (amounts.reduce((sum, amount) => sum + Math.round(Number(amount) * 100), 0) / 100).toFixed(2)
 );
 
-/** Кнопка «К выплате» в панели «Расчётов»: включает и выключает выбор строк. */
+/** Кнопка «К выплате» в панели «Расчётов»: включает и выключает выбор строк; включённая — синяя, с крестиком. */
 export const PayrollRemainderApprovalToggle: FC<{ approval: IPayrollRemainderApprovalState; className: string }> = ({
   approval, className,
 }) => (
   <button
     type="button"
-    className={className}
+    className={approval.selecting ? `${className} ${styles.toggleOn}` : className}
     aria-pressed={approval.selecting}
     // Выйти из выбора можно всегда, войти — при одном месяце и загруженной таблице.
     disabled={!approval.selecting && !approval.available}
-    title={approval.unavailableReason ?? 'Выбрать сотрудников, чей остаток получит 1С'}
+    title={approval.selecting ? 'Выйти из выбора' : approval.unavailableReason ?? 'Выбрать сотрудников, чей остаток получит 1С'}
     onClick={approval.toggleSelecting}
   >
     К выплате
+    {approval.selecting && <X size={14} aria-hidden="true" />}
   </button>
 );
 
@@ -50,6 +52,19 @@ export const PayrollRemainderApprovalBar: FC<{ approval: IPayrollRemainderApprov
   const [progress, setProgress] = useState<{ kind: 'approve' | 'revoke'; done: number; total: number } | null>(null);
   const [result, setResult] = useState<IApprovalResult | null>(null);
   const busy = progress !== null;
+  const { toggleSelecting } = approval;
+
+  // Esc выходит из выбора. Пока идёт отправка или открыто окно (своё или любое другое) — Esc его: окно закрывается,
+  // режим остаётся.
+  useEffect(() => {
+    if (busy || confirm || result) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || document.querySelector('[aria-modal="true"]')) return;
+      toggleSelecting();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [busy, confirm, result, toggleSelecting]);
 
   const names = (ids: readonly number[]): Map<number, string> => {
     const wanted = new Set(ids);
