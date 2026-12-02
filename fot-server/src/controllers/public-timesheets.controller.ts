@@ -11,6 +11,8 @@ import type { Request, Response } from 'express';
 import { query, queryOne, withTransaction } from '../config/postgres.js';
 import { invalidateCaches } from '../middleware/cacheResponse.js';
 import { resolveState, type TimesheetExportState } from '../services/timesheet-version.service.js';
+import type { IVersionObjectsPayload } from '../services/timesheet-object-breakdown.service.js';
+import { withTimesheetObjects } from '../services/timesheet-version-objects-api.js';
 import { ensureEmployeesAccess, fail } from './public-data-api.helpers.js';
 
 const MONTH_RE = /^\d{4}-\d{2}$/;
@@ -483,7 +485,13 @@ export const publicTimesheetsController = {
         return;
       }
 
-      const objectsPayload = (version.objects_payload ?? {}) as { employees?: unknown[] };
+      // Объект табелирования (ОВ для 1С) — у каждого сотрудника; у снимков до 03.12.2026 вычисляется из той же
+      // редакции (timesheet-version-objects-api.ts), редакция не пересобирается.
+      const objectsPayload = (version.objects_payload ?? {}) as Partial<IVersionObjectsPayload>;
+      const employees = await withTimesheetObjects(
+        { employees: Array.isArray(objectsPayload.employees) ? objectsPayload.employees : [] },
+        version.start_date,
+      );
       res.json({
         approval_id: approvalId,
         scope: version.scope,
@@ -493,7 +501,7 @@ export const publicTimesheetsController = {
         timesheet_content_hash: version.content_hash,
         objects_content_hash: version.objects_content_hash,
         version_created_at: version.created_at,
-        employees: objectsPayload.employees ?? [],
+        employees,
         meta: { employees_count: Number(version.objects_employees_count ?? 0) },
       });
     } catch (err) {

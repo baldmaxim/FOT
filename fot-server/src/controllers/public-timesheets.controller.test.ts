@@ -571,6 +571,27 @@ describe('objects', () => {
     expect(res.payload.meta.employees_count).toBe(1);
   });
 
+  it('объект табелирования у каждого сотрудника: из снимка, у старого снимка — из той же редакции', async () => {
+    const pinned = { mode: 'object', object: { key: 'obj-a', id: 'obj-a', name: 'ЖК Примавера К14', address: 'Примавера, адрес' } };
+    const base = objectsVersionRow();
+    pgQueryOne.mockResolvedValueOnce(approvalRow()).mockResolvedValueOnce({
+      ...base,
+      objects_payload: {
+        employees: [
+          ...base.objects_payload.employees,
+          { employee_id: 2618, full_name: 'Петров П. П.', mode: 'object', timesheet_object: pinned, total_hours: 0, objects: [] },
+        ],
+      },
+    });
+    const res = makeRes();
+    await publicTimesheetsController.objects(makeReq(), res);
+
+    expect(res.statusCode).toBe(200);
+    // Старый снимок (по проходам) — объекта нет; новый — как сохранён, и при objects: [].
+    expect(res.payload.employees.map((employee: { timesheet_object: unknown }) => employee.timesheet_object))
+      .toEqual([{ mode: 'skud', object: null }, pinned]);
+  });
+
   it('?revision=N адресует конкретную редакцию', async () => {
     pgQueryOne.mockResolvedValueOnce(approvalRow()).mockResolvedValueOnce(objectsVersionRow({ revision: 1 }));
     const res = makeRes();

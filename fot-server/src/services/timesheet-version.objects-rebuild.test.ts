@@ -332,6 +332,74 @@ describe('rebuildVersionObjects — назначенные в окне «Реж�
   });
 });
 
+describe('rebuildVersionObjects — объект табелирования (timesheet_object)', () => {
+  const absent = { status: 'absent', hours: 0, corrected: false, hours_overridden: false };
+  /** Сотрудник 3 — весь период без часов, объект по часам месяца (не из окна): строк разбивки нет. */
+  const payload = {
+    ...PAYLOAD,
+    employees_count: 3,
+    employees: [
+      ...PAYLOAD.employees,
+      {
+        identity: { employee_id: 3, sigur_employee_id: null, tab_number: null, full_name: 'Сотрудник 3' },
+        position: null, total_hours: 0, zero_activity: true, days: { '2026-09-03': absent }, object_rows: [],
+      },
+    ],
+  };
+  const objectA = { key: 'obj-a', id: 'obj-a', name: 'Объект А', address: 'Объект А' };
+  const withEmployee3 = (employee3: Record<string, unknown>) => ({
+    employees: [...STORED_OBJECTS.employees, { employee_id: 3, full_name: 'Сотрудник 3', mode: 'object', total_hours: 0, objects: [], ...employee3 }],
+  });
+  const latestWith = (objects: ReturnType<typeof withEmployee3>) => ({
+    ...store.latest!,
+    payload,
+    content_hash: computeContentHash(payload as never),
+    objects_payload: objects,
+    objects_content_hash: computeObjectsContentHash(objects as never, []),
+  });
+
+  beforeEach(() => {
+    modes.byEmployee.set(1, { mode: 'object', pinnedObjectId: 'obj-a', source: 'employee_explicit' });
+    modes.byEmployee.set(3, { mode: 'object', pinnedObjectId: 'obj-b', source: 'employee_explicit' });
+  });
+
+  it('без часов объект сменился при фиксации (А → Б): новая revision, строки соседей байт в байт', async () => {
+    store.latest = latestWith(withEmployee3({ timesheet_object: { mode: 'object', object: objectA } }));
+    const result = await rebuildVersionObjects(client, APPROVAL, null);
+    expect(result).toMatchObject({ created: true, changedEmployeeIds: [3] });
+
+    const objects = JSON.parse(String(store.inserts.find(i => i.sql.includes('INSERT INTO timesheet_version_objects'))!.params[2]));
+    expect(objects.employees[2].timesheet_object).toEqual({
+      mode: 'object', object: { key: 'obj-b', id: 'obj-b', name: 'Объект Б', address: 'Объект Б' },
+    });
+    expect(objects.employees[2].objects).toEqual([]);
+    expect(objects.employees.slice(0, 2)).toEqual(STORED_OBJECTS.employees);
+  });
+
+  it('объект табелирования прежний — no-op', async () => {
+    modes.byEmployee.set(3, { mode: 'object', pinnedObjectId: 'obj-a', source: 'employee_explicit' });
+    store.latest = latestWith(withEmployee3({ timesheet_object: { mode: 'object', object: objectA } }));
+    expect((await rebuildVersionObjects(client, APPROVAL, null)).created).toBe(false);
+    expect(store.inserts).toEqual([]);
+  });
+
+  it('старый снимок без поля: строки те же — no-op (поле вычисляет API, редакция не плодится)', async () => {
+    store.latest = latestWith(withEmployee3({}));
+    expect((await rebuildVersionObjects(client, APPROVAL, null)).created).toBe(false);
+    expect(store.inserts).toEqual([]);
+  });
+
+  it('новая сборка кладёт объект табелирования каждому сотруднику', async () => {
+    const snapshot = await buildObjectsSnapshotForVersion(client, APPROVAL, payload as never);
+    expect(snapshot.payload.employees.map(employee => employee.timesheet_object)).toEqual([
+      { mode: 'object', object: objectA },
+      { mode: 'skud', object: null },
+      { mode: 'object', object: { key: 'obj-b', id: 'obj-b', name: 'Объект Б', address: 'Объект Б' } },
+    ]);
+    expect(snapshot.hash).toBe(computeObjectsContentHash(snapshot.payload, snapshot.configErrors));
+  });
+});
+
 describe('период через границу месяца', () => {
   it('материализация разбивки отказывает TimesheetVersionCrossMonthError', async () => {
     const crossMonth = {

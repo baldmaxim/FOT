@@ -81,6 +81,7 @@ vi.mock('./timesheet-export.service.js', () => ({
 }));
 
 const { materializeVersion } = await import('./timesheet-version.service.js');
+const { computeObjectsContentHash } = await import('./timesheet-object-breakdown.service.js');
 
 // ─── Фейковый клиент: хранит версии и снимки объектов в памяти ────────────────
 
@@ -93,6 +94,7 @@ interface IStoredVersion {
 const store = {
   versions: [] as IStoredVersion[],
   objects: new Map<number, string>(),
+  objectPayloads: new Map<number, { employees: Array<Record<string, unknown>> }>(),
   managers: new Map<number, string>(),
   acked: new Set<number>(),
   nextId: 9000,
@@ -158,8 +160,16 @@ const client = {
 
     if (sql.includes('INSERT INTO timesheet_version_objects')) {
       const versionId = Number(params![0]);
-      if (!store.objects.has(versionId)) store.objects.set(versionId, String(params![1]));
+      if (!store.objects.has(versionId)) {
+        store.objects.set(versionId, String(params![1]));
+        store.objectPayloads.set(versionId, JSON.parse(String(params![2])));
+      }
       return { rows: [] };
+    }
+
+    if (sql.includes('SELECT payload FROM timesheet_version_objects')) {
+      const payload = store.objectPayloads.get(Number(params![0]));
+      return { rows: payload ? [{ payload }] : [] };
     }
 
     if (sql.includes('INSERT INTO timesheet_version_managers')) {
@@ -177,6 +187,7 @@ const run = () => materializeVersion(client, APPROVAL, 'close', null);
 beforeEach(() => {
   store.versions = [];
   store.objects = new Map();
+  store.objectPayloads = new Map();
   store.managers = new Map();
   store.acked = new Set();
   store.nextId = 9000;
@@ -256,6 +267,59 @@ describe('materializeVersion + объектная разбивка', () => {
     expect(second.version.content_hash).toBe(first.version.content_hash);
     expect(store.objects.get(second.version.id)).not.toBe(firstObjectsHash);
   });
+  it('первая материализация: у сотрудника объект табелирования (по проходам — без объекта)', async () => {
+    const { version } = await run();
+    expect(store.objectPayloads.get(version.id)?.employees[0]?.timesheet_object)
+      .toEqual({ mode: 'skud', object: null });
+  });
+
+  /** Снимок до 03.12.2026: без timesheet_object, хэш — по старому содержимому. */
+  const makeLegacySnapshot = (versionId: number): void => {
+    const payload = store.objectPayloads.get(versionId)!;
+    const legacy = {
+      employees: payload.employees.map(employee => {
+        const copy = { ...employee };
+        delete copy.timesheet_object;
+        return copy;
+      }),
+    };
+    store.objectPayloads.set(versionId, legacy);
+    store.objects.set(versionId, computeObjectsContentHash(legacy as never, []));
+  };
+
+  it('старый снимок без объекта табелирования, закрытие без изменений: без новой редакции', async () => {
+    // Новая редакция из-за одного нового поля сбросила бы зафиксированный расчёт бригады.
+    const first = await run();
+    makeLegacySnapshot(first.version.id);
+
+    const second = await run();
+
+    expect(second.created).toBe(false);
+    expect(store.versions).toHaveLength(1);
+  });
+
+  it('старый снимок, разбивка изменилась: новая редакция уже с объектом табелирования', async () => {
+    const first = await run();
+    makeLegacySnapshot(first.version.id);
+    const exportService = await import('./timesheet-export.service.js');
+    vi.mocked(exportService.fetchTimesheetDataForEmployees).mockImplementation(async () => ({
+      employees: [{ id: 1, full_name: 'Иванов И. И.', sigur_employee_id: 42, position_id: null }],
+      posMap: new Map(),
+      entries: [],
+      dataMap: new Map([[1, new Map([['2026-08-03', { status: 'work', hours: 8 }]])]]),
+      objectEntries: [{
+        adjustment_id: null, employee_id: 1, work_date: '2026-08-03', object_key: 'obj-c', object_id: null,
+        object_name: 'Объект В', hours_worked: 8, display_hours_worked: 8, base_hours_worked: 8, is_correction: false,
+      }],
+    }) as never);
+
+    const second = await run();
+
+    expect(second.created).toBe(true);
+    expect(store.objectPayloads.get(second.version.id)?.employees[0]?.timesheet_object)
+      .toEqual({ mode: 'skud', object: null });
+  });
+
   it('первая материализация пишет и снимок руководителей', async () => {
     const { version } = await run();
     expect(store.managers.get(version.id)).toBeTruthy();

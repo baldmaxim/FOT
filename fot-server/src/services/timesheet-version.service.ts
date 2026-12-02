@@ -17,12 +17,13 @@ import { resolveExportModes, type IResolvedExportMode } from './timesheet-export
 import {
   buildVersionObjectBreakdown,
   computeObjectsContentHash,
+  computeObjectsHashAlignedTo,
   type IObjectConfigError,
-  type IObjectMeta,
   type IVersionObjectsEmployee,
   type IVersionObjectsPayload,
 } from './timesheet-object-breakdown.service.js';
 import { UNKNOWN_OBJECT_KEY, type IAttendanceObjectEntry } from './timesheet-object.service.js';
+import { loadObjectMeta, timesheetObjectFromMode } from './timesheet-version-objects-api.js';
 import { listDepartmentManagers } from './department-managers.service.js';
 import { listEmployeeDepartmentPeriodsBulk } from './timesheet-employee-periods.service.js';
 import {
@@ -338,20 +339,7 @@ async function buildObjectsSnapshot(
     if (resolved.mode === 'object' && resolved.pinnedObjectId) objectIds.add(resolved.pinnedObjectId);
   }
 
-  const objectMetaById = new Map<string, IObjectMeta>();
-  if (objectIds.size > 0) {
-    const rows = (await client.query<{ id: string; alt_name: string | null; name: string }>(
-      'SELECT id, alt_name, name FROM skud_objects WHERE id = ANY($1::uuid[])',
-      [[...objectIds]],
-    )).rows;
-    for (const row of rows) {
-      const altName = row.alt_name?.trim();
-      objectMetaById.set(row.id, {
-        name: row.name,
-        address: altName && altName.length > 0 ? altName : row.name,
-      });
-    }
-  }
+  const objectMetaById = await loadObjectMeta(objectIds, client);
 
   const built = buildVersionObjectBreakdown({
     employees: payload.employees.map(employee => ({
@@ -365,9 +353,24 @@ async function buildObjectsSnapshot(
     objectMetaById,
   });
 
+  // Объект табелирования (ОВ для 1С) — из того же режима, что строки, и до хэша: смена объекта у сотрудника без
+  // часов (строк нет) тоже даёт новую редакцию.
+  const payloadWithObjects: IVersionObjectsPayload = {
+    ...built.payload,
+    employees: built.payload.employees.map(employee => {
+      const { total_hours: totalHours, objects, ...head } = employee;
+      return {
+        ...head,
+        timesheet_object: timesheetObjectFromMode(modeByEmployee.get(employee.employee_id), objectMetaById),
+        total_hours: totalHours,
+        objects,
+      };
+    }),
+  };
+
   return {
-    payload: built.payload,
-    hash: computeObjectsContentHash(built.payload, built.configErrors),
+    payload: payloadWithObjects,
+    hash: computeObjectsContentHash(payloadWithObjects, built.configErrors),
     configErrors: built.configErrors,
     employeesCount: built.employeesCount,
     totalHours: built.totalHours,
@@ -835,7 +838,18 @@ export async function materializeVersion(
   )).rows[0] ?? null;
 
   if (latest && latest.content_hash === contentHash) {
-    const objectsSame = latest.objects_content_hash === objects.hash;
+    let objectsSame = latest.objects_content_hash === objects.hash;
+    if (!objectsSame && latest.objects_content_hash !== null) {
+      // Снимок до 03.12.2026 — без timesheet_object: закрытие без изменений не должно давать редакцию из-за
+      // одного нового поля (новая редакция бригады сбросила бы её зафиксированный расчёт).
+      const stored = (await client.query<{ payload: IVersionObjectsPayload }>(
+        'SELECT payload FROM timesheet_version_objects WHERE version_id = $1',
+        [latest.id],
+      )).rows[0];
+      objectsSame = stored != null
+        && computeObjectsHashAlignedTo(stored.payload, objects.payload, objects.configErrors)
+          === latest.objects_content_hash;
+    }
     const managersSame = latest.managers_content_hash === managers.hash;
     if (objectsSame && managersSame) {
       // Тот же табель, но графики могли поменяться: основа зарплаты — новой revision, если другая.
@@ -906,11 +920,23 @@ function objectsPinIdentity(employee: IVersionObjectsEmployee): string {
   return `object:${pinned?.object_key ?? ''}`;
 }
 
+/**
+ * Тот же ли сотрудник в разбивке: строки (objectsPinIdentity) и, если поле есть в обоих снимках, объект
+ * табелирования. Без часов строк нет — смену объекта при фиксации месяца видно только по полю. Старый снимок
+ * без поля сравнивается по строкам, как раньше: его строки остаются байт в байт.
+ */
+function sameObjectsTarget(stored: IVersionObjectsEmployee, fresh: IVersionObjectsEmployee): boolean {
+  if (objectsPinIdentity(stored) !== objectsPinIdentity(fresh)) return false;
+  if (!stored.timesheet_object || !fresh.timesheet_object) return true;
+  return stored.timesheet_object.mode === fresh.timesheet_object.mode
+    && (stored.timesheet_object.object?.key ?? null) === (fresh.timesheet_object.object?.key ?? null);
+}
+
 const round2 = (value: number): number => Math.round(value * 100) / 100;
 
 /**
  * Сохранённая разбивка + свежая → разбивка, где заменены ТОЛЬКО сотрудники со сменой
- * режима или закреплённого объекта. Остальные строки остаются байт в байт: живые веса
+ * режима или закреплённого объекта (объекта табелирования). Остальные строки остаются байт в байт: живые веса
  * СКУД могли уехать, и без этого редакция менялась бы не только из-за объекта.
  */
 export function mergeObjectsSnapshots(
@@ -925,7 +951,7 @@ export function mergeObjectsSnapshots(
     if (onlyEmployeeIds && !onlyEmployeeIds.has(storedEmployee.employee_id)) return storedEmployee;
     const freshEmployee = freshById.get(storedEmployee.employee_id);
     if (!freshEmployee) return storedEmployee;
-    if (objectsPinIdentity(storedEmployee) === objectsPinIdentity(freshEmployee)) return storedEmployee;
+    if (sameObjectsTarget(storedEmployee, freshEmployee)) return storedEmployee;
     changed.add(storedEmployee.employee_id);
     return freshEmployee;
   });

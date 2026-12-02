@@ -11,6 +11,7 @@
 
 import crypto from 'node:crypto';
 import { canonicalJson } from '../utils/canonical-json.js';
+import type { IStaffMonthTimesheetObject } from './staff-month-1c.rules.js';
 import {
   UNKNOWN_OBJECT_KEY,
   UNKNOWN_OBJECT_NAME,
@@ -44,6 +45,12 @@ export interface IVersionObjectsEmployee {
   employee_id: number;
   full_name: string | null;
   mode: TimesheetExportMode;
+  /**
+   * Объект табелирования (ОВ для 1С) — из того же режима, что строки; есть и при objects: [].
+   * Ставит buildObjectsSnapshot (timesheet-version.service). Нет у снимков до 03.12.2026 —
+   * API вычисляет его из снимка (timesheet-version-objects-api.ts).
+   */
+  timesheet_object?: IStaffMonthTimesheetObject;
   total_hours: number;
   objects: IVersionObjectRow[];
 }
@@ -380,4 +387,25 @@ export function computeObjectsContentHash(
     .createHash('md5')
     .update(canonicalJson({ payload, config_errors: configErrors }))
     .digest('hex');
+}
+
+/**
+ * Хэш свежего снимка, приведённого к сохранённому: у сотрудников, чья сохранённая строка без timesheet_object
+ * (снимки до 03.12.2026), поле убрано. Совпал с хэшем сохранённого — объекты те же, новая редакция не нужна.
+ */
+export function computeObjectsHashAlignedTo(
+  stored: IVersionObjectsPayload,
+  fresh: IVersionObjectsPayload,
+  configErrors: readonly IObjectConfigError[],
+): string {
+  const withoutField = new Set(
+    stored.employees.filter(employee => employee.timesheet_object === undefined).map(employee => employee.employee_id),
+  );
+  const employees = fresh.employees.map(employee => {
+    if (!withoutField.has(employee.employee_id)) return employee;
+    const aligned: IVersionObjectsEmployee = { ...employee };
+    delete aligned.timesheet_object;
+    return aligned;
+  });
+  return computeObjectsContentHash({ ...fresh, employees }, configErrors);
 }

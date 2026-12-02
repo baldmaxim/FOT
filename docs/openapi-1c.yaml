@@ -1705,11 +1705,11 @@ components:
 
     EmployeeObjects:
       type: object
-      required: [employee_id, mode, total_hours, objects]
+      required: [employee_id, mode, timesheet_object, total_hours, objects]
       properties:
         employee_id:
           type: integer
-          description: Тот же ключ, что `identity.employee_id` в табеле (реквизит `ID_FOT`).
+          description: ID_FOT (IdFot) — тот же ключ, что `identity.employee_id` в табеле (реквизит `ID_FOT`).
         full_name:
           type: [string, 'null']
           description: Только для отображения.
@@ -1720,11 +1720,30 @@ components:
             `skud` — разбивка по фактическим проходам; `object` — одна строка на
             закреплённый объект; `current_activity` — одна строка «Текущая
             деятельность».
+        timesheet_object:
+          type: object
+          required: [mode, object]
+          description: |
+            Объект табелирования = объект выполнения (ОВ) 1С. Есть у каждого сотрудника, в том числе при
+            `objects: []`. `object` — закреплённый объект (назначен или по часам месяца), `office` — «Офис»
+            (ОВ «Текущая деятельность», в строках `object_key: __current_activity__`), `skud` — не закреплён
+            (`object: null`, ОВ — по строкам `objects`). Сопоставлять ОВ по `object.id` (UUID объекта ФОТ, тот же,
+            что `object_id` строк), не по названию. Формат — как `timesheet_object` в `/staff-month`.
+          properties:
+            mode:
+              type: string
+              enum: [object, office, skud]
+            object:
+              oneOf:
+                - $ref: '#/components/schemas/StaffMonthObject'
+                - type: 'null'
         total_hours:
           type: number
         objects:
           type: array
-          description: Пусто, если у сотрудника нет дней с положительными часами. Не ошибка.
+          description: |
+            Пусто, если у сотрудника нет дней с положительными часами. Не ошибка: объект табелирования — в
+            `timesheet_object`.
           items:
             $ref: '#/components/schemas/ObjectRow'
 
