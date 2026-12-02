@@ -264,8 +264,8 @@ export async function mergeDepartmentEmployeesTx(
   // «Офис» отдела (291): перенесённые остаются в «Офисе». Правило источника остаётся —
   // откат вернёт людей туда же; флаг в снимке нужен, чтобы откат снял скопированное.
   const officeRule = await client.query(
-    `INSERT INTO timesheet_office_departments (org_department_id, created_by, created_at)
-     SELECT $1::uuid, created_by, created_at
+    `INSERT INTO timesheet_office_departments (org_department_id, created_by, created_at, valid_from, valid_to)
+     SELECT $1::uuid, created_by, created_at, valid_from, valid_to
        FROM timesheet_office_departments
       WHERE org_department_id = $2::uuid
      ON CONFLICT (org_department_id) DO NOTHING`,

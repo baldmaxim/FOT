@@ -274,11 +274,13 @@ describe('updateTimesheetOffice — транзакция', () => {
       changed: true, departments_added: 1, departments_removed: 0,
       employees_added: 0, objects_assigned: 0, employees_removed: 0, members_applied: 1, recomputed: 0,
       schedule_added: 0, schedule_removed: 0,
+      periods_changed: 0, previous_month: null, previous_month_changed: 0, previous_month_skipped: [],
     });
     // «Офис» отдела — подачи ждут фиксации месяца, как раньше.
     expect(h.rebuild).not.toHaveBeenCalled();
     const insert = h.clientQuery.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO timesheet_office_departments'));
-    expect(insert?.[1]).toEqual([[DEPT], 'user-1']);
+    // Без периода в запросе — с текущего месяца, бессрочно (392).
+    expect(insert?.[1]).toEqual([[DEPT], 'user-1', '2026-09-01', null]);
     expect(h.enforce).toHaveBeenCalledWith(expect.anything(), [DEPT], [CONTRACTOR_DEPT]);
     const [, entries, actor] = h.writeAudit.mock.calls[0];
     expect(actor).toEqual({ req, userId: 'user-1' });
@@ -522,7 +524,7 @@ describe('чтение', () => {
     expect(state).toEqual({
       allowed_department_ids: [DEPT],
       departments: [{ id: DEPT, name: 'Бухгалтерия', employees_count: 16 }],
-      employees: [{ id: 20, full_name: 'Шупта', department: 'Бухгалтерия', label: 'Офис' }],
+      employees: [{ id: 20, full_name: 'Шупта', department: 'Бухгалтерия', label: 'Офис', valid_from: null, valid_to: null }],
       objects: [{ id: O_DOM, name: 'ЖК Дом 56' }, { id: O_METRO, name: 'ЖК Метрополия' }],
       schedule_employees: [],
     });
@@ -575,7 +577,7 @@ describe('сотрудники отдела', () => {
   });
 
   it('прямые работающие не архивные, по ФИО и id; объект на сейчас и личный «Офис»', async () => {
-    h.queryOne.mockResolvedValue({ is_active: true, kind: 'department', office: true });
+    h.queryOne.mockResolvedValue({ is_active: true, kind: 'department', office: true, valid_from: '2026-08', valid_to: null });
     h.query.mockResolvedValue([
       { id: '50', full_name: 'Алексеев', personal_office: false, personal_assignment: O_METRO },
       { id: 51, full_name: 'Борисов', personal_office: true, personal_assignment: 'office' },
@@ -595,6 +597,7 @@ describe('сотрудники отдела', () => {
     expect(h.labels).toHaveBeenCalledWith([50, 51, 52]);
     expect(result).toEqual({
       office: true,
+      period: { valid_from: '2026-08', valid_to: null },
       employees: [
         { id: 50, full_name: 'Алексеев', label: 'ЖК Метрополия', personal_office: false, personal_assignment: O_METRO },
         { id: 51, full_name: 'Борисов', label: 'Офис', personal_office: true, personal_assignment: 'office' },
@@ -630,7 +633,7 @@ describe('сотрудник для вкладки «Сотрудник»', () =
     h.labels.mockResolvedValue(new Map([[60, 'Офис']]));
     await expect(getTimesheetOfficeEmployee(req, 60)).resolves.toEqual({
       id: 60, full_name: 'Семенов Иван', department: 'Бухгалтерия', label: 'Офис', personal_office: false,
-      personal_assignment: null, department_office: true, schedule_based: false,
+      personal_assignment: null, department_office: true, schedule_based: false, personal_period: null,
     });
     const [sql, params] = h.queryOne.mock.calls[0] as [string, unknown[]];
     expect(sql).toContain('FROM timesheet_office_departments tod');
@@ -767,6 +770,147 @@ describe('«По графику» (миграция 358)', () => {
       .rejects.toMatchObject({ status: 409, code: 'TIMESHEET_OFFICE_CHANGED', details: [11] });
     expect(h.withTransaction).toHaveBeenCalledTimes(1);
     expect(h.writeAudit).not.toHaveBeenCalled();
+  });
+});
+
+describe('период «с … по …» (миграция 392)', () => {
+  const withPeriod = (over: Parameters<typeof input>[0], period: { from: string | null; to: string | null }) => ({
+    ...input(over),
+    period,
+  });
+  /** Ответы транзакции для периода и фиксации прошлого месяца поверх setup(). */
+  const periodTx = (options: {
+    departmentPeriods?: Array<{ id: string; name: string; valid_from: string; valid_to: string | null }>;
+    pinPeriods?: Array<{ employee_id: number; valid_from: string; valid_to: string | null }>;
+    members?: number[];
+    frozen?: Array<Record<string, unknown>>;
+  }) => {
+    const base = h.clientQuery.getMockImplementation()!;
+    h.clientQuery.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (sql.includes('LEFT JOIN org_departments d ON d.id = tod.org_department_id')) {
+        return { rows: options.departmentPeriods ?? [] };
+      }
+      if (sql.includes('FROM timesheet_window_pin_periods')) return { rows: options.pinPeriods ?? [] };
+      if (sql.includes('SELECT e.id AS employee_id')) return { rows: (options.members ?? []).map(id => ({ employee_id: id })) };
+      if (sql.includes('FROM employee_timesheet_object_months f')) return { rows: options.frozen ?? [] };
+      return base(sql, params);
+    });
+  };
+  const call = (fragment: string) => h.clientQuery.mock.calls.find(([sql]) => String(sql).includes(fragment));
+
+  it('начало не прошлый и не текущий месяц, конец раньше текущего или дальше 24 месяцев — 400 до транзакции', async () => {
+    for (const period of [
+      { from: '2026-07', to: null },
+      { from: '2026-10', to: null },
+      { from: null, to: '2026-08' },
+      { from: null, to: '2028-10' },
+    ]) {
+      await expect(updateTimesheetOffice(req, withPeriod({ dAdd: [DEPT] }, period), NOW)).rejects.toMatchObject({
+        status: 400, code: 'TIMESHEET_OFFICE_PERIOD_INVALID',
+      });
+    }
+    expect(h.withTransaction).not.toHaveBeenCalled();
+  });
+
+  it('прошлый месяц не позже базовой фиксации — 400, ничего не записано', async () => {
+    setup({ departments: [{ id: DEPT, is_active: true, kind: 'department' }], insertedDepartments: [DEPT] });
+    h.state.mockResolvedValue({ enabled: true, frozen_month: '2026-08-01', baseline_month: '2026-08-01' });
+    await expect(updateTimesheetOffice(req, withPeriod({ dAdd: [DEPT] }, { from: '2026-08', to: null }), NOW))
+      .rejects.toMatchObject({ status: 400, code: 'TIMESHEET_OFFICE_PERIOD_INVALID' });
+    expect(call('INSERT')).toBeUndefined();
+  });
+
+  it('отдел уже с «Офисом» «с прошлого месяца»: начало периода раньше, фиксация прошлого месяца сотрудникам отдела, рабочие — не переписаны', async () => {
+    setup({ departments: [{ id: DEPT, is_active: true, kind: 'department' }], insertedDepartments: [] });
+    periodTx({
+      departmentPeriods: [{ id: DEPT, name: 'Гарантийный отдел', valid_from: '2026-09-01', valid_to: null }],
+      members: [31, 32, 33, 34],
+      frozen: [
+        { employee_id: 31, full_name: 'Барышева', mode: 'object', object_id: O_DOM, set_by: 'auto', frozen_pin: false },
+        { employee_id: 32, full_name: 'Боюкян', mode: 'current_activity', object_id: null, set_by: 'auto', frozen_pin: false },
+        { employee_id: 33, full_name: 'Рабочий', mode: 'skud', object_id: null, set_by: 'auto', frozen_pin: false },
+        { employee_id: 34, full_name: 'Лично', mode: 'object', object_id: O_METRO, set_by: null, frozen_pin: true },
+      ],
+    });
+
+    const result = await updateTimesheetOffice(req, withPeriod({ dAdd: [DEPT] }, { from: '2026-08', to: null }), NOW);
+
+    expect(result).toMatchObject({
+      changed: true, departments_added: 0, periods_changed: 1,
+      previous_month: '2026-08', previous_month_changed: 1, previous_month_skipped: [{ id: 33, full_name: 'Рабочий' }],
+    });
+    expect(call('UPDATE timesheet_office_departments tod')?.[1]).toEqual([[DEPT], ['2026-08-01'], [null]]);
+    // Фиксация — только у Барышевой: «Офис» уже, рабочий и личное назначение месяца не трогаются.
+    const frozen = h.clientQuery.mock.calls.filter(([sql]) => String(sql).includes('UPDATE employee_timesheet_object_months'));
+    expect(frozen).toHaveLength(1);
+    expect(String(frozen[0][0])).toContain("set_by = 'auto', set_by_user_id = NULL, set_at = NULL");
+    expect(frozen[0][1]).toEqual(['2026-08-01', [31]]);
+    expect(call('objects_rebuilt_month = LEAST')?.[1]).toEqual(['2026-07-01']);
+    expect(h.rebuild).toHaveBeenCalledTimes(1);
+    expect(h.rebuild).toHaveBeenCalledWith('2026-08-01', { employeeIds: [31], onlyListedEmployees: true });
+    const [, entries] = h.writeAudit.mock.calls[0];
+    expect(entries).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        entityType: 'org_department', entityId: DEPT,
+        details: expect.objectContaining({ action: 'period', old_valid_from: '2026-09', valid_from: '2026-08' }),
+      }),
+      expect.objectContaining({
+        entityType: 'employee', entityId: '31',
+        details: expect.objectContaining({ frozen_month: '2026-08', via: 'department', new_mode: 'current_activity' }),
+      }),
+    ]));
+  });
+
+  it('объект сотруднику «с прошлого месяца по декабрь»: период, фиксация прошлого месяца с автором, пересборка обоих месяцев', async () => {
+    setup({ employees: [employee(70, { object_id: O_METRO })], updatedObjects: [70] });
+    periodTx({
+      frozen: [{ employee_id: 70, full_name: 'Сотрудник 70', mode: 'object', object_id: O_METRO, set_by: 'auto', frozen_pin: false }],
+    });
+
+    const result = await updateTimesheetOffice(
+      req, withPeriod({ eObjects: [{ id: 70, object_id: O_DOM }] }, { from: '2026-08', to: '2026-12' }), NOW,
+    );
+
+    expect(result).toMatchObject({ objects_assigned: 1, periods_changed: 0, previous_month_changed: 1 });
+    expect(call('INSERT INTO timesheet_window_pin_periods')?.[1]).toEqual([[70], ['2026-08-01'], ['2026-12-01']]);
+    const frozen = call("SET mode = 'object', object_id = c.object_id");
+    expect(frozen?.[1]).toEqual(['2026-08-01', [70], [O_DOM], 'user-1']);
+    expect(String(frozen?.[0])).toContain('set_at = now()');
+    expect(h.rebuild).toHaveBeenCalledWith('2026-09-01', { employeeIds: [70], onlyListedEmployees: true });
+    expect(h.rebuild).toHaveBeenCalledWith('2026-08-01', { employeeIds: [70], onlyListedEmployees: true });
+    const [, entries] = h.writeAudit.mock.calls[0];
+    expect(entries[0]).toMatchObject({ entityId: '70', details: { new_object_id: O_DOM, valid_from: '2026-08', valid_to: '2026-12' } });
+  });
+
+  it('повтор личного «Офиса» с концом: только период, начало вперёд не сдвигается, прошлый месяц не трогается', async () => {
+    setup({ employees: [employee(73, officePin)] });
+    periodTx({ pinPeriods: [{ employee_id: 73, valid_from: '2026-07-01', valid_to: null }] });
+
+    const result = await updateTimesheetOffice(req, withPeriod({ eAdd: [73] }, { from: '2026-09', to: '2026-11' }), NOW);
+
+    expect(result).toMatchObject({ changed: true, employees_added: 0, periods_changed: 1, previous_month: null });
+    expect(call('INSERT INTO timesheet_window_pin_periods')?.[1]).toEqual([[73], ['2026-07-01'], ['2026-11-01']]);
+    expect(call('employee_timesheet_object_months')).toBeUndefined();
+    expect(h.rebuild).not.toHaveBeenCalled();
+    const [, entries] = h.writeAudit.mock.calls[0];
+    expect(entries).toEqual([expect.objectContaining({
+      entityId: '73',
+      details: expect.objectContaining({ action: 'period', valid_from: '2026-07', old_valid_to: null, valid_to: '2026-11' }),
+    })]);
+  });
+
+  it('тот же период повтором — ничего не пишется', async () => {
+    setup({ employees: [employee(75, officePin)] });
+    periodTx({ pinPeriods: [{ employee_id: 75, valid_from: '2026-07-01', valid_to: null }] });
+    const result = await updateTimesheetOffice(req, withPeriod({ eAdd: [75] }, { from: '2026-09', to: null }), NOW);
+    expect(result).toMatchObject({ changed: false, periods_changed: 0 });
+    expect(call('INSERT INTO timesheet_window_pin_periods')).toBeUndefined();
+  });
+
+  it('«Снять» — строка периода удаляется', async () => {
+    setup({ employees: [employee(74, officePin)], updatedRemove: [74] });
+    await updateTimesheetOffice(req, input({ eRemove: [74] }), NOW);
+    expect(call('DELETE FROM timesheet_window_pin_periods')?.[1]).toEqual([[74]]);
   });
 });
 

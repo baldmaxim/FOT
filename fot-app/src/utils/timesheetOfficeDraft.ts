@@ -1,4 +1,5 @@
-import type { ITimesheetOfficeUpdate, TimesheetOfficeAssignment } from '../services/adminService';
+import type { ITimesheetOfficePeriod, ITimesheetOfficeUpdate, TimesheetOfficeAssignment } from '../services/adminService';
+import type { ITimesheetOfficePeriodChoice } from './timesheetOfficePeriod';
 
 /** Несохранённые отметки окна «Режим табелирования»: желаемое состояние, а не действия. */
 export interface ITimesheetOfficeDraft {
@@ -24,6 +25,11 @@ export interface ITimesheetOfficeDraftSource {
   /** «Офис» отдела по данным сервера. */
   departmentOffice: boolean;
   rows: readonly ITimesheetOfficeDraftRow[];
+  /**
+   * Период открытого назначения (392): «Офиса» отдела на вкладке «Отдел», личного назначения
+   * на вкладке «Сотрудник»; null — назначения или периода нет.
+   */
+  period?: ITimesheetOfficePeriod | null;
 }
 
 export const EMPTY_TIMESHEET_OFFICE_DRAFT: ITimesheetOfficeDraft = { employees: new Map() };
@@ -66,6 +72,26 @@ export const toggledOfficeAssignment = (
 };
 
 /**
+ * Период открытого назначения, пока отметки его не меняют, — его показывают поля «с/по»; иначе
+ * (новое назначение, снятие) — null, поля по умолчанию.
+ */
+export const draftSubjectPeriod = (
+  draft: ITimesheetOfficeDraft,
+  source: ITimesheetOfficeDraftSource,
+): ITimesheetOfficePeriod | null => {
+  if (!source.period) return null;
+  if (source.departmentId !== null) return draftDepartmentOffice(draft, source) && source.departmentOffice ? source.period : null;
+  const row = source.rows[0];
+  return row && draftAssignment(row, draft) === row.personal_assignment ? source.period : null;
+};
+
+/** Поля «с/по» меняли: начало выбрано или конец не равен сохранённому. */
+export const isTimesheetOfficePeriodTouched = (
+  choice: ITimesheetOfficePeriodChoice | undefined,
+  stored: ITimesheetOfficePeriod | null,
+): boolean => !!choice && (choice.from !== null || (choice.to !== undefined && choice.to !== (stored?.valid_to ?? null)));
+
+/**
  * Запрос «Сохранить»: разница отметок с сервером, «Офис» и «По графику» — одним запросом. Пока отделу ставится (или остаётся) «Офис»,
  * строки вкладки «Отдел» заблокированы и личные отметки не отправляются; назначения лично
  * правило отдела и так не трогает. null — сохранять нечего.
@@ -73,6 +99,7 @@ export const toggledOfficeAssignment = (
 export const buildTimesheetOfficePayload = (
   draft: ITimesheetOfficeDraft,
   source: ITimesheetOfficeDraftSource,
+  periodChoice?: ITimesheetOfficePeriodChoice,
 ): ITimesheetOfficeUpdate | null => {
   const payload: ITimesheetOfficeUpdate = {};
   if (source.departmentId !== null && draft.department !== undefined && draft.department !== source.departmentOffice) {
@@ -113,5 +140,41 @@ export const buildTimesheetOfficePayload = (
       ...(scheduleRemove.length > 0 ? { remove: scheduleRemove } : {}),
     };
   }
+  applyPeriodChoice(payload, draft, source, periodChoice);
   return payload.departments || payload.employees || payload.schedule ? payload : null;
+};
+
+const hasAssignments = (payload: ITimesheetOfficeUpdate): boolean =>
+  (payload.departments?.add?.length ?? 0) + (payload.employees?.add?.length ?? 0)
+    + (payload.employees?.objects?.length ?? 0) > 0;
+
+/**
+ * Период (392) — только если поля «с/по» меняли: назначениям этого сохранения, а без них —
+ * открытому назначению (отдел с «Офисом» или назначение сотрудника): оно уходит повтором с
+ * новым периодом. Остальным отмеченным период не переписывается.
+ */
+const applyPeriodChoice = (
+  payload: ITimesheetOfficeUpdate,
+  draft: ITimesheetOfficeDraft,
+  source: ITimesheetOfficeDraftSource,
+  choice: ITimesheetOfficePeriodChoice | undefined,
+): void => {
+  const stored = draftSubjectPeriod(draft, source);
+  if (!choice || !isTimesheetOfficePeriodTouched(choice, stored)) return;
+  if (!hasAssignments(payload) && stored) {
+    if (source.departmentId !== null) {
+      payload.departments = { ...payload.departments, add: [source.departmentId] };
+    } else {
+      const row = source.rows[0];
+      if (row?.personal_assignment === 'office') payload.employees = { ...payload.employees, add: [row.id] };
+      else if (row?.personal_assignment) {
+        payload.employees = { ...payload.employees, objects: [{ id: row.id, object_id: row.personal_assignment }] };
+      }
+    }
+  }
+  if (!hasAssignments(payload)) return;
+  payload.period = {
+    from: choice.from,
+    to: choice.to !== undefined ? choice.to : (stored?.valid_to ?? null),
+  };
 };

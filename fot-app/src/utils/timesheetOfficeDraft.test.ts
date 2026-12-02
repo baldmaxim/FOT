@@ -4,6 +4,7 @@ import {
   EMPTY_TIMESHEET_OFFICE_DRAFT,
   buildTimesheetOfficePayload,
   draftScheduleBased,
+  draftSubjectPeriod,
   isTimesheetOfficeRowChecked,
   toggledOfficeAssignment,
   type ITimesheetOfficeDraftSource,
@@ -120,5 +121,54 @@ describe('«По графику» в черновике', () => {
     expect(draftScheduleBased(row, EMPTY_TIMESHEET_OFFICE_DRAFT)).toBe(true);
     expect(draftScheduleBased(row, withSchedule(false))).toBe(false);
     expect(draftScheduleBased({ id: 7, personal_assignment: null }, EMPTY_TIMESHEET_OFFICE_DRAFT)).toBe(false);
+  });
+});
+
+describe('период «с … по …» (392)', () => {
+  const NOV_ON = { valid_from: '2026-10', valid_to: null };
+  const officeDept = department({ departmentOffice: true, period: NOV_ON });
+  const pinned = (assignment: TimesheetOfficeAssignment): ITimesheetOfficeDraftSource => ({
+    ...employeeTab(assignment), period: { valid_from: '2026-12', valid_to: null },
+  });
+
+  it('поля не трогали — периода в запросе нет, как раньше', () => {
+    expect(buildTimesheetOfficePayload(draft([[1, 'office']]), department(), { from: null }))
+      .toEqual({ employees: { add: [1] } });
+    expect(buildTimesheetOfficePayload(EMPTY_TIMESHEET_OFFICE_DRAFT, officeDept, { from: null, to: null })).toBeNull();
+  });
+
+  it('новое назначение с периодом — период только ему', () => {
+    expect(buildTimesheetOfficePayload(draft([[1, 'office']]), department(), { from: '2026-11', to: '2027-01' }))
+      .toEqual({ employees: { add: [1] }, period: { from: '2026-11', to: '2027-01' } });
+    expect(buildTimesheetOfficePayload(draft([], true), department(), { from: '2026-11' }))
+      .toEqual({ departments: { add: ['d-it'] }, period: { from: '2026-11', to: null } });
+  });
+
+  it('меняли только период — уходит открытое назначение: отдел с «Офисом» или назначение сотрудника', () => {
+    expect(buildTimesheetOfficePayload(EMPTY_TIMESHEET_OFFICE_DRAFT, officeDept, { from: '2026-11' }))
+      .toEqual({ departments: { add: ['d-it'] }, period: { from: '2026-11', to: null } });
+    // Только конец: начало не меняется (from = null).
+    expect(buildTimesheetOfficePayload(EMPTY_TIMESHEET_OFFICE_DRAFT, pinned(DOM), { from: null, to: '2027-02' }))
+      .toEqual({ employees: { objects: [{ id: 7, object_id: DOM }] }, period: { from: null, to: '2027-02' } });
+    expect(buildTimesheetOfficePayload(EMPTY_TIMESHEET_OFFICE_DRAFT, pinned('office'), { from: '2026-11' }))
+      .toEqual({ employees: { add: [7] }, period: { from: '2026-11', to: null } });
+  });
+
+  it('конец вернули к сохранённому — не трогали; применить период некому — сохранять нечего', () => {
+    expect(buildTimesheetOfficePayload(EMPTY_TIMESHEET_OFFICE_DRAFT, officeDept, { from: null, to: null })).toBeNull();
+    expect(buildTimesheetOfficePayload(EMPTY_TIMESHEET_OFFICE_DRAFT, department(), { from: '2026-11' })).toBeNull();
+    expect(buildTimesheetOfficePayload(EMPTY_TIMESHEET_OFFICE_DRAFT, employeeTab(null), { from: '2026-11' })).toBeNull();
+  });
+
+  it('снятие с периодом — период не отправляется', () => {
+    expect(buildTimesheetOfficePayload(draft([], false), officeDept, { from: '2026-11' }))
+      .toEqual({ departments: { remove: ['d-it'] } });
+  });
+
+  it('период открытого назначения показывается, пока отметки его не меняют', () => {
+    expect(draftSubjectPeriod(EMPTY_TIMESHEET_OFFICE_DRAFT, officeDept)).toEqual(NOV_ON);
+    expect(draftSubjectPeriod(draft([], false), officeDept)).toBeNull();
+    expect(draftSubjectPeriod(EMPTY_TIMESHEET_OFFICE_DRAFT, pinned(DOM))).toEqual({ valid_from: '2026-12', valid_to: null });
+    expect(draftSubjectPeriod(draft([[7, METRO]]), pinned(DOM))).toBeNull();
   });
 });

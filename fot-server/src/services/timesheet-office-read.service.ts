@@ -1,6 +1,8 @@
 /**
  * Окно «Режим табелирования» (миграция 291) — чтение: состояние окна, поиск сотрудника
  * по ФИО и список сотрудников выбранного отдела. Запись — timesheet-office.service.ts.
+ * Период назначения (392) — месяцы YYYY-MM: valid_from — начало, valid_to — последний месяц
+ * или null (бессрочно).
  */
 import type { AuthenticatedRequest } from '../types/index.js';
 import { query, queryOne } from '../config/postgres.js';
@@ -34,7 +36,13 @@ const ASSIGNMENT_SQL = `CASE WHEN NOT ${personalPinSql('e')} THEN NULL
             WHEN e.timesheet_export_mode = 'object' THEN e.timesheet_export_object_id::text
             ELSE 'office' END`;
 
-export interface ITimesheetOfficeDepartment {
+/** Период назначения (392): месяцы YYYY-MM, valid_to = null — бессрочно. */
+export interface ITimesheetOfficePeriod {
+  valid_from: string;
+  valid_to: string | null;
+}
+
+export interface ITimesheetOfficeDepartment extends ITimesheetOfficePeriod {
   id: string;
   name: string;
   employees_count: number;
@@ -49,6 +57,9 @@ export interface ITimesheetOfficeEmployee {
 export interface ITimesheetOfficeAssignedEmployee extends ITimesheetOfficeEmployee {
   /** Что назначено: «Офис» или имя объекта. */
   label: string;
+  /** Период; null — строки периода нет (назначено до 392 и не перечитано). */
+  valid_from: string | null;
+  valid_to: string | null;
 }
 
 export interface ITimesheetOfficeObject {
@@ -87,6 +98,8 @@ export interface ITimesheetOfficeMember {
 
 export interface ITimesheetOfficeEmployeeRow extends ITimesheetOfficeMember {
   department: string | null;
+  /** Период личного назначения; null — назначения нет или периода нет. */
+  personal_period: ITimesheetOfficePeriod | null;
   /** У отдела сотрудника «Офис» (справочно: личное назначение главнее отдела). */
   department_office: boolean;
   /** Отмечен «По графику» (действующий период). */
@@ -96,6 +109,8 @@ export interface ITimesheetOfficeEmployeeRow extends ITimesheetOfficeMember {
 export interface ITimesheetOfficeDepartmentMembers {
   /** У отдела «Офис». */
   office: boolean;
+  /** Период «Офиса» отдела; null — «Офиса» нет. */
+  period: ITimesheetOfficePeriod | null;
   employees: ITimesheetOfficeMember[];
 }
 
@@ -131,6 +146,8 @@ export async function getTimesheetOfficeState(req: AuthenticatedRequest): Promis
   const departments = (await query<ITimesheetOfficeDepartment>(
     `SELECT d.id::text AS id,
             d.name,
+            to_char(tod.valid_from, 'YYYY-MM') AS valid_from,
+            to_char(tod.valid_to, 'YYYY-MM') AS valid_to,
             (SELECT count(*)::int
                FROM employees e
               WHERE e.org_department_id = d.id
@@ -142,14 +159,22 @@ export async function getTimesheetOfficeState(req: AuthenticatedRequest): Promis
   )).filter(row => inReadScope(row.id));
 
   const [assignedRows, objectsById, scheduleRows] = await Promise.all([
-    query<ITimesheetOfficeEmployee & { department_id: string | null; object_id: string | null }>(
+    query<ITimesheetOfficeEmployee & {
+      department_id: string | null;
+      object_id: string | null;
+      valid_from: string | null;
+      valid_to: string | null;
+    }>(
       `SELECT e.id,
               e.full_name,
               e.org_department_id::text AS department_id,
               d.name AS department,
-              CASE WHEN e.timesheet_export_mode = 'object' THEN e.timesheet_export_object_id::text END AS object_id
+              CASE WHEN e.timesheet_export_mode = 'object' THEN e.timesheet_export_object_id::text END AS object_id,
+              to_char(p.valid_from, 'YYYY-MM') AS valid_from,
+              to_char(p.valid_to, 'YYYY-MM') AS valid_to
          FROM employees e
          LEFT JOIN org_departments d ON d.id = e.org_department_id
+         LEFT JOIN timesheet_window_pin_periods p ON p.employee_id = e.id
         WHERE e.is_archived = false
           AND ${personalPinSql('e')}
         ORDER BY e.full_name, e.id`,
@@ -178,6 +203,8 @@ export async function getTimesheetOfficeState(req: AuthenticatedRequest): Promis
       full_name: row.full_name,
       department: row.department,
       label: row.object_id ? (objectsById.get(row.object_id)?.name ?? row.object_id) : OFFICE_LABEL,
+      valid_from: row.valid_from ?? null,
+      valid_to: row.valid_to ?? null,
     }));
 
   return {
@@ -247,11 +274,14 @@ export async function getTimesheetOfficeDepartmentMembers(
   departmentId: string,
 ): Promise<ITimesheetOfficeDepartmentMembers> {
   const [department, contractorIds] = await Promise.all([
-    queryOne<{ is_active: boolean; kind: string | null; office: boolean }>(
+    queryOne<{ is_active: boolean; kind: string | null; office: boolean; valid_from: string | null; valid_to: string | null }>(
       `SELECT d.is_active,
               d.kind,
-              EXISTS (SELECT 1 FROM timesheet_office_departments tod WHERE tod.org_department_id = d.id) AS office
+              (tod.org_department_id IS NOT NULL) AS office,
+              to_char(tod.valid_from, 'YYYY-MM') AS valid_from,
+              to_char(tod.valid_to, 'YYYY-MM') AS valid_to
          FROM org_departments d
+         LEFT JOIN timesheet_office_departments tod ON tod.org_department_id = d.id
         WHERE d.id = $1::uuid`,
       [departmentId],
     ),
@@ -282,6 +312,9 @@ export async function getTimesheetOfficeDepartmentMembers(
 
   return {
     office: department.office,
+    period: department.office && department.valid_from
+      ? { valid_from: department.valid_from, valid_to: department.valid_to ?? null }
+      : null,
     employees: rows.map(row => ({
       id: row.id,
       full_name: row.full_name,
@@ -309,6 +342,8 @@ export async function getTimesheetOfficeEmployee(
       personal_assignment: TimesheetOfficeAssignment;
       department_office: boolean;
       schedule_based: boolean;
+      period_from: string | null;
+      period_to: string | null;
     }>(
       `SELECT e.id,
               e.full_name,
@@ -321,9 +356,12 @@ export async function getTimesheetOfficeEmployee(
               EXISTS (SELECT 1 FROM timesheet_office_departments tod
                        WHERE tod.org_department_id = e.org_department_id) AS department_office,
               EXISTS (SELECT 1 FROM employee_schedule_timesheet_periods p
-                       WHERE p.employee_id = e.id AND p.date_to IS NULL) AS schedule_based
+                       WHERE p.employee_id = e.id AND p.date_to IS NULL) AS schedule_based,
+              to_char(wp.valid_from, 'YYYY-MM') AS period_from,
+              to_char(wp.valid_to, 'YYYY-MM') AS period_to
          FROM employees e
          LEFT JOIN org_departments d ON d.id = e.org_department_id
+         LEFT JOIN timesheet_window_pin_periods wp ON wp.employee_id = e.id AND ${personalPinSql('e')}
         WHERE e.id = $1::int`,
       [employeeId],
     ),
@@ -349,5 +387,6 @@ export async function getTimesheetOfficeEmployee(
     personal_assignment: row.personal_assignment ?? null,
     department_office: row.department_office === true,
     schedule_based: row.schedule_based === true,
+    personal_period: row.period_from ? { valid_from: row.period_from, valid_to: row.period_to ?? null } : null,
   };
 }

@@ -105,9 +105,15 @@ export interface IObjectAssignments {
   employee_objects: Record<string, string[]>;
 }
 
-// ─── Режим табелирования: «Офис» отделу, сотруднику — «Офис», объект, «По графику» (291, 358) ─
+// ─── Режим табелирования: «Офис» отделу, сотруднику — «Офис», объект, «По графику» (291, 358, 392) ─
 
-export interface ITimesheetOfficeDepartment {
+/** Период назначения (392): месяцы YYYY-MM, valid_to = null — бессрочно. */
+export interface ITimesheetOfficePeriod {
+  valid_from: string;
+  valid_to: string | null;
+}
+
+export interface ITimesheetOfficeDepartment extends ITimesheetOfficePeriod {
   id: string;
   name: string;
   employees_count: number;
@@ -125,6 +131,9 @@ export type TimesheetOfficeAssignment = 'office' | string | null;
 export interface ITimesheetOfficeAssignedEmployee extends ITimesheetOfficeEmployee {
   /** Что назначено: «Офис» или имя объекта. */
   label: string;
+  /** Период; null — периода нет. */
+  valid_from: string | null;
+  valid_to: string | null;
 }
 
 export interface ITimesheetOfficeObject {
@@ -162,6 +171,8 @@ export interface ITimesheetOfficeMember {
 
 export interface ITimesheetOfficeEmployeeRow extends ITimesheetOfficeMember {
   department: string | null;
+  /** Период личного назначения; null — назначения или периода нет. */
+  personal_period: ITimesheetOfficePeriod | null;
   /** У отдела сотрудника «Офис» (справочно: личное назначение главнее отдела). */
   department_office: boolean;
   /** Отмечен «По графику». */
@@ -171,6 +182,8 @@ export interface ITimesheetOfficeEmployeeRow extends ITimesheetOfficeMember {
 export interface ITimesheetOfficeDepartmentMembers {
   /** У отдела «Офис». */
   office: boolean;
+  /** Период «Офиса» отдела; null — «Офиса» нет. */
+  period: ITimesheetOfficePeriod | null;
   employees: ITimesheetOfficeMember[];
 }
 
@@ -180,6 +193,8 @@ export interface ITimesheetOfficeUpdate {
   employees?: { add?: number[]; remove?: number[]; objects?: Array<{ id: number; object_id: string }> };
   /** «По графику»: add — отметить, remove — снять (миграция 358). */
   schedule?: { add?: number[]; remove?: number[] };
+  /** Период назначений из add/objects (392): from — прошлый или текущий месяц, null — не менять; to — null бессрочно. */
+  period?: { from: string | null; to: string | null };
 }
 
 export interface ITimesheetOfficeResult {
@@ -192,6 +207,14 @@ export interface ITimesheetOfficeResult {
   members_applied: number;
   schedule_added: number;
   schedule_removed: number;
+  /** Изменён период у уже назначенных. */
+  periods_changed: number;
+  /** Период «с прошлого месяца»: месяц YYYY-MM, иначе null. */
+  previous_month: string | null;
+  /** Строк фиксации прошлого месяца переписано. */
+  previous_month_changed: number;
+  /** Рабочие по проходам — прошлый месяц у них не переписан. */
+  previous_month_skipped: Array<{ id: number; full_name: string | null }>;
 }
 
 // ─── Чёрный список (миграция 273) ───────────────────────────────────────────
@@ -614,7 +637,7 @@ export const adminService = {
     const response = await apiClient.get<ApiResponse<ITimesheetOfficeDepartmentMembers>>(
       `/admin/timesheet-office/departments/${encodeURIComponent(departmentId)}/employees`,
     );
-    return response.data || { office: false, employees: [] };
+    return response.data || { office: false, period: null, employees: [] };
   },
 
   async getTimesheetOfficeEmployee(employeeId: number): Promise<ITimesheetOfficeEmployeeRow> {

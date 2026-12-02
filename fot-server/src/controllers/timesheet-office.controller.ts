@@ -20,6 +20,7 @@ import {
 } from '../services/timesheet-office-read.service.js';
 
 const idList = <T extends z.ZodTypeAny>(item: T) => z.array(item).max(TIMESHEET_OFFICE_BATCH_LIMIT).default([]);
+const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Месяц — YYYY-MM');
 
 const updateSchema = z.object({
   departments: z.object({
@@ -36,6 +37,12 @@ const updateSchema = z.object({
     add: idList(z.number().int().positive()),
     remove: idList(z.number().int().positive()),
   }).default({ add: [], remove: [] }),
+  // Период назначений из add/objects (миграция 392): from — прошлый или текущий месяц, null —
+  // не менять; to — последний месяц, null — бессрочно. Без поля — «с текущего, бессрочно».
+  period: z.object({
+    from: monthSchema.nullable(),
+    to: monthSchema.nullable(),
+  }).optional(),
 });
 
 const searchSchema = z.object({
@@ -111,7 +118,7 @@ export const timesheetOfficeController = {
     }
   },
 
-  /** PUT /api/admin/timesheet-office { departments: { add, remove }, employees: { add, remove, objects }, schedule: { add, remove } } */
+  /** PUT /api/admin/timesheet-office { departments: { add, remove }, employees: { add, remove, objects }, schedule: { add, remove }, period? } */
   async update(req: AuthenticatedRequest, res: Response): Promise<void> {
     const parsed = updateSchema.safeParse(req.body);
     if (!parsed.success) {

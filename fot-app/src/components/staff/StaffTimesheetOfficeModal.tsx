@@ -15,6 +15,7 @@ import {
 import type { OrgDepartmentNode } from '../../types/organization';
 import { filterDepartmentTreeByIds } from '../../utils/departmentUtils';
 import { formatDate } from '../../utils/formatMoney';
+import { moscowCurrentMonth, shiftMonth } from '../../utils/moscowDate';
 import { selectableTimesheetOfficeDepartmentIds } from '../../utils/timesheetOfficeDeptFilter';
 import {
   EMPTY_TIMESHEET_OFFICE_DRAFT,
@@ -22,14 +23,17 @@ import {
   draftAssignment,
   draftDepartmentOffice,
   draftScheduleBased,
+  draftSubjectPeriod,
   isTimesheetOfficeRowChecked,
   toggledOfficeAssignment,
   type ITimesheetOfficeDraft,
   type ITimesheetOfficeDraftSource,
 } from '../../utils/timesheetOfficeDraft';
+import { formatPeriodLabel, formatPeriodMonth, type ITimesheetOfficePeriodChoice } from '../../utils/timesheetOfficePeriod';
 import { DepartmentTreeSelect } from './DepartmentTreeSelect';
 import { TimesheetOfficeAssignTable, type ITimesheetOfficeTableRow } from './TimesheetOfficeAssignTable';
 import { TimesheetOfficeEmployeeSearch } from './TimesheetOfficeEmployeeSearch';
+import { TimesheetOfficePeriodFields } from './TimesheetOfficePeriodFields';
 import styles from './StaffTimesheetOfficeModal.module.css';
 
 const TIMESHEET_OFFICE_QUERY_KEY = ['admin-timesheet-office'] as const;
@@ -47,6 +51,15 @@ const TIMESHEET_OBJECT_QUERY_KEYS = [
 type TimesheetOfficeSubjectRow = ITimesheetOfficeMember & { schedule_based?: boolean };
 
 type Target = 'department' | 'employee';
+
+/** Поля «с/по» не трогали. */
+const UNTOUCHED_PERIOD: ITimesheetOfficePeriodChoice = { from: null };
+
+/** « · с 11.2026» для строки «Назначено»; периода нет — пусто. */
+const periodSuffix = (from: string | null, to: string | null): string => {
+  const label = formatPeriodLabel(from, to);
+  return label ? ` · ${label}` : '';
+};
 
 /** Выбирать можно только разрешённые отделы; их предки остаются серыми заголовками. */
 const markAllowed = (nodes: OrgDepartmentNode[], allowed: ReadonlySet<string>): OrgDepartmentNode[] =>
@@ -68,6 +81,7 @@ interface IStaffTimesheetOfficeModalProps {
  * «По графику» (миграция 358): сотруднику в табеле — норма дня по графику без СКУД.
  * Клики по «Офис», выбор в списке и галочки — отметки; записывает их одна кнопка «Сохранить» внизу.
  * Блок «Назначено» пишет сразу: «Снять» и галочка «По графику» в строке сотрудника.
+ * Период «с … по …» (миграция 392) — месяцами: «с прошлого месяца» переписывает его фиксацию.
  */
 export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({ deptTree, onClose }) => {
   const toast = useToast();
@@ -82,6 +96,12 @@ export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({
     { key: '', draft: EMPTY_TIMESHEET_OFFICE_DRAFT },
   );
   const draft = draftState.key === draftKey ? draftState.draft : EMPTY_TIMESHEET_OFFICE_DRAFT;
+  // Поля «с/по» — как отметки: живут, пока открыт тот же отдел или сотрудник.
+  const [periodState, setPeriodState] = useState<{ key: string; choice: ITimesheetOfficePeriodChoice }>(
+    { key: '', choice: UNTOUCHED_PERIOD },
+  );
+  const periodChoice = periodState.key === draftKey ? periodState.choice : UNTOUCHED_PERIOD;
+  const currentMonth = moscowCurrentMonth();
 
   const close = useCallback(() => {
     if (!busy) onClose();
@@ -138,9 +158,14 @@ export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({
   const source = useMemo<ITimesheetOfficeDraftSource | null>(() => {
     if (!subjectRows) return null;
     return target === 'department'
-      ? { departmentId, departmentOffice: membersQuery.data?.office ?? false, rows: subjectRows }
-      : { departmentId: null, departmentOffice: false, rows: subjectRows };
-  }, [target, departmentId, membersQuery.data?.office, subjectRows]);
+      ? {
+        departmentId,
+        departmentOffice: membersQuery.data?.office ?? false,
+        rows: subjectRows,
+        period: membersQuery.data?.period ?? null,
+      }
+      : { departmentId: null, departmentOffice: false, rows: subjectRows, period: employeeQuery.data?.personal_period ?? null };
+  }, [target, departmentId, membersQuery.data?.office, membersQuery.data?.period, employeeQuery.data?.personal_period, subjectRows]);
 
   const tableRows = useMemo<ITimesheetOfficeTableRow[] | undefined>(() => {
     if (!source || !subjectRows) return undefined;
@@ -157,7 +182,14 @@ export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({
     }));
   }, [source, subjectRows, draft, busy]);
 
-  const payload = source ? buildTimesheetOfficePayload(draft, source) : null;
+  const payload = source ? buildTimesheetOfficePayload(draft, source, periodChoice) : null;
+  // Поля «с/по»: выбор, иначе период открытого назначения, иначе «с текущего, бессрочно».
+  const subjectPeriod = source ? draftSubjectPeriod(draft, source) : null;
+  const periodFrom = periodChoice.from ?? subjectPeriod?.valid_from ?? currentMonth;
+  const periodTo = periodChoice.to !== undefined ? periodChoice.to : (subjectPeriod?.valid_to ?? null);
+  const setPeriod = (change: Partial<ITimesheetOfficePeriodChoice>): void => {
+    setPeriodState({ key: draftKey, choice: { ...periodChoice, ...change } });
+  };
 
   const updateDraft = (change: (current: ITimesheetOfficeDraft) => ITimesheetOfficeDraft): void => {
     setDraftState({ key: draftKey, draft: change(draft) });
@@ -189,6 +221,11 @@ export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({
       const result = await adminService.updateTimesheetOffice(update);
       if (result.changed) toast.success(successText);
       else toast.info('Без изменений');
+      const skipped = result.previous_month_skipped ?? [];
+      if (result.previous_month && skipped.length > 0) {
+        toast.info(`${formatPeriodMonth(result.previous_month)}: рабочие по проходам не переписаны — `
+          + skipped.map(item => item.full_name ?? `#${item.id}`).join(', '));
+      }
       await refreshAfterWrite();
       return true;
     } catch (error) {
@@ -201,8 +238,17 @@ export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({
 
   const handleSave = async (): Promise<void> => {
     if (!payload) return;
+    const previousMonth = shiftMonth(currentMonth, -1);
+    if (payload.period?.from === previousMonth) {
+      const month = formatPeriodMonth(previousMonth);
+      if (!window.confirm(`${month} будет переписан: новая редакция табеля для 1С, «Единый 1С» за `
+        + `${month.toLowerCase()} нужно выгрузить заново. Продолжить?`)) return;
+    }
     // При ошибке отметки остаются — можно поправить и сохранить ещё раз.
-    if (await submit(payload, 'Сохранено')) setDraftState({ key: '', draft: EMPTY_TIMESHEET_OFFICE_DRAFT });
+    if (await submit(payload, 'Сохранено')) {
+      setDraftState({ key: '', draft: EMPTY_TIMESHEET_OFFICE_DRAFT });
+      setPeriodState({ key: '', choice: UNTOUCHED_PERIOD });
+    }
   };
 
   const removeDepartment = (id: string, name: string): void => {
@@ -295,6 +341,16 @@ export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({
               </div>
             )}
 
+            {hasSubject && (
+              <TimesheetOfficePeriodFields
+                current={currentMonth}
+                from={periodFrom}
+                to={periodTo}
+                onFromChange={value => setPeriod({ from: value })}
+                onToChange={value => setPeriod({ to: value })}
+                disabled={busy}
+              />
+            )}
           </section>
 
           {hasSubject && (
@@ -327,7 +383,9 @@ export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({
                     <li key={dept.id} className={styles.row}>
                       <span className={styles.rowText}>
                         {dept.name}
-                        <span className={styles.muted}> · {dept.employees_count} чел.</span>
+                        <span className={styles.muted}>
+                          {` · ${dept.employees_count} чел.${periodSuffix(dept.valid_from, dept.valid_to)}`}
+                        </span>
                       </span>
                       <span className={styles.assignedLabel}>Офис</span>
                       <button
@@ -354,7 +412,9 @@ export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({
                       <li key={item.id} className={`${styles.row} ${styles.rowWrap}`}>
                         <span className={styles.rowText}>
                           {item.full_name}
-                          {item.department && <span className={styles.muted}> · {item.department}</span>}
+                          <span className={styles.muted}>
+                            {`${item.department ? ` · ${item.department}` : ''}${periodSuffix(item.valid_from, item.valid_to)}`}
+                          </span>
                         </span>
                         <label
                           className={styles.scheduleToggle}

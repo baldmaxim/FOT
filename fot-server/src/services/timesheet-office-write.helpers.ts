@@ -1,6 +1,11 @@
 /** Помощники записи окна «Режим табелирования» (timesheet-office.service.ts). */
+import * as Sentry from '@sentry/node';
+import { invalidateCaches } from '../middleware/cacheResponse.js';
+import { employeeCache } from './employee-cache.service.js';
+import { invalidateDashboardCache } from './skud-dashboard.service.js';
 import { TimesheetOfficeError } from './timesheet-office-error.js';
 import { isRetryableDbError } from './timesheet-snapshot-tx.js';
+import { rebuildVersionObjectsForMonth } from './timesheet-version-objects-rebuild.service.js';
 
 const MAX_ATTEMPTS = 3;
 
@@ -45,4 +50,37 @@ export function normalizeObjectAssignments(items: readonly ITimesheetOfficeObjec
     );
   }
   return targets;
+}
+
+/** Сброс кэшей после записи окна. */
+export function invalidateAfterWrite(): void {
+  employeeCache.clear();
+  invalidateCaches(
+    'timesheet',
+    'timesheet:today',
+    'timesheet:overview',
+    'timesheet:overview:today',
+    'timesheet:search',
+  );
+  // Часы «По графику» видны и на дашборде (свой кэш на 60 с).
+  invalidateDashboardCache();
+}
+
+/**
+ * Утверждённые подачи месяца с этими сотрудниками — новая редакция для API 1С сразу: текущего
+ * месяца — не дожидаясь его фиксации, прошлого — после правки его фиксации («с прошлого
+ * месяца»); меняются только эти сотрудники. Сбой — в Sentry: запись окна уже сделана, а ночная
+ * пересборка соберёт назначенных заново (для прошлого месяца — по откату objects_rebuilt_month).
+ */
+export async function rebuildMonthVersions(month: string, employeeIds: number[]): Promise<void> {
+  if (employeeIds.length === 0) return;
+  try {
+    const rebuilt = await rebuildVersionObjectsForMonth(month, {
+      employeeIds, onlyListedEmployees: true,
+    });
+    if (rebuilt.failures > 0) console.warn(`[timesheet-office] пересборка подач: сбоев ${rebuilt.failures}`);
+  } catch (error) {
+    console.error(`[timesheet-office] пересборка подач ${month} не удалась:`, error);
+    Sentry.captureException(error, { tags: { source: 'timesheet-office' }, extra: { month, employeeIds } });
+  }
 }

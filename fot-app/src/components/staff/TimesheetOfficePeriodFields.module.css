@@ -1,0 +1,50 @@
+/* Период назначения в окне «Режим табелирования» (миграция 392). Mobile-first: «с [..]» и
+   «по [..]» — пары, на узком экране друг под другом, с 400 px — в строку. Двойной класс
+   перебивает глобальный .sc-schedule-filter (FilterBar.css). */
+
+.period {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.pair {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 170px;
+  min-width: 0;
+  max-width: 260px;
+}
+
+.word {
+  flex: 0 0 auto;
+  min-width: 20px;
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+
+/* Тап-цель 44 px и 16 px — без автозума iOS/Android. */
+.select.select {
+  flex: 1 1 auto;
+  order: 0;
+  min-width: 0;
+  height: auto;
+  min-height: 44px;
+  font-size: 16px;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.select.select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Десктоп с мышью — плотнее, как выбор объекта в таблице окна. */
+@media (min-width: 769px) and (pointer: fine) {
+  .select.select {
+    min-height: 34px;
+    font-size: 13px;
+  }
+}

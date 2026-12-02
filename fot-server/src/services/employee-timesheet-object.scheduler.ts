@@ -9,6 +9,7 @@ import {
 } from './employee-timesheet-object.service.js';
 import { freezeMonth, recomputeCurrentMonth } from './employee-timesheet-object-auto.service.js';
 import { rebuildVersionObjectsForMonth } from './timesheet-version-objects-rebuild.service.js';
+import { expireTimesheetWindowPeriods } from './timesheet-office-expiry.service.js';
 import { query } from '../config/postgres.js';
 
 /**
@@ -20,6 +21,8 @@ import { query } from '../config/postgres.js';
  *   1. пока прошлый месяц не зафиксирован — фиксация следующего месяца по порядку;
  *   2. пока пересборка отстаёт от фиксации — пересборка объектов редакций месяца;
  *   3. сегодня не 1-е и расчёт за сегодня не сделан — пересчёт с 1-го числа по вчера.
+ * После фиксации (перед пересборкой и пересчётом) — один раз за проход окончание периодов окна
+ * «Режим табелирования» (392): его сбой в Sentry, шаги ниже он не задерживает.
  */
 const TICK_INTERVAL_MS = 15 * 60_000;
 const STARTUP_DELAY_MS = 180_000;
@@ -91,6 +94,19 @@ function reportLateFreeze(state: ITimesheetObjectAutoState | null, now: Date): v
   });
 }
 
+/** Окончание периодов окна: сбой — в Sentry, проход идёт дальше; повтор — на следующем проходе. */
+async function expireWindowPeriodsSafely(now: Date): Promise<void> {
+  try {
+    const result = await expireTimesheetWindowPeriods(now);
+    if (result.departments + result.employees + result.stale > 0) {
+      console.log(`[timesheet-object] окончание периодов окна: ${JSON.stringify(result)}`);
+    }
+  } catch (error) {
+    console.error('[timesheet-object] окончание периодов окна не удалось:', error instanceof Error ? error.message : error);
+    Sentry.captureException(error, { tags: { source: 'timesheet-office-expiry' } });
+  }
+}
+
 /**
  * Один проход: шаги до idle. Максимум шагов ограничен, чтобы при ошибке в решении
  * тик не крутился бесконечно.
@@ -98,6 +114,7 @@ function reportLateFreeze(state: ITimesheetObjectAutoState | null, now: Date): v
 async function runSteps(now: Date): Promise<CronRunStatus> {
   let status: CronRunStatus = 'ok';
   let skipRebuild = false;
+  let expiryChecked = false;
   for (let guard = 0; guard < 36; guard += 1) {
     const state = await readTimesheetObjectState();
     const step = nextTimesheetObjectStep(state, now, { skipRebuild });
@@ -108,6 +125,11 @@ async function runSteps(now: Date): Promise<CronRunStatus> {
       console.log(`[timesheet-object] фиксация ${step.month}: ${JSON.stringify(result)}`);
       if (result.kind === 'skipped') return status;
       continue;
+    }
+    // Прошлый месяц зафиксирован: назначения окна, чей период кончился, — снять.
+    if (!expiryChecked) {
+      expiryChecked = true;
+      await expireWindowPeriodsSafely(now);
     }
     if (step.kind === 'rebuild') {
       const result = await rebuildVersionObjectsForMonth(step.month);

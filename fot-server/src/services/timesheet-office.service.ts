@@ -18,13 +18,15 @@
  *
  * «По графику» (миграция 358, timesheet-schedule-mode.service.ts) пишется в той же транзакции:
  * отказ любой части — не сохраняется ничего. Подачи 1С эта часть не трогает.
+ *
+ * Период «с … по …» месяцами (миграция 392, timesheet-office-period.ts): «с прошлого месяца» —
+ * назначение и в фиксации прошлого месяца (timesheet-office-frozen-month.ts), после COMMIT
+ * подачи прошлого месяца с изменёнными сотрудниками получают новую редакцию; «по» — снимет
+ * планировщик после фиксации последнего месяца (timesheet-office-expiry.service.ts).
  */
-import * as Sentry from '@sentry/node';
 import type { AuthenticatedRequest } from '../types/index.js';
 import { query, withTransaction } from '../config/postgres.js';
-import { invalidateCaches } from '../middleware/cacheResponse.js';
 import { canWriteDepartmentInScope, canWriteEmployeeInScope } from './data-scope.service.js';
-import { employeeCache } from './employee-cache.service.js';
 import {
   isOfficeAddress,
   loadContractorDepartmentIds,
@@ -47,7 +49,6 @@ import {
   type IOfficeAuditEntry,
 } from './timesheet-office-rule.js';
 import { recomputeTimesheetObjectsNow } from './timesheet-object-recompute.service.js';
-import { invalidateDashboardCache } from './skud-dashboard.service.js';
 import { TimesheetOfficeError } from './timesheet-office-error.js';
 import {
   applyScheduleChanges,
@@ -56,11 +57,23 @@ import {
   type IScheduleModeChanges,
 } from './timesheet-schedule-mode.service.js';
 import {
+  invalidateAfterWrite,
   normalizeObjectAssignments,
+  rebuildMonthVersions,
   withRetry,
   type ITimesheetOfficeObjectAssignment,
 } from './timesheet-office-write.helpers.js';
-import { rebuildVersionObjectsForMonth } from './timesheet-version-objects-rebuild.service.js';
+import {
+  newPeriodStart,
+  periodAudit,
+  resolveOfficePeriod,
+  toPeriodMonth,
+  writePinPeriods,
+  writeRepeatedDepartmentPeriods,
+  type ITimesheetOfficePeriodInput,
+} from './timesheet-office-period.js';
+import { applyWindowToFrozenMonth, type IFrozenMonthSkipped } from './timesheet-office-frozen-month.js';
+import { loadActiveDepartmentMemberIds, removeOfficeDepartments, removeWindowPins } from './timesheet-office-remove.js';
 
 /** Предел одного списка в запросе записи. */
 export const TIMESHEET_OFFICE_BATCH_LIMIT = 500;
@@ -75,6 +88,8 @@ export interface ITimesheetOfficeUpdate {
   employees: { add: number[]; remove: number[]; objects?: ITimesheetOfficeObjectAssignment[] };
   /** «По графику»: add — отметить, remove — снять. */
   schedule?: IScheduleModeChanges;
+  /** Период назначений из add/objects (392); нет — «с текущего месяца, бессрочно», повтор без изменений. */
+  period?: ITimesheetOfficePeriodInput;
 }
 
 export interface ITimesheetOfficeResult {
@@ -92,6 +107,14 @@ export interface ITimesheetOfficeResult {
   /** «По графику»: отмечено и снято. */
   schedule_added: number;
   schedule_removed: number;
+  /** Изменён период у уже назначенных (повтор с периодом). */
+  periods_changed: number;
+  /** Период «с прошлого месяца»: месяц (YYYY-MM), иначе null. */
+  previous_month: string | null;
+  /** Строк фиксации прошлого месяца переписано. */
+  previous_month_changed: number;
+  /** Рабочие по проходам — прошлый месяц у них не переписан. */
+  previous_month_skipped: IFrozenMonthSkipped[];
 }
 
 const unique = <T>(values: readonly T[]): T[] => [...new Set(values)];
@@ -125,23 +148,11 @@ const employeeCheckSql = (lock: boolean): string =>
     WHERE e.id = ANY($1::int[])
     ORDER BY e.id${lock ? '\n    FOR UPDATE' : ''}`;
 
-function invalidateAfterWrite(): void {
-  employeeCache.clear();
-  invalidateCaches(
-    'timesheet',
-    'timesheet:today',
-    'timesheet:overview',
-    'timesheet:overview:today',
-    'timesheet:search',
-  );
-  // Часы «По графику» видны и на дашборде (свой кэш на 60 с).
-  invalidateDashboardCache();
-}
-
 /** Аудит личного назначения: target — «Офис», объект или снятие. */
 const personalAudit = (
   row: IEmployeeCheckRow,
   target: { kind: 'office' } | { kind: 'object'; objectId: string } | { kind: 'remove' },
+  period?: { valid_from: string | null; valid_to: string | null },
 ): IOfficeAuditEntry => ({
   entityType: 'employee',
   entityId: String(Number(row.id)),
@@ -155,8 +166,11 @@ const personalAudit = (
     new_mode: target.kind === 'office' ? 'current_activity' : target.kind === 'object' ? 'object' : row.mode,
     new_object_id: target.kind === 'object' ? target.objectId : target.kind === 'remove' ? row.object_id : null,
     new_set_by: target.kind === 'remove' ? 'auto' : null,
+    ...(period ?? {}),
   },
 });
+
+
 
 /** Точный повтор: уже назначен этот же объект из окна. */
 const isSameObjectPin = (row: IEmployeeCheckRow | undefined, objectId: string): boolean =>
@@ -174,6 +188,8 @@ export async function updateTimesheetOffice(
   const empRemove = unique(input.employees.remove);
   const objectTargets = normalizeObjectAssignments(input.employees.objects ?? []);
   const empObjects = [...objectTargets.keys()].sort((a, b) => a - b);
+  const period = resolveOfficePeriod(input.period, now);
+  const fromPreviousMonth = period.explicit && period.from === period.previous;
 
   const overlap = [
     ...deptAdd.filter(id => deptRemove.includes(id)),
@@ -189,6 +205,7 @@ export async function updateTimesheetOffice(
     changed: false, departments_added: 0, departments_removed: 0,
     employees_added: 0, objects_assigned: 0, employees_removed: 0, members_applied: 0, recomputed: 0,
     schedule_added: 0, schedule_removed: 0,
+    periods_changed: 0, previous_month: null, previous_month_changed: 0, previous_month_skipped: [],
   };
   const scheduleInput = input.schedule ?? { add: [], remove: [] };
   const hasOfficeChanges = deptAdd.length + deptRemove.length + empAdd.length + empRemove.length + empObjects.length > 0;
@@ -280,7 +297,7 @@ export async function updateTimesheetOffice(
   // Снимок проверенного: скоуп зависит от отдела сотрудника — под FOR UPDATE он не изменится.
   const lockIds = unique([...empAssign, ...personalToRemove]).sort((a, b) => a - b);
 
-  const { result, personalChanged } = await withRetry(() => withTransaction(async client => {
+  const { result, personalChanged, previousMonthChanged } = await withRetry(() => withTransaction(async client => {
     await client.query('SELECT pg_advisory_xact_lock($1::bigint)', [TIMESHEET_MODE_LOCK_KEY]);
 
     // Fail-closed: без состояния расчёта или до фиксации прошлого месяца запись попала бы в него.
@@ -289,6 +306,12 @@ export async function updateTimesheetOffice(
     if (hasOfficeChanges && (!state || state.frozen_month < previousMonthStartMsk(now))) {
       throw new TimesheetOfficeError(
         409, 'TIMESHEET_OFFICE_MONTH_NOT_FROZEN', 'Объект за прошлый месяц ещё фиксируется — попробуйте позже',
+      );
+    }
+    // Прошлый месяц не позже базовой фиксации читается из базовой строки — переписывать его нельзя.
+    if (fromPreviousMonth && state && state.baseline_month >= period.previous) {
+      throw new TimesheetOfficeError(
+        400, 'TIMESHEET_OFFICE_PERIOD_INVALID', 'Прошлый месяц не позже базовой фиксации — начните с текущего',
       );
     }
 
@@ -310,6 +333,8 @@ export async function updateTimesheetOffice(
     }
 
     const audit: IOfficeAuditEntry[] = [];
+    // Период нового назначения — в его аудит.
+    const assignedPeriod = { valid_from: toPeriodMonth(newPeriodStart(period)), valid_to: toPeriodMonth(period.to) };
 
     // Личное назначение — поверх любого объекта, в том числе того же от авто: меняются
     // источник и автор. Точный повтор (то же назначение из окна) — пропуск.
@@ -332,7 +357,7 @@ export async function updateTimesheetOffice(
         [addIds, req.user.id],
       )).rows.map(row => Number(row.id))
       : [];
-    for (const id of added) audit.push(personalAudit(lockedById.get(id)!, { kind: 'office' }));
+    for (const id of added) audit.push(personalAudit(lockedById.get(id)!, { kind: 'office' }, assignedPeriod));
 
     // Объект: условие точного повтора — ещё раз в самом UPDATE; id по возрастанию.
     const objectsAssigned = objectIds.length > 0
@@ -356,49 +381,49 @@ export async function updateTimesheetOffice(
       )).rows.map(row => Number(row.id)).sort((a, b) => a - b)
       : [];
     for (const id of objectsAssigned) {
-      audit.push(personalAudit(lockedById.get(id)!, { kind: 'object', objectId: objectTargets.get(id)! }));
+      audit.push(personalAudit(lockedById.get(id)!, { kind: 'object', objectId: objectTargets.get(id)! }, assignedPeriod));
+    }
+
+    // Период: назначенным сейчас — из запроса; точному повтору — только если период задан.
+    const assignedNow = new Set([...added, ...objectsAssigned]);
+    const repeated = [
+      ...empAdd.filter(id => lockedById.get(id)?.personal_office === true),
+      ...empObjects.filter(id => isSameObjectPin(lockedById.get(id), objectTargets.get(id)!)),
+    ].filter(id => !assignedNow.has(id));
+    const pinPeriodChanges = await writePinPeriods(client, [...assignedNow], repeated, period);
+    for (const change of pinPeriodChanges) {
+      if (assignedNow.has(Number(change.id))) continue;
+      audit.push(periodAudit('employee', change, lockedById.get(Number(change.id))?.full_name ?? null));
     }
 
     // Снятие: объект снова авто (set_by = 'auto'), пересчёт по часам — ниже; автора обнулит триггер 289.
     const removeIds = personalToRemove.filter(id => lockedById.get(id)?.personal_pin === true);
-    const removed = removeIds.length > 0
-      ? (await client.query<{ id: number | string }>(
-        `UPDATE employees e
-            SET timesheet_export_set_by = 'auto',
-                updated_at = now()
-          WHERE e.id = ANY($1::int[])
-            AND ${personalPinSql('e')}
-          RETURNING e.id`,
-        [removeIds],
-      )).rows.map(row => Number(row.id))
-      : [];
+    const removed = await removeWindowPins(client, removeIds);
     for (const id of removed) audit.push(personalAudit(lockedById.get(id)!, { kind: 'remove' }));
 
-    const departmentsRemoved = deptRemove.length > 0
-      ? (await client.query<{ id: string; name: string | null }>(
-        `DELETE FROM timesheet_office_departments tod
-          WHERE tod.org_department_id = ANY($1::uuid[])
-          RETURNING tod.org_department_id::text AS id,
-                    (SELECT d.name FROM org_departments d WHERE d.id = tod.org_department_id) AS name`,
-        [deptRemove],
-      )).rows
-      : [];
+    const departmentsRemoved = await removeOfficeDepartments(client, deptRemove);
     for (const row of departmentsRemoved) {
       audit.push({ entityType: 'org_department', entityId: row.id, details: { department_name: row.name, office: false } });
     }
 
+    // Отделы, уже стоящие с «Офисом», — период повтора (до INSERT: новые он не видит).
+    const departmentPeriodChanges = await writeRepeatedDepartmentPeriods(client, deptAdd, period);
+    for (const change of departmentPeriodChanges) audit.push(periodAudit('org_department', change, change.name ?? null));
+
     const departmentsAdded = deptAdd.length > 0
       ? (await client.query<{ id: string; name: string | null }>(
-        `INSERT INTO timesheet_office_departments AS tod (org_department_id, created_by)
-         SELECT unnest($1::uuid[]), $2::uuid
+        `INSERT INTO timesheet_office_departments AS tod (org_department_id, created_by, valid_from, valid_to)
+         SELECT unnest($1::uuid[]), $2::uuid, $3::date, $4::date
          ON CONFLICT (org_department_id) DO NOTHING
          RETURNING tod.org_department_id::text AS id,
                    (SELECT d.name FROM org_departments d WHERE d.id = tod.org_department_id) AS name`,
-        [deptAdd, req.user.id],
+        [deptAdd, req.user.id, newPeriodStart(period), period.to],
       )).rows
       : [];
     for (const row of departmentsAdded) {
-      audit.push({ entityType: 'org_department', entityId: row.id, details: { department_name: row.name, office: true } });
+      audit.push({
+        entityType: 'org_department', entityId: row.id, details: { department_name: row.name, office: true, ...assignedPeriod },
+      });
     }
 
     // Правило для отделов из add — и уже отмеченных — и для отделов, где сняли личное
@@ -413,19 +438,23 @@ export async function updateTimesheetOffice(
     const scheduleResult = await applyScheduleChanges(client, schedule, { userId: req.user.id, now });
     audit.push(...scheduleResult.audit);
 
+    // «С прошлого месяца»: то же назначение — в фиксации прошлого месяца.
+    const frozen = fromPreviousMonth
+      ? await applyWindowToFrozenMonth(client, {
+        month: period.previous,
+        departmentIds: deptAdd,
+        officeIds: empAdd,
+        objectTargets: new Map(empObjects.map(id => [id, objectTargets.get(id)!])),
+        userId: req.user.id,
+      })
+      : { changedIds: [], skipped: [], audit: [] };
+    audit.push(...frozen.audit);
+
     await writeOfficeAudit(client, audit, { req, userId: req.user.id });
 
     // «Вернуть»: с кого снято назначение — лично или «Офис» с отдела, — тем объект по часам
     // сразу; сотрудников отделов с «Офисом» и назначенных лично пересчёт пропускает.
-    const removedDepartmentMembers = departmentsRemoved.length > 0
-      ? (await client.query<{ id: number | string }>(
-        `SELECT e.id FROM employees e
-          WHERE e.org_department_id = ANY($1::uuid[])
-            AND e.is_archived = false
-            AND e.employment_status = 'active'`,
-        [departmentsRemoved.map(row => row.id)],
-      )).rows.map(row => Number(row.id))
-      : [];
+    const removedDepartmentMembers = await loadActiveDepartmentMemberIds(client, departmentsRemoved.map(row => row.id));
     const recomputed = await recomputeTimesheetObjectsNow(client, [...removed, ...removedDepartmentMembers], {
       contractorIds, now, userId: req.user.id, reason: 'office_removed',
     });
@@ -442,30 +471,19 @@ export async function updateTimesheetOffice(
         recomputed: recomputed.length,
         schedule_added: scheduleResult.added,
         schedule_removed: scheduleResult.removed,
+        periods_changed: pinPeriodChanges.filter(change => !assignedNow.has(Number(change.id))).length
+          + departmentPeriodChanges.length,
+        previous_month: fromPreviousMonth ? toPeriodMonth(period.previous) : null,
+        previous_month_changed: frozen.changedIds.length,
+        previous_month_skipped: frozen.skipped,
       },
       personalChanged: unique([...added, ...objectsAssigned, ...removed]).sort((a, b) => a - b),
+      previousMonthChanged: frozen.changedIds,
     };
   }));
 
   if (result.changed) invalidateAfterWrite();
-  await rebuildCurrentMonthVersions(personalChanged, now);
+  await rebuildMonthVersions(currentMonthStartMsk(now), personalChanged);
+  await rebuildMonthVersions(period.previous, previousMonthChanged);
   return result;
-}
-
-/**
- * Утверждённые подачи текущего месяца с этими сотрудниками — новая редакция для API 1С сразу,
- * не дожидаясь фиксации месяца; меняются только эти сотрудники. Сбой — в Sentry: запись окна
- * уже сделана, а ночная пересборка после фиксации месяца соберёт назначенных заново.
- */
-async function rebuildCurrentMonthVersions(employeeIds: number[], now: Date): Promise<void> {
-  if (employeeIds.length === 0) return;
-  try {
-    const rebuilt = await rebuildVersionObjectsForMonth(currentMonthStartMsk(now), {
-      employeeIds, onlyListedEmployees: true,
-    });
-    if (rebuilt.failures > 0) console.warn(`[timesheet-office] пересборка подач: сбоев ${rebuilt.failures}`);
-  } catch (error) {
-    console.error('[timesheet-office] пересборка подач текущего месяца не удалась:', error);
-    Sentry.captureException(error, { tags: { source: 'timesheet-office' }, extra: { employeeIds } });
-  }
 }

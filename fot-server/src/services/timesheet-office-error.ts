@@ -1,6 +1,7 @@
-/** Ошибка окна «Режим табелирования» (миграции 291, 358): статус HTTP, код и подробности. */
+/** Ошибка окна «Режим табелирования» (миграции 291, 358, 392): статус HTTP, код и подробности. */
 export type TimesheetOfficeErrorCode =
   | 'TIMESHEET_OFFICE_INVALID'
+  | 'TIMESHEET_OFFICE_PERIOD_INVALID'
   | 'TIMESHEET_OFFICE_FORBIDDEN'
   | 'TIMESHEET_OFFICE_MONTH_NOT_FROZEN'
   | 'TIMESHEET_OFFICE_CHANGED'

@@ -68,12 +68,14 @@ import { enforceOfficeForDepartments } from './timesheet-office-rule.js';
 import { updateTimesheetOffice } from './timesheet-office.service.js';
 import { refreezeDepartmentMonth } from './timesheet-object-month-refreeze.service.js';
 import { applyOfficeWindowToFrozenMonth, fixWorkersFrozenMonth } from './employee-timesheet-object-month-fix.service.js';
+import { expireTimesheetWindowPeriods } from './timesheet-office-expiry.service.js';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../../docs/migrations/', import.meta.url));
 const MIGRATION = readFileSync(`${MIGRATIONS_DIR}288_employee_timesheet_object.sql`, 'utf8');
 const MIGRATION_AUTHOR = readFileSync(`${MIGRATIONS_DIR}289_timesheet_object_author.sql`, 'utf8');
 const MIGRATION_DROP_MODE = readFileSync(`${MIGRATIONS_DIR}290_drop_timesheet_mode_management.sql`, 'utf8');
 const MIGRATION_OFFICE = readFileSync(`${MIGRATIONS_DIR}291_timesheet_office_departments.sql`, 'utf8');
+const MIGRATION_PERIODS = readFileSync(`${MIGRATIONS_DIR}392_timesheet_window_periods.sql`, 'utf8');
 
 const ROOT = '00000000-0000-0000-0000-00000000c000';
 const CONTR = '00000000-0000-0000-0000-00000000c001';
@@ -105,7 +107,7 @@ let baseline = '';
 const resetSchema = async (): Promise<void> => {
   await pg.pool!.query(`
     DROP TABLE IF EXISTS employee_timesheet_object_months, timesheet_object_auto_state, timesheet_versions,
-      department_object_assignment, timesheet_office_departments, audit_logs, employees, skud_objects,
+      department_object_assignment, timesheet_office_departments, timesheet_window_pin_periods, audit_logs, employees, skud_objects,
       org_departments, user_profiles, system_roles, role_page_access, access_pages CASCADE;
     CREATE TABLE access_pages (
       key text PRIMARY KEY, label text NULL, group_code text NULL, group_label text NULL, area text NULL,
@@ -362,6 +364,7 @@ describe.skipIf(!PG_URL)('объект табелирования (288) на Pos
       await pg.pool!.query(MIGRATION_AUTHOR);
       await pg.pool!.query(MIGRATION_DROP_MODE);
       await pg.pool!.query(MIGRATION_OFFICE);
+      await pg.pool!.query(MIGRATION_PERIODS);
     });
 
     it('активация: ручные режимы пересчитаны, подрядчик и архивный не тронуты; повтор — без изменений; пропущенный месяц при включённом расчёте — отказ', async () => {
@@ -531,6 +534,7 @@ describe.skipIf(!PG_URL)('объект табелирования (288) на Pos
       await pg.pool!.query(MIGRATION_AUTHOR);
       await pg.pool!.query(MIGRATION_DROP_MODE);
       await pg.pool!.query(MIGRATION_OFFICE);
+      await pg.pool!.query(MIGRATION_PERIODS);
     });
 
     it('восстановление из журнала: только правка человеком того же пути и значения без скрипта после неё', async () => {
@@ -694,6 +698,7 @@ describe.skipIf(!PG_URL)('объект табелирования (288) на Pos
       await pg.pool!.query(MIGRATION_AUTHOR);
       await pg.pool!.query(MIGRATION_DROP_MODE);
       await pg.pool!.query(MIGRATION_OFFICE);
+      await pg.pool!.query(MIGRATION_PERIODS);
       current = shift(baseline, 1);
       hours.byEmployee = new Map();
       await pg.pool!.query(`
@@ -716,6 +721,7 @@ describe.skipIf(!PG_URL)('объект табелирования (288) на Pos
 
     it('миграция 291: таблица, право для admin и hr_admin; повтор ничего не меняет', async () => {
       await pg.pool!.query(MIGRATION_OFFICE);
+      await pg.pool!.query(MIGRATION_PERIODS);
       expect(await q(`SELECT key, sort_order FROM access_pages WHERE key = '/staff-control/timesheet-office'`))
         .toEqual([{ key: '/staff-control/timesheet-office', sort_order: 164 }]);
       expect(await q(`SELECT role_code, can_view, can_edit FROM role_page_access
@@ -941,6 +947,7 @@ describe.skipIf(!PG_URL)('объект табелирования (288) на Pos
       await pg.pool!.query(MIGRATION_AUTHOR);
       await pg.pool!.query(MIGRATION_DROP_MODE);
       await pg.pool!.query(MIGRATION_OFFICE);
+      await pg.pool!.query(MIGRATION_PERIODS);
       current = shift(baseline, 1);
       next = nextMonthStart(current);
       hours.byEmployee = new Map();
@@ -1118,6 +1125,7 @@ describe.skipIf(!PG_URL)('объект табелирования (288) на Pos
       await pg.pool!.query(MIGRATION_AUTHOR);
       await pg.pool!.query(MIGRATION_DROP_MODE);
       await pg.pool!.query(MIGRATION_OFFICE);
+      await pg.pool!.query(MIGRATION_PERIODS);
       month = shift(baseline, 1);
       await pg.pool!.query(`
         INSERT INTO org_departments (id, name) VALUES ('${D_OFFICE}', 'УОК-Офис');
@@ -1214,6 +1222,7 @@ describe.skipIf(!PG_URL)('объект табелирования (288) на Pos
       await pg.pool!.query(MIGRATION_AUTHOR);
       await pg.pool!.query(MIGRATION_DROP_MODE);
       await pg.pool!.query(MIGRATION_OFFICE);
+      await pg.pool!.query(MIGRATION_PERIODS);
       current = shift(baseline, 1);
       next = nextMonthStart(current);
       hours.byEmployee = new Map();
@@ -1349,6 +1358,7 @@ describe.skipIf(!PG_URL)('объект табелирования (288) на Pos
       await pg.pool!.query(MIGRATION_AUTHOR);
       await pg.pool!.query(MIGRATION_DROP_MODE);
       await pg.pool!.query(MIGRATION_OFFICE);
+      await pg.pool!.query(MIGRATION_PERIODS);
       current = shift(baseline, 1);
       next = nextMonthStart(current);
       hours.byEmployee = new Map();
@@ -1446,6 +1456,151 @@ describe.skipIf(!PG_URL)('объект табелирования (288) на Pos
         [92, 'current_activity', null, null],
         [93, 'object', DOM, null],
       ]);
+    });
+  });
+
+  describe('период назначения окна «с … по …» (392)', () => {
+    const U_HR = '00000000-0000-0000-0000-00000000b392';
+    const D_GO = '00000000-0000-0000-0000-00000000d392';
+    const req = { user: { id: U_HR }, ip: '127.0.0.1', headers: {}, socket: {} } as never;
+    // Прошлый месяц — после базовой фиксации: «сейчас» — через два месяца от базовой.
+    let previous = '';
+    let current = '';
+    let now = new Date();
+    const ym = (monthStart: string): string => monthStart.slice(0, 7);
+
+    const frozen = async (ids: number[]) => q(
+      `SELECT employee_id, mode, object_id::text, set_by, set_by_user_id::text AS author, (set_at IS NOT NULL) AS has_set_at
+         FROM employee_timesheet_object_months WHERE month = $1::date AND employee_id = ANY($2::int[]) ORDER BY employee_id`,
+      [previous, ids],
+    );
+    const upd = (over: {
+      dAdd?: string[]; add?: number[]; remove?: number[]; objects?: Array<{ id: number; object_id: string }>;
+      period?: { from: string | null; to: string | null };
+    }) => ({
+      departments: { add: over.dAdd ?? [], remove: [] },
+      employees: { add: over.add ?? [], remove: over.remove ?? [], objects: over.objects ?? [] },
+      ...(over.period ? { period: over.period } : {}),
+    });
+
+    beforeAll(async () => {
+      await resetSchema();
+      await pg.pool!.query(MIGRATION);
+      await pg.pool!.query(MIGRATION_AUTHOR);
+      await pg.pool!.query(MIGRATION_DROP_MODE);
+      await pg.pool!.query(MIGRATION_OFFICE);
+      await pg.pool!.query(MIGRATION_PERIODS);
+      previous = shift(baseline, 1);
+      current = nextMonthStart(previous);
+      now = new Date(`${current.slice(0, 8)}10T12:00:00+03:00`);
+      hours.byEmployee = new Map();
+      rebuild.fn.mockClear();
+      await pg.pool!.query(`
+        INSERT INTO org_departments (id, name) VALUES ('${D_GO}', 'Гарантийный отдел');
+        INSERT INTO user_profiles (id, full_name) VALUES ('${U_HR}', 'Кадровый админ');
+        INSERT INTO employees (id, full_name, org_department_id, employment_status,
+                               timesheet_export_mode, timesheet_export_object_id, timesheet_export_set_by) VALUES
+          (300, 'Барышева', '${D_GO}', 'active', 'object', '${ZIL}', 'auto'),
+          (301, 'Рабочий по проходам', '${D_GO}', 'active', 'skud', NULL, 'auto'),
+          (303, 'Уволенная', '${D_GO}', 'fired', 'object', '${ZIL}', 'auto'),
+          (305, 'Будет объект', '${D_OWN}', 'active', 'object', '${ZIL}', 'auto'),
+          (306, 'Будет «Офис» по месяц', '${D_OWN}', 'active', 'object', '${ZIL}', 'auto');
+        INSERT INTO employees (id, full_name, org_department_id, timesheet_export_mode, timesheet_export_object_id,
+                               timesheet_export_set_by, timesheet_export_set_by_user_id, timesheet_export_set_at) VALUES
+          (302, 'Назначен лично', '${D_GO}', 'object', '${DOM}', NULL, '${U_HR}', now() - interval '40 days');
+        INSERT INTO employee_timesheet_object_months (employee_id, month, mode, object_id, set_by) VALUES
+          (300, '${previous}', 'object', '${ZIL}', 'auto'),
+          (301, '${previous}', 'skud', NULL, 'auto'),
+          (303, '${previous}', 'object', '${ZIL}', 'auto'),
+          (305, '${previous}', 'object', '${ZIL}', 'auto'),
+          (306, '${previous}', 'object', '${ZIL}', 'auto');
+        INSERT INTO employee_timesheet_object_months (employee_id, month, mode, object_id, set_by, set_by_user_id, set_at) VALUES
+          (302, '${previous}', 'object', '${DOM}', NULL, '${U_HR}', now() - interval '40 days');
+        UPDATE timesheet_object_auto_state
+           SET enabled = true, frozen_month = '${previous}', objects_rebuilt_month = '${previous}', applied_date = NULL;
+      `);
+    });
+
+    it('миграция 392: период личным назначениям из окна — месяц постановки, бессрочно; повтор ничего не меняет', async () => {
+      // Назначение 302 вставлено после 392 — повтор миграции дописывает период только ему.
+      await pg.pool!.query(MIGRATION_PERIODS);
+      expect(await q(`SELECT employee_id, valid_from::text, valid_to FROM timesheet_window_pin_periods ORDER BY employee_id`))
+        .toEqual([{
+          employee_id: 302,
+          valid_from: (await q<{ m: string }>(
+            `SELECT date_trunc('month', timesheet_export_set_at AT TIME ZONE 'Europe/Moscow')::date::text AS m FROM employees WHERE id = 302`,
+          ))[0].m,
+          valid_to: null,
+        }]);
+      await pg.pool!.query(MIGRATION_PERIODS);
+      expect(await q(`SELECT count(*)::int AS n FROM timesheet_window_pin_periods`)).toEqual([{ n: 1 }]);
+    });
+
+    it('«Офис» отделу «с прошлого месяца»: фиксация прошлого месяца у сотрудников отдела; рабочий, назначенный лично и уволенный — нет; повтор — 0', async () => {
+      const result = await updateTimesheetOffice(req, upd({ dAdd: [D_GO], period: { from: ym(previous), to: null } }), now);
+      expect(result).toMatchObject({
+        changed: true, departments_added: 1, previous_month: ym(previous), previous_month_changed: 1,
+        previous_month_skipped: [{ id: 301, full_name: 'Рабочий по проходам' }],
+      });
+      expect(await frozen([300, 301, 302, 303])).toEqual([
+        { employee_id: 300, mode: 'current_activity', object_id: null, set_by: 'auto', author: null, has_set_at: false },
+        { employee_id: 301, mode: 'skud', object_id: null, set_by: 'auto', author: null, has_set_at: false },
+        { employee_id: 302, mode: 'object', object_id: DOM, set_by: null, author: U_HR, has_set_at: true },
+        { employee_id: 303, mode: 'object', object_id: ZIL, set_by: 'auto', author: null, has_set_at: false },
+      ]);
+      expect(await q(`SELECT valid_from::text, valid_to FROM timesheet_office_departments WHERE org_department_id = $1`, [D_GO]))
+        .toEqual([{ valid_from: previous, valid_to: null }]);
+      expect((await q<{ m: string }>('SELECT objects_rebuilt_month::text AS m FROM timesheet_object_auto_state'))[0].m)
+        .toBe(minusMonth(previous));
+      expect(rebuild.fn).toHaveBeenCalledWith(previous, { employeeIds: [300], onlyListedEmployees: true });
+      // Табель и 1С за прошлый месяц читают фиксацию.
+      const resolved = await resolveExportModes([300], undefined, { month: previous, now });
+      expect(resolved.get(300)).toMatchObject({ mode: 'current_activity' });
+
+      const again = await updateTimesheetOffice(req, upd({ dAdd: [D_GO], period: { from: ym(previous), to: null } }), now);
+      expect(again).toMatchObject({ changed: false, periods_changed: 0, previous_month_changed: 0 });
+    });
+
+    it('объект сотруднику «с прошлого месяца по текущий»: строка фиксации с автором, период; «Снять» удаляет период, прошлый месяц остаётся', async () => {
+      const result = await updateTimesheetOffice(
+        req, upd({ objects: [{ id: 305, object_id: DOM }], period: { from: ym(previous), to: ym(current) } }), now,
+      );
+      expect(result).toMatchObject({ objects_assigned: 1, previous_month_changed: 1 });
+      expect(await frozen([305])).toEqual([
+        { employee_id: 305, mode: 'object', object_id: DOM, set_by: null, author: U_HR, has_set_at: true },
+      ]);
+      expect(await q(`SELECT valid_from::text, valid_to::text FROM timesheet_window_pin_periods WHERE employee_id = 305`))
+        .toEqual([{ valid_from: previous, valid_to: current }]);
+      const resolved = await resolveExportModes([305], undefined, { month: previous, now });
+      expect(resolved.get(305)).toMatchObject({ mode: 'object', pinnedObjectId: DOM, windowPin: true });
+
+      await updateTimesheetOffice(req, upd({ remove: [305] }), now);
+      expect(await q(`SELECT count(*)::int AS n FROM timesheet_window_pin_periods WHERE employee_id = 305`)).toEqual([{ n: 0 }]);
+      expect((await frozen([305]))[0]).toMatchObject({ mode: 'object', object_id: DOM });
+    });
+
+    it('окончание: «по» текущий месяц — до его фиксации не снимается; после — снято, как «Снять»; повтор — 0', async () => {
+      await updateTimesheetOffice(req, upd({ add: [306], period: { from: null, to: ym(current) } }), now);
+      await updateTimesheetOffice(req, upd({ dAdd: [D_GO], period: { from: null, to: ym(current) } }), now);
+      expect(await q(`SELECT valid_from::text, valid_to::text FROM timesheet_office_departments WHERE org_department_id = $1`, [D_GO]))
+        .toEqual([{ valid_from: previous, valid_to: current }]);
+
+      // Текущий месяц ещё идёт.
+      expect(await expireTimesheetWindowPeriods(now)).toMatchObject({ departments: 0, employees: 0 });
+      // Следующий месяц наступил, но текущий ещё не зафиксирован.
+      const later = new Date(`${nextMonthStart(current).slice(0, 8)}01T05:00:00+03:00`);
+      expect(await expireTimesheetWindowPeriods(later)).toMatchObject({ departments: 0, employees: 0 });
+
+      await q(`UPDATE timesheet_object_auto_state SET frozen_month = $1::date`, [current]);
+      expect(await expireTimesheetWindowPeriods(later)).toMatchObject({ departments: 1, employees: 1 });
+      expect(await q(`SELECT count(*)::int AS n FROM timesheet_office_departments WHERE org_department_id = $1`, [D_GO]))
+        .toEqual([{ n: 0 }]);
+      expect(await q(`SELECT timesheet_export_set_by AS set_by FROM employees WHERE id = 306`)).toEqual([{ set_by: 'auto' }]);
+      expect(await q(`SELECT count(*)::int AS n FROM timesheet_window_pin_periods WHERE employee_id = 306`)).toEqual([{ n: 0 }]);
+      expect(await q(`SELECT count(*)::int AS n FROM audit_logs WHERE details->>'reason' = 'period_expired'`))
+        .toEqual([{ n: 2 }]);
+
+      expect(await expireTimesheetWindowPeriods(later)).toMatchObject({ departments: 0, employees: 0, stale: 0 });
     });
   });
 });
