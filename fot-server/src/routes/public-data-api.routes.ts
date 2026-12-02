@@ -7,6 +7,7 @@ import { publicStaffMonthController } from '../controllers/public-staff-month.co
 import { publicDismissalsController } from '../controllers/public-dismissals.controller.js';
 import { publicEmployeesController } from '../controllers/public-employees.controller.js';
 import { PAYOUTS_BODY_LIMIT, payoutsBodyErrorHandler, publicPayoutsController } from '../controllers/public-payouts.controller.js';
+import { publicPayrollRemainderController } from '../controllers/public-payroll-remainder.controller.js';
 import { dataApiLimiter } from '../middleware/dataApiRateLimit.js';
 
 // Публичная часть data-api на Node (рядом с Python /external/v1): расчётные
@@ -52,5 +53,7 @@ router.post(
 );
 router.post('/payroll/payouts/cancel', publicPayoutsController.cancel);
 router.use('/payroll/payouts', payoutsBodyErrorHandler);
+// «Остаток к выплате» для 1С: премия к выплате по сотруднику месяца (право allow_payroll_remainder_read).
+router.get('/payroll/remainder', publicPayrollRemainderController.list);
 
 export default router;

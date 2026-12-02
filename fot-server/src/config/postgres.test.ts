@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createConcurrencyLimiter } from '../utils/concurrency-limiter.js';
+
 // vi.mock() поднимается выше всех import'ов, поэтому factory не может
 // ссылаться на обычные `const` — они объявлены ниже в TDZ. Поднимаем mock-
 // инстансы через vi.hoisted(), он гарантирует, что они инициализируются
@@ -36,6 +38,9 @@ import {
   pool,
   query,
   queryOne,
+  ReadOnlySnapshotError,
+  runInReadOnlySnapshot,
+  withReadOnlySnapshot,
   withTransaction,
 } from './postgres.js';
 
@@ -230,5 +235,105 @@ describe('closeDb', () => {
     expect(mockEnd).not.toHaveBeenCalled();
     await closeDb();
     expect(mockEnd).not.toHaveBeenCalled();
+  });
+});
+
+describe('runInReadOnlySnapshot', () => {
+  const snapshotClient = () => {
+    const calls: string[] = [];
+    let active = 0;
+    let maxActive = 0;
+    const clientQuery = vi.fn(async (sql: string) => {
+      calls.push(sql);
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise(resolve => setTimeout(resolve, 1));
+      active -= 1;
+      return { rows: [{ sql }], rowCount: 1 };
+    });
+    const release = vi.fn();
+    mockConnect.mockResolvedValueOnce({ query: clientQuery, release });
+    return { calls, clientQuery, release, maxActive: () => maxActive };
+  };
+
+  it('query, getPool().query и вложенный withReadOnlySnapshot идут по одному клиенту снимка, по одному запросу', async () => {
+    const client = snapshotClient();
+    const result = await runInReadOnlySnapshot(async () => {
+      const [a, b] = await Promise.all([query('SELECT 1'), getPool().query('SELECT 2')]);
+      const nested = await withReadOnlySnapshot(async inner => (await inner.query('SELECT 3')).rows);
+      return [a, b.rows, nested];
+    });
+    expect(result).toEqual([[{ sql: 'SELECT 1' }], [{ sql: 'SELECT 2' }], [{ sql: 'SELECT 3' }]]);
+    expect(client.calls).toEqual([
+      'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY', 'SELECT 1', 'SELECT 2', 'SELECT 3', 'COMMIT',
+    ]);
+    expect(client.maxActive()).toBe(1);
+    expect(mockQuery).not.toHaveBeenCalled();
+    expect(mockConnect).toHaveBeenCalledTimes(1);
+    expect(client.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('транзакция на запись и новое соединение внутри снимка — ошибка', async () => {
+    snapshotClient();
+    await expect(runInReadOnlySnapshot(() => withTransaction(async () => 1))).rejects.toBeInstanceOf(ReadOnlySnapshotError);
+    snapshotClient();
+    await expect(runInReadOnlySnapshot(() => getPool().connect())).rejects.toBeInstanceOf(ReadOnlySnapshotError);
+  });
+
+  it('ошибка внутри — ROLLBACK и release; после снимка запросы снова идут в пул', async () => {
+    const client = snapshotClient();
+    await expect(runInReadOnlySnapshot(async () => {
+      await query('SELECT 1');
+      throw new Error('сбой');
+    })).rejects.toThrow('сбой');
+    expect(client.calls).toEqual(['BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY', 'SELECT 1', 'ROLLBACK']);
+    expect(client.release).toHaveBeenCalledTimes(1);
+    mockQuery.mockResolvedValueOnce({ rows: [{ ok: 1 }] });
+    expect(await query('SELECT ok')).toEqual([{ ok: 1 }]);
+  });
+
+  it('отложенная работа, начатая в снимке, после его закрытия идёт в обычный пул', async () => {
+    snapshotClient();
+    let later: (() => Promise<unknown>) | null = null;
+    await runInReadOnlySnapshot(async () => {
+      later = () => query('SELECT later');
+    });
+    mockQuery.mockResolvedValueOnce({ rows: [{ later: 1 }] });
+    expect(await later!()).toEqual([{ later: 1 }]);
+  });
+});
+
+describe('runInReadOnlySnapshot и общий ограничитель (как withBrigadeSlot)', () => {
+  it('задача из очереди ограничителя продолжает в своём контексте, а не в контексте освободившего слот', async () => {
+    const clientQuery = vi.fn(async (sql: string) => ({ rows: [{ via: 'snapshot', sql }], rowCount: 1 }));
+    mockConnect.mockResolvedValue({ query: clientQuery, release: vi.fn() });
+    mockQuery.mockImplementation(async (sql: string) => ({ rows: [{ via: 'pool', sql }] }));
+    const slot = createConcurrencyLimiter(1);
+    let releaseFirst: () => void = () => undefined;
+    const gate = new Promise<void>(resolve => { releaseFirst = resolve; });
+
+    // 1) Слот держит снимок, в очереди — обычный запрос экрана: после освобождения он идёт в пул.
+    const inside = runInReadOnlySnapshot(() => slot(async () => {
+      await gate;
+      return query('SELECT inside');
+    }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const outside = slot(() => query('SELECT outside'));
+    releaseFirst();
+    expect(await inside).toEqual([{ via: 'snapshot', sql: 'SELECT inside' }]);
+    expect(await outside).toEqual([{ via: 'pool', sql: 'SELECT outside' }]);
+
+    // 2) Наоборот: слот держит экран, в очереди — задача снимка: она остаётся в снимке.
+    let releaseScreen: () => void = () => undefined;
+    const screenGate = new Promise<void>(resolve => { releaseScreen = resolve; });
+    const screen = slot(async () => {
+      await screenGate;
+      return query('SELECT screen');
+    });
+    const snapshotTask = runInReadOnlySnapshot(() => slot(() => query('SELECT queued')));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    releaseScreen();
+    expect(await screen).toEqual([{ via: 'pool', sql: 'SELECT screen' }]);
+    expect(await snapshotTask).toEqual([{ via: 'snapshot', sql: 'SELECT queued' }]);
   });
 });

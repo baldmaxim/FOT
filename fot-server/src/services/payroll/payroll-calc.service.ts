@@ -29,6 +29,7 @@ import {
 } from './payroll-calc-brigades.service.js';
 import { loadLiveMonthBases } from './payroll-calc-preliminary.service.js';
 import {
+  ABSENCE_PAYOUT_METHODS,
   brigadeShareFacts,
   buildPayrollCalc,
   type IAbsencePay1c,
@@ -169,12 +170,6 @@ const groupBy = <T extends { employee_id: number }>(rows: readonly T[] | undefin
   return result;
 };
 
-/** Способ выплаты ведомости 1С → строка расчёта: отпускные и больничные. */
-const ABSENCE_PAYOUT_METHODS: Readonly<Record<string, IAbsencePay1c['code']>> = {
-  'Отпуска': 'vacation',
-  'Больничные листы': 'sick_leave',
-};
-
 /**
  * Отпускные и больничные сотрудников из 1С за месяц YYYY-MM: статьи «Оплачено» и ведомости выплаты месяца
  * начисления — по документу (номер ЗУП не уникален), только сопоставленные строки. Выбор источника — в правилах.
@@ -240,9 +235,14 @@ interface IPayoutExtras {
 
 /**
  * Увольнение из 1С (API, миграция 372) за месяц YYYY-MM: Σ действующих документов по сотрудникам. Есть строка — есть
- * действующий документ. Сбой чтения (миграции ещё нет) — без увольнений, расчёт не падает.
+ * действующий документ. Сбой чтения (миграции ещё нет) — без увольнений, расчёт не падает; strict (платёжный
+ * «Остаток к выплате» для 1С) — сбой уходит выше: без компенсации и пособия остаток был бы не тот.
  */
-export const loadDismissalPay1c = async (ids: readonly number[], month: string): Promise<Map<number, IDismissalPay1c>> => {
+export const loadDismissalPay1c = async (
+  ids: readonly number[],
+  month: string,
+  strict = false,
+): Promise<Map<number, IDismissalPay1c>> => {
   if (ids.length === 0) return new Map();
   try {
     const found = await query<{ employee_id: number; vacation_compensation: string; severance: string }>(
@@ -256,6 +256,7 @@ export const loadDismissalPay1c = async (ids: readonly number[], month: string):
       vacation_compensation: row.vacation_compensation ?? '0.00', severance: row.severance ?? '0.00',
     }]));
   } catch (err) {
+    if (strict) throw err;
     console.error('[payroll-calc] увольнения из 1С не прочитаны:', err instanceof Error ? err.message : err);
     return new Map();
   }
@@ -266,6 +267,7 @@ const loadPayoutExtras = async (
   ids: readonly number[],
   month: string,
   periods: ReadonlyMap<number, { from: string; to: string }>,
+  strictSources = false,
 ): Promise<IPayoutExtras> => {
   const monthStart = `${month}-01`;
   const [oneTime, deductions, rateFacts, overtimeStops, absencePay1c, dismissalPay1c] = await Promise.all([
@@ -300,7 +302,7 @@ const loadPayoutExtras = async (
       [[...ids], monthStart, lastDayOfMonth(month)],
     ),
     loadAbsencePay1c(ids, month),
-    loadDismissalPay1c(ids, month),
+    loadDismissalPay1c(ids, month, strictSources),
   ]);
   return {
     oneTime: new Map([...groupBy(oneTime)].map(([id, rows]) => [
@@ -380,6 +382,11 @@ export interface IPayoutOptions {
    * «Свод» и табель флаг не передают — их ответы не растут.
    */
   withHoursByDay?: boolean;
+  /**
+   * true — платёжный режим («Остаток к выплате» для 1С): сбой чтения источника (увольнения 1С) не превращается в
+   * пустые данные, а уходит выше. Экраны флаг не передают — их поведение прежнее.
+   */
+  strictSources?: boolean;
 }
 
 /**
@@ -389,12 +396,15 @@ export interface IPayoutOptions {
 const computePayouts = async (
   employeeIds: readonly number[],
   month: string,
-  req: AuthenticatedRequest,
+  req: AuthenticatedRequest | null,
   metrics: IPayoutMetrics | undefined,
   preliminary: boolean,
   options: IPayoutOptions = {},
 ): Promise<Map<number, PayrollCalcWithPreliminary>> => {
   const result = new Map<number, PayrollCalcWithPreliminary>();
+  if (req === null && options.fixBrigades !== false) {
+    throw new Error('Расчёт ФОТ без пользователя — только без фиксации бригад (fixBrigades: false)');
+  }
   if (employeeIds.length === 0) return result;
   const monthStart = `${month}-01`;
   const monthEnd = lastDayOfMonth(month);
@@ -483,7 +493,7 @@ const computePayouts = async (
           AND (p.date_to IS NULL OR p.date_to >= $2::date)`,
       [ids, monthStart, monthEnd],
     ),
-    loadPayoutExtras(ids, month, periods),
+    loadPayoutExtras(ids, month, periods, options.strictSources === true),
     loadMonthCategories(month, closedIds, [...new Set(closedEntries.flatMap(basis => basis.versionIds))], employees),
     loadMonthCategories(month, ids.filter(id => entries.get(id)!.closed === null), undefined, employees),
     salariedBrigadeIds.length > 0
@@ -612,13 +622,16 @@ const computePayouts = async (
   return result;
 };
 
-/** «К выплате (ФОТ)» сотрудников за месяц YYYY-MM по закрытому табелю. Сотрудника нет в БД — его нет и в ответе. */
+/**
+ * «К выплате (ФОТ)» сотрудников за месяц YYYY-MM по закрытому табелю. Сотрудника нет в БД — его нет и в ответе.
+ * req null — расчёт без пользователя (data-API): только с fixBrigades: false, фиксация бригады без пользователя — ошибка.
+ */
 export const getPayoutForEmployees = async (
   employeeIds: readonly number[],
   month: string,
-  req: AuthenticatedRequest,
+  req: AuthenticatedRequest | null,
   metrics?: IPayoutMetrics,
-  options?: Pick<IPayoutOptions, 'fixBrigades' | 'withHoursByDay'>,
+  options?: Pick<IPayoutOptions, 'fixBrigades' | 'withHoursByDay' | 'strictSources'>,
 ): Promise<Map<number, PayrollCalc>> => {
   const result = new Map<number, PayrollCalc>();
   for (const [employeeId, calc] of await computePayouts(employeeIds, month, req, metrics, false, options)) {

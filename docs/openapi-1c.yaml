@@ -82,6 +82,8 @@ tags:
     description: Увольнение из 1С ЗУП3 — приказ, компенсация отпуска и выходное пособие (запись в ФОТ).
   - name: payouts
     description: Ведомости выплаты из 1С — зарплата, аванс, отпуска, больничные, увольнения, премии («Выплаты на карту (1С)»).
+  - name: remainder
+    description: «Остаток к выплате» — премия, которую 1С должна выплатить сотруднику за месяц (по нему 1С формирует «Премии»).
   - name: employees
     description: Справочник сотрудников — ID_FOT, код физлица 1С, ФИО, дата рождения; по нему 1С проставляет ID_FOT.
   - name: staff-month
@@ -1190,6 +1192,107 @@ paths:
           description: '`busy`, `revision_conflict`, `not_api_owned` (ведомость ещё не приходила по API: файл, ведомость бригады, «ЗП к выплате»).'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+  /payroll/remainder:
+    get:
+      tags: [remainder]
+      operationId: getPayrollRemainder
+      summary: «Остаток к выплате» сотрудников месяца — премия к оплате
+      description: |
+        То же число, что в «Зарплата → Расчёты»: «Сумма» ФОТ (на руки, минус удержания ФОТ) минус все ведомости 1С месяца
+        начисления. Только там, где по нему можно платить (`ready: true`), иначе `remainder: null` и `reasons`. Платить
+        `ready: true` и `remainder > 0`; минус — переплата. Порция считается из одного снимка базы, ответ не кешируется.
+        Порядок, защищающий от двойной оплаты, — API_1C.md, раздел «Остаток к выплате», п. 4. Нужны доступ ключа к таблице
+        `employees` и право `allow_payroll_remainder_read`.
+      parameters:
+        - name: month
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: ^\d{4}-(0[1-9]|1[0-2])$
+        - name: organization_inn
+          in: query
+          description: СУ-10 — 7736255508, СМ — 7705794997.
+          schema:
+            type: string
+            enum: ['7736255508', '7705794997']
+        - name: employee_ids
+          in: query
+          description: ID_FOT через запятую, до 500 — перепроверка перед проведением.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 200
+        - name: after_id
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '200':
+          description: Порция сотрудников по возрастанию ID_FOT.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    const: true
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PayrollRemainderRow'
+                  meta:
+                    type: object
+                    properties:
+                      month:
+                        type: string
+                      snapshot_at:
+                        type: string
+                        format: date-time
+                      count:
+                        type: integer
+                      ready_count:
+                        type: integer
+                      unmatched_payouts:
+                        type: array
+                        description: Строки ведомостей месяца без сотрудника ФОТ — их суммы никто не вычел.
+                        items:
+                          $ref: '#/components/schemas/PayrollRemainderUnmatched'
+                  next_after_id:
+                    type: [integer, 'null']
+        '400':
+          description: '`invalid_month`, `month_not_supported`, `invalid_filter` — не повторять.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffMonthErrorBody'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          description: '`calculation_failed` — расчёт не завершился; повторить через `Retry-After` секунд.'
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffMonthErrorBody'
   /staff-month/brigades:
     get:
       tags: [staff-month]
@@ -2201,3 +2304,80 @@ components:
           type: integer
         hours:
           type: number
+    PayrollRemainderRow:
+      type: object
+      required: [employee_id, month, ready, reasons, remainder, counted_payouts]
+      properties:
+        employee_id:
+          type: integer
+          description: ID_FOT — по нему 1С находит сотрудника.
+        id_all:
+          type: [string, 'null']
+          description: Код физлица 1С — только для сверки (не уникален).
+        full_name:
+          type: [string, 'null']
+        organization:
+          type: [object, 'null']
+          description: Организация в месяце; null — две организации или ни одной (см. reasons).
+          properties:
+            inn:
+              type: string
+            name:
+              type: string
+        month:
+          type: string
+        ready:
+          type: boolean
+          description: По остатку можно платить.
+        reasons:
+          type: array
+          description: Почему платить нельзя (пусто у ready).
+          items:
+            type: string
+            enum: [timesheet_not_closed, dismissed_in_month, brigade_not_fixed, not_worked, hourly, no_terms, no_norm, brigade_output,
+                   brigade_no_hours, brigade_error, unknown_amount, no_days, vacation_pay, sick_pay, educational_pay,
+                   absence_payout_mismatch, dismissal_payout_pending, to_pay_pending, unmatched_payout,
+                   payout_id_conflict, organization_changed, organization_unknown, organization_not_connected, gph]
+        remainder:
+          type: [string, 'null']
+          description: Остаток к выплате с копейками (`20000.00`, может быть `0.00` и с минусом); null — не готово.
+        counted_payouts:
+          type: array
+          description: Ведомости 1С, уже вычтенные у сотрудника, — ключ проверки, что ведомость дошла.
+          items:
+            type: object
+            properties:
+              doc_guid:
+                type: [string, 'null']
+              doc_version:
+                type: [integer, 'null']
+                description: Док_Версия из API; у ведомостей из файла — null.
+              doc_number:
+                type: string
+              doc_date:
+                type: [string, 'null']
+              amount:
+                type: string
+    PayrollRemainderUnmatched:
+      type: object
+      properties:
+        doc_guid:
+          type: [string, 'null']
+        doc_number:
+          type: string
+        doc_date:
+          type: [string, 'null']
+        payment_method:
+          type: string
+        organization_inn:
+          type: [string, 'null']
+        full_name_1c:
+          type: string
+        person_id_all:
+          type: [string, 'null']
+        id_fot_1c:
+          type: [integer, 'null']
+        amount:
+          type: string
+        reason:
+          type: [string, 'null']

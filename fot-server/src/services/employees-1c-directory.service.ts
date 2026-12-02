@@ -21,8 +21,8 @@ export const DIRECTORY_MAX_LIMIT = 1000;
 
 export type DirectoryStatus = 'active' | 'fired';
 
-/** Организации 1С по корню компании в структуре ФОТ. */
-const ORGANIZATIONS: Record<string, { inn: string; name: string }> = {
+/** Организации 1С по корню компании в структуре ФОТ (и у «Остатка к выплате» для 1С). */
+export const ORGANIZATIONS: Readonly<Record<string, { inn: string; name: string }>> = {
   su10: { inn: '7736255508', name: 'СУ-10' },
   sm: { inn: '7705794997', name: 'Служба механизации' },
 };

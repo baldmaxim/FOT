@@ -17,6 +17,8 @@ export interface DataApiKey {
   allow_payroll_dismissal_import?: boolean;
   /** Приём ведомостей выплаты из 1С (POST /payroll/payouts); нет у старого бэкенда. */
   allow_payroll_payouts_import?: boolean;
+  /** Чтение «Остатка к выплате» (GET /payroll/remainder) — 1С по нему платит премии; нет у старого бэкенда. */
+  allow_payroll_remainder_read?: boolean;
   created_by: string | null;
   created_at: string;
   expires_at: string | null;
@@ -63,6 +65,7 @@ export interface CreateKeyInput {
 export interface UpdateKeyInput {
   allow_payroll_dismissal_import?: boolean;
   allow_payroll_payouts_import?: boolean;
+  allow_payroll_remainder_read?: boolean;
   name?: string;
   description?: string | null;
   rate_limit_per_minute?: number;

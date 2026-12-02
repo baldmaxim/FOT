@@ -253,6 +253,8 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
   const [allowDismissals, setAllowDismissals] = useState(apiKey.allow_payroll_dismissal_import === true);
   // Приём ведомостей выплаты из 1С (миграция 379): суммы — «Выплаты на карту (1С)» «Расчётов».
   const [allowPayouts, setAllowPayouts] = useState(apiKey.allow_payroll_payouts_import === true);
+  // Чтение «Остатка к выплате» (миграция 390): 1С по нему платит премии — включают после сверки с 1С.
+  const [allowRemainder, setAllowRemainder] = useState(apiKey.allow_payroll_remainder_read === true);
 
   const initialSelection = useMemo(() => {
     const map = new Map<string, Set<string>>();
@@ -333,6 +335,9 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
       }
       if (allowPayouts !== (apiKey.allow_payroll_payouts_import === true)) {
         await dataApiService.updateKey(apiKey.id, { allow_payroll_payouts_import: allowPayouts });
+      }
+      if (allowRemainder !== (apiKey.allow_payroll_remainder_read === true)) {
+        await dataApiService.updateKey(apiKey.id, { allow_payroll_remainder_read: allowRemainder });
       }
     },
     onSuccess: () => {
@@ -465,6 +470,20 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
                       <div className={styles.muted}>
                         Зарплата, аванс, отпуска, больничные, увольнения, премии — в «Выплаты на карту (1С)» «Расчётов»
                         и в «Остаток к выплате».
+                      </div>
+                    </span>
+                  </label>
+                  <label className={styles.permissionRow}>
+                    <input
+                      type="checkbox"
+                      checked={allowRemainder}
+                      onChange={e => setAllowRemainder(e.target.checked)}
+                      className={styles.permissionCheck}
+                    />
+                    <span>
+                      Разрешить чтение «Остатка к выплате» (GET /payroll/remainder)
+                      <div className={styles.muted}>
+                        По нему 1С платит премии. Включать после сверки остатка с 1С.
                       </div>
                     </span>
                   </label>
@@ -755,6 +774,7 @@ export const DataApiPage: FC = () => {
                         : <span className={styles.muted}>—</span>}
                       {key.allow_payroll_dismissal_import && <span className={styles.tag}>Увольнения</span>}
                       {key.allow_payroll_payouts_import && <span className={styles.tag}>Ведомости</span>}
+                      {key.allow_payroll_remainder_read && <span className={styles.tag}>Остаток</span>}
                     </td>
                     <td>{formatDate(key.created_at)}</td>
                     <td>{key.expires_at ? formatDate(key.expires_at) : <span className={styles.muted}>—</span>}</td>

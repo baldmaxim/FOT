@@ -30,6 +30,15 @@ const BRIGADE_SHARES_CONCURRENCY = 3;
 const unfixedAsOpen = (): IBrigadeShares => (
   { state: 'open', mode: 'objects', distribution: null, output_amount: null, rows: [], objects: [] }
 );
+/**
+ * Фиксация бригады пишет расчёт и аудит от имени пользователя. Расчёт без пользователя (data-API, req null) обязан
+ * идти с fixBrigades: false — иначе ошибка, а не запись без автора.
+ */
+const writerOf = (req: AuthenticatedRequest | null): AuthenticatedRequest => {
+  if (req === null) throw new Error('Фиксация расчёта бригады без пользователя запрещена (нужен fixBrigades: false)');
+  return req;
+};
+
 /** Слот тяжёлого расчёта бригады — общий на процесс («Расчёты», «Свод», объекты «Бригад»): у пула 10 соединений. */
 export const withBrigadeSlot = createConcurrencyLimiter(BRIGADE_SHARES_CONCURRENCY);
 
@@ -45,14 +54,14 @@ export interface IBrigadeStep {
  * (needs_fix) — getBrigadeShares по одной на бригаду, не больше трёх одновременно.
  */
 export const loadFixedBrigadeShares = async (
-  req: AuthenticatedRequest,
+  req: AuthenticatedRequest | null,
   month: string,
   brigadeIds: readonly string[],
 ): Promise<IBrigadeStep> => {
   const peeked = await peekBrigadeSharesMany(brigadeIds, month);
   const results = await Promise.all(brigadeIds.map(departmentId => {
     const peek = peeked.get(departmentId)!;
-    return peek.state === 'needs_fix' ? withBrigadeSlot(() => getBrigadeShares(req, departmentId, month)) : peek.shares;
+    return peek.state === 'needs_fix' ? withBrigadeSlot(() => getBrigadeShares(writerOf(req), departmentId, month)) : peek.shares;
   }));
   return {
     shares: new Map(brigadeIds.map((departmentId, index) => [departmentId, results[index]])),
@@ -88,7 +97,7 @@ export const peekFixedBrigadeShares = async (
  * fix false — без записи (кадры): needs_fix не фиксируется, а считается предварительной долей, как открытая.
  */
 export const loadPreliminaryBrigadeShares = async (
-  req: AuthenticatedRequest,
+  req: AuthenticatedRequest | null,
   month: string,
   asOf: string,
   brigadeIds: readonly string[],
@@ -101,7 +110,7 @@ export const loadPreliminaryBrigadeShares = async (
   const fixed = await Promise.all(ids.map(departmentId => {
     const peek = peeked.get(departmentId)!;
     if (peek.state !== 'needs_fix') return peek.shares;
-    return fix ? withBrigadeSlot(() => getBrigadeShares(req, departmentId, month)) : unfixedAsOpen();
+    return fix ? withBrigadeSlot(() => getBrigadeShares(writerOf(req), departmentId, month)) : unfixedAsOpen();
   }));
   const contexts = await loadBrigadeContexts(
     ids.filter((departmentId, index) => fixed[index].state !== 'fixed' || candidates.has(departmentId)),

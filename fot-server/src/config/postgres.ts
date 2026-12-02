@@ -12,6 +12,7 @@
 // - Параметры запроса (`params`) не логируются — могут содержать
 //   bcrypt-хеши паролей, токены и т. п.
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import { Pool, types, type PoolClient, type PoolConfig, type QueryResultRow } from 'pg';
 
@@ -98,16 +99,7 @@ export const createPgPoolConfig = (overrides: Partial<PoolConfig> = {}): PoolCon
 
 let _pool: Pool | null = null;
 
-/**
- * Lazy-init singleton Pool. Открывает соединения на первом запросе;
- * сам конструктор `new Pool()` соединений ещё не создаёт.
- *
- * Помимо использования внутренними helpers (query/queryOne/execute/
- * withTransaction), экспортирован для редких случаев: telemetry,
- * подписка на pool-events, ручной `client.connect()` через
- * `getPool().connect()`.
- */
-export const getPool = (): Pool => {
+const realPool = (): Pool => {
   if (_pool) return _pool;
   _pool = new Pool(createPgPoolConfig());
   // pg's Pool emits 'error' для idle-clients. Без обработчика — uncaught.
@@ -118,6 +110,99 @@ export const getPool = (): Pool => {
     console.error(`[pg] idle client error: ${code} ${err.message}`);
   });
   return _pool;
+};
+
+/**
+ * Снимок только для чтения на весь асинхронный вызов (runInReadOnlySnapshot): все запросы через query/queryOne/execute,
+ * getPool().query и вложенный withReadOnlySnapshot идут по одному клиенту в транзакции REPEATABLE READ READ ONLY.
+ * Запросы снимка — строго по одному (tail): pg 8.20 предупреждает о параллельных client.query, а соединение всё равно
+ * одно. Нужен расчётам, которые читают десятки таблиц разными модулями (платёжный «Остаток к выплате» для 1С): без
+ * снимка ведомость, загруженная между двумя запросами, попала бы в начисления, но не в выплаты.
+ */
+interface ISnapshotScope {
+  client: PoolClient;
+  tail: Promise<unknown>;
+  pool: Pool | null;
+  facade: PoolClient | null;
+  /**
+   * Снимок закрыт (COMMIT, клиент вернулся в пул). Отложенная работа, начатая внутри (кеш, fire-and-forget), наследует
+   * контекст AsyncLocalStorage — после закрытия она идёт в обычный пул, а не в чужой уже клиент.
+   */
+  closed: boolean;
+}
+
+const snapshotScope = new AsyncLocalStorage<ISnapshotScope>();
+
+const openScope = (): ISnapshotScope | undefined => {
+  const scope = snapshotScope.getStore();
+  return scope && !scope.closed ? scope : undefined;
+};
+
+/** Запись или новое соединение внутри снимка только для чтения. */
+export class ReadOnlySnapshotError extends Error {
+  constructor(action: string) {
+    super(`${action} внутри снимка только для чтения запрещено`);
+    this.name = 'ReadOnlySnapshotError';
+  }
+}
+
+/** Идёт ли вызов внутри runInReadOnlySnapshot. */
+export const isInReadOnlySnapshot = (): boolean => openScope() !== undefined;
+
+const inScope = <R>(scope: ISnapshotScope, run: () => Promise<R>): Promise<R> => {
+  if (scope.closed) return Promise.reject(new ReadOnlySnapshotError('Запрос после закрытия снимка'));
+  const next = scope.tail.then(run, run);
+  scope.tail = next.catch(() => undefined);
+  return next;
+};
+
+type AnyQuery = (...args: unknown[]) => Promise<unknown>;
+
+/** Пул внутри снимка: query — по клиенту снимка, connect — ошибка (новое соединение снимок бы обошло). */
+const scopePool = (scope: ISnapshotScope): Pool => {
+  if (scope.pool) return scope.pool;
+  const base = realPool();
+  scope.pool = new Proxy(base, {
+    get(target, prop, receiver) {
+      if (prop === 'query') {
+        return (...args: unknown[]) => inScope(scope, () => (scope.client.query as unknown as AnyQuery).apply(scope.client, args));
+      }
+      if (prop === 'connect') return () => Promise.reject(new ReadOnlySnapshotError('Новое соединение'));
+      const value: unknown = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return scope.pool;
+};
+
+/** Клиент вложенного withReadOnlySnapshot внутри снимка: тот же клиент, запросы по очереди, release — ничего. */
+const scopeClient = (scope: ISnapshotScope): PoolClient => {
+  if (scope.facade) return scope.facade;
+  scope.facade = new Proxy(scope.client, {
+    get(target, prop, receiver) {
+      if (prop === 'query') {
+        return (...args: unknown[]) => inScope(scope, () => (target.query as unknown as AnyQuery).apply(target, args));
+      }
+      if (prop === 'release') return () => undefined;
+      const value: unknown = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return scope.facade;
+};
+
+/**
+ * Lazy-init singleton Pool. Открывает соединения на первом запросе;
+ * сам конструктор `new Pool()` соединений ещё не создаёт.
+ *
+ * Помимо использования внутренними helpers (query/queryOne/execute/
+ * withTransaction), экспортирован для редких случаев: telemetry,
+ * подписка на pool-events, ручной `client.connect()` через
+ * `getPool().connect()`. Внутри runInReadOnlySnapshot — пул снимка (scopePool).
+ */
+export const getPool = (): Pool => {
+  const scope = openScope();
+  return scope ? scopePool(scope) : realPool();
 };
 
 // Alias под имя, под которым accessor значится во внешнем спеке API
@@ -166,6 +251,7 @@ export type DbExecutor = Pool | PoolClient;
  * в пул даже при исключении.
  */
 export const withTransaction = async <T>(fn: (client: PoolClient) => Promise<T>): Promise<T> => {
+  if (isInReadOnlySnapshot()) throw new ReadOnlySnapshotError('Транзакция на запись');
   const client = await getPool().connect();
   try {
     await client.query('BEGIN');
@@ -186,9 +272,12 @@ export const withTransaction = async <T>(fn: (client: PoolClient) => Promise<T>)
 
 /**
  * Только чтение из одного снимка БД (REPEATABLE READ): несколько SELECT видят одно
- * состояние, даже если между ними закоммитилась чужая запись.
+ * состояние, даже если между ними закоммитилась чужая запись. Внутри runInReadOnlySnapshot —
+ * тот же снимок (клиент внешнего), без новой транзакции.
  */
 export const withReadOnlySnapshot = async <T>(fn: (client: PoolClient) => Promise<T>): Promise<T> => {
+  const scope = openScope();
+  if (scope) return fn(scopeClient(scope));
   const client = await getPool().connect();
   try {
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
@@ -205,6 +294,26 @@ export const withReadOnlySnapshot = async <T>(fn: (client: PoolClient) => Promis
   } finally {
     client.release();
   }
+};
+
+/**
+ * Весь вызов fn — в одном снимке только для чтения (см. ISnapshotScope): запросы любых модулей через этот файл видят
+ * одно состояние БД, запись и новые соединения — ReadOnlySnapshotError. Вложенный вызов — тот же снимок.
+ */
+export const runInReadOnlySnapshot = async <T>(fn: () => Promise<T>): Promise<T> => {
+  if (isInReadOnlySnapshot()) return fn();
+  return withReadOnlySnapshot(client => {
+    const scope: ISnapshotScope = { client, tail: Promise.resolve(), pool: null, facade: null, closed: false };
+    return snapshotScope.run(scope, async () => {
+      try {
+        return await fn();
+      } finally {
+        // COMMIT — только после последнего запроса снимка (запрос, начатый без await, иначе ушёл бы мимо транзакции).
+        await scope.tail;
+        scope.closed = true;
+      }
+    });
+  });
 };
 
 /** Проверка живости коннекта. Возвращает true/false без бросания. */

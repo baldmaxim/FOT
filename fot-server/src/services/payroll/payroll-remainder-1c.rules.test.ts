@@ -1,0 +1,177 @@
+import { describe, expect, it } from 'vitest';
+
+import type { IPayrollCalcClosed } from './payroll-calc.service.js';
+import {
+  matchesUnmatchedLine,
+  personNameKey,
+  remainderRow,
+  type IRemainderRowInput,
+} from './payroll-remainder-1c.rules.js';
+
+const closed = (over: Partial<IPayrollCalcClosed> = {}): IPayrollCalcClosed => ({
+  state: 'closed',
+  quality: 'materialized',
+  basis_ids: [1],
+  version_ids: [10],
+  norm_days: 22,
+  period_from: '2026-10-01',
+  period_to: '2026-10-31',
+  worked_days: { workday: 22, dayoff: 0 },
+  absences: { vacation: 0, sick: 0, educational_leave: 0 } as IPayrollCalcClosed['absences'],
+  rate_allowances: [],
+  terms: [],
+  lines: [{ code: 'contract', amount: '120000.00' }],
+  deductions: [],
+  accrued: '120000.00',
+  deducted: '0.00',
+  net: '120000.00',
+  missing: [],
+  ...over,
+});
+
+const input = (over: Partial<IRemainderRowInput> = {}): IRemainderRowInput => ({
+  calc: closed(),
+  net: '120000.00',
+  issues: [],
+  payouts: [],
+  gph: false,
+  organizations: 1,
+  toPayPending: false,
+  unmatchedPayout: false,
+  payoutIdConflict: false,
+  ...over,
+});
+
+const pay = (method: string, amount: string) => ({ method, amount });
+
+describe('remainderRow — сумма (как calcRemainderAmount экрана)', () => {
+  it('«Сумма» минус все ведомости месяца, в копейках', () => {
+    const row = remainderRow(input({ payouts: [pay('Аванс', '50000.00'), pay('Зарплата за месяц', '35000.00')] }));
+    expect(row).toEqual({ ready: true, reasons: [], remainder: '35000.00', net: '120000.00', paid: '85000.00' });
+  });
+
+  it('выплат нет — вся «Сумма»; ноль — 0.00', () => {
+    expect(remainderRow(input()).remainder).toBe('120000.00');
+    expect(remainderRow(input({ calc: closed({ net: '0.00' }), net: '0.00' })).remainder).toBe('0.00');
+  });
+
+  it('переплата — минус как есть', () => {
+    expect(remainderRow(input({ payouts: [pay('Премии', '171000.00')] })).remainder).toBe('-51000.00');
+  });
+
+  it('копейки не плывут: 0,30 − 0,10 − 0,20 = 0,00', () => {
+    const row = remainderRow(input({ net: '0.30', calc: closed({ net: '0.30' }), payouts: [pay('Аванс', '0.10'), pay('Премии', '0.20')] }));
+    expect(row.remainder).toBe('0.00');
+  });
+
+  it('«Сумма» неизвестна — null и unknown_amount', () => {
+    const row = remainderRow(input({ net: null, calc: closed({ net: null }) }));
+    expect(row).toMatchObject({ ready: false, remainder: null, reasons: ['unknown_amount'] });
+  });
+});
+
+describe('remainderRow — причины', () => {
+  it('незакрытый месяц: табель, бригада без фиксации, не работал', () => {
+    expect(remainderRow(input({ calc: { state: 'not_closed', reason: 'not_covered' }, net: null })).reasons)
+      .toEqual(['timesheet_not_closed']);
+    expect(remainderRow(input({ calc: { state: 'not_closed', reason: 'norm_conflict' }, net: null })).reasons)
+      .toEqual(['timesheet_not_closed']);
+    expect(remainderRow(input({ calc: { state: 'not_closed', reason: 'brigade_open' }, net: null })).reasons)
+      .toEqual(['brigade_not_fixed']);
+    expect(remainderRow(input({ calc: { state: 'not_closed', reason: 'no_period' }, net: null })).reasons)
+      .toEqual(['not_worked']);
+    expect(remainderRow(input({ calc: undefined, net: null })).reasons).toEqual(['not_worked']);
+  });
+
+  it('уволенный в месяце: незакрытый месяц — dismissed_in_month, а не «ждать закрытия табеля»', () => {
+    const dismissed = { calc: { state: 'not_closed', reason: 'not_covered' } as const, net: null, dismissedInMonth: true };
+    expect(remainderRow(input(dismissed)).reasons).toEqual(['dismissed_in_month']);
+    expect(remainderRow(input({ ...dismissed, calc: { state: 'not_closed', reason: 'no_period' } })).reasons).toEqual(['not_worked']);
+    // Закрытый расчёт уволенного — обычные правила (его «Увольнения» сверяет dismissal_payout_pending).
+    expect(remainderRow(input({ dismissedInMonth: true })).ready).toBe(true);
+  });
+
+  it('неполнота как на экране, включая no_days (решение: не отдавать)', () => {
+    const row = remainderRow(input({ issues: ['no_days'], calc: closed({ missing: ['no_days'] }) }));
+    expect(row).toMatchObject({ ready: false, remainder: null, reasons: ['no_days'] });
+    expect(remainderRow(input({ net: null, issues: ['brigade_output'] })).reasons).toEqual(['brigade_output']);
+  });
+
+  it('дни отпуска, больничного, учебного без суммы 1С — из исходного missing', () => {
+    const row = remainderRow(input({ calc: closed({ missing: ['vacation_pay', 'sick_pay', 'educational_pay'] }) }));
+    expect(row.reasons).toEqual(['vacation_pay', 'sick_pay', 'educational_pay']);
+    expect(row.remainder).toBeNull();
+  });
+
+  it('отпускные в «Сумме» = ведомости «Отпуска» — готово; «Оплачено» без ведомости или другая сумма — нет', () => {
+    const calc = closed({ lines: [{ code: 'contract', amount: '60000.00' }, { code: 'vacation', amount: '30000.00' }], net: '90000.00' });
+    expect(remainderRow(input({ calc, net: '90000.00', payouts: [pay('Отпуска', '30000.00'), pay('Аванс', '30000.00')] })))
+      .toMatchObject({ ready: true, remainder: '30000.00' });
+    expect(remainderRow(input({ calc, net: '90000.00', payouts: [pay('Аванс', '30000.00')] })).reasons)
+      .toEqual(['absence_payout_mismatch']);
+    expect(remainderRow(input({ calc, net: '90000.00', payouts: [pay('Отпуска', '26100.00')] })).reasons)
+      .toEqual(['absence_payout_mismatch']);
+  });
+
+  it('больничные — тот же контроль по «Больничные листы»', () => {
+    const calc = closed({ lines: [{ code: 'contract', amount: '60000.00' }, { code: 'sick_leave', amount: '5000.00' }], net: '65000.00' });
+    expect(remainderRow(input({ calc, net: '65000.00', payouts: [pay('Больничные листы', '5000.00')] })).ready).toBe(true);
+    expect(remainderRow(input({ calc, net: '65000.00' })).reasons).toEqual(['absence_payout_mismatch']);
+  });
+
+  it('компенсация и пособие увольнения без ведомости «Увольнения» — не готово', () => {
+    const calc = closed({
+      lines: [{ code: 'contract', amount: '40000.00' }, { code: 'vacation_compensation', amount: '20000.00' }],
+      net: '60000.00',
+    });
+    expect(remainderRow(input({ calc, net: '60000.00', payouts: [pay('Аванс', '20000.00')] })).reasons)
+      .toEqual(['dismissal_payout_pending']);
+    expect(remainderRow(input({ calc, net: '60000.00', payouts: [pay('Аванс', '20000.00'), pay('Увольнения', '40000.00')] })))
+      .toMatchObject({ ready: true, remainder: '0.00' });
+  });
+
+  it('«ЗП к выплате», похожая ведомость без сотрудника, другой код физлица, организации, ГПХ', () => {
+    expect(remainderRow(input({ toPayPending: true })).reasons).toEqual(['to_pay_pending']);
+    expect(remainderRow(input({ unmatchedPayout: true })).reasons).toEqual(['unmatched_payout']);
+    expect(remainderRow(input({ payoutIdConflict: true })).reasons).toEqual(['payout_id_conflict']);
+    expect(remainderRow(input({ organizations: 2 })).reasons).toEqual(['organization_changed']);
+    expect(remainderRow(input({ organizations: 0 })).reasons).toEqual(['organization_unknown']);
+    expect(remainderRow(input({ gph: true })).reasons).toEqual(['gph']);
+  });
+
+  it('организация не подключена к оплате по API (СМ) — не готово; подключена или не указано — как обычно', () => {
+    expect(remainderRow(input({ organizationConnected: false }))).toMatchObject({
+      ready: false, remainder: null, reasons: ['organization_not_connected'],
+    });
+    expect(remainderRow(input({ organizationConnected: true })).ready).toBe(true);
+    expect(remainderRow(input()).ready).toBe(true);
+  });
+
+  it('несколько причин — в порядке списка, суммы нет', () => {
+    const row = remainderRow(input({ gph: true, toPayPending: true, calc: { state: 'not_closed', reason: 'brigade_open' }, net: null }));
+    expect(row).toMatchObject({ ready: false, remainder: null, reasons: ['brigade_not_fixed', 'to_pay_pending', 'gph'] });
+  });
+});
+
+describe('похожая ведомость без сотрудника', () => {
+  const person = { employee_id: 6112, id_all: null, full_name: 'Асанов Илгор Абужабборович', last_name: 'Асанов', first_name: 'Илгор' };
+
+  it('фамилия и имя без регистра и ё — отчество не важно', () => {
+    expect(personNameKey('Асанов Илгор Абдужабборович')).toBe('асанов илгор');
+    expect(personNameKey('Пётр')).toBeNull();
+    expect(matchesUnmatchedLine(person, { full_name_1c: 'АСАНОВ  Илгор Абдужабборович', person_id_all: null, id_fot_1c: null })).toBe(true);
+    expect(matchesUnmatchedLine(person, { full_name_1c: 'Асанов Ильгиз', person_id_all: null, id_fot_1c: null })).toBe(false);
+  });
+
+  it('тот же ID_FOT или код физлица', () => {
+    expect(matchesUnmatchedLine(person, { full_name_1c: 'Иванов Иван', person_id_all: null, id_fot_1c: 6112 })).toBe(true);
+    const withCode = { ...person, id_all: 'AAAAAAAA-0000-0000-0000-000000000001' };
+    expect(matchesUnmatchedLine(withCode, { full_name_1c: 'Иванов Иван', person_id_all: 'aaaaaaaa-0000-0000-0000-000000000001', id_fot_1c: null }))
+      .toBe(true);
+  });
+
+  it('без фамилии и имени в карточке — по ФИО', () => {
+    const noParts = { ...person, last_name: null, first_name: null, full_name: 'Ёлкин Пётр Ильич (1)' };
+    expect(matchesUnmatchedLine(noParts, { full_name_1c: 'Елкин Петр', person_id_all: null, id_fot_1c: null })).toBe(true);
+  });
+});

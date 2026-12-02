@@ -21,6 +21,8 @@ export interface DataApiKeyRow {
   /** Приём увольнений из 1С (POST /payroll/dismissals) — пишет «Оплачено». */
   allow_payroll_dismissal_import: boolean;
   allow_payroll_payouts_import: boolean;
+  /** Чтение «Остатка к выплате» (GET /payroll/remainder, миграция 390) — 1С по нему платит премии. */
+  allow_payroll_remainder_read: boolean;
   created_by: string | null;
   created_at: string;
   expires_at: string | null;
@@ -35,6 +37,7 @@ export interface CreateKeyInput {
   allow_timesheet_ack?: boolean;
   allow_payroll_dismissal_import?: boolean;
   allow_payroll_payouts_import?: boolean;
+  allow_payroll_remainder_read?: boolean;
   expires_at?: string | null;
   created_by: string;
 }
@@ -70,12 +73,14 @@ export function hashSecret(secret: string): string {
 }
 
 /**
- * Право приёма увольнений (миграция 372) — через to_jsonb: без колонки (бэкенд выкачен раньше миграции) поле false, а
- * не ошибка SELECT — иначе проверка любого ключа data-API падала бы в 401 и вставал бы обмен табелями.
+ * Права приёма увольнений (миграция 372), ведомостей (379) и чтения остатка (390) — через to_jsonb: без колонки
+ * (бэкенд выкачен раньше миграции) поле false, а не ошибка SELECT — иначе проверка любого ключа data-API падала бы в
+ * 401 и вставал бы обмен табелями.
  */
 const DISMISSAL_IMPORT_COL =
   "COALESCE((to_jsonb(data_api_keys) ->> 'allow_payroll_dismissal_import')::boolean, false) AS allow_payroll_dismissal_import, "
-  + "COALESCE((to_jsonb(data_api_keys) ->> 'allow_payroll_payouts_import')::boolean, false) AS allow_payroll_payouts_import";
+  + "COALESCE((to_jsonb(data_api_keys) ->> 'allow_payroll_payouts_import')::boolean, false) AS allow_payroll_payouts_import, "
+  + "COALESCE((to_jsonb(data_api_keys) ->> 'allow_payroll_remainder_read')::boolean, false) AS allow_payroll_remainder_read";
 
 const KEY_PUBLIC_COLS =
   'id, name, description, key_prefix, rate_limit_per_minute, allow_timesheet_ack, ' + DISMISSAL_IMPORT_COL + ', created_by, created_at, expires_at, revoked_at, last_used_at';
@@ -88,8 +93,8 @@ export const dataApiKeyService = {
       row = await queryOne<{ id: string }>(
         `INSERT INTO data_api_keys
            (name, description, key_prefix, key_hash, rate_limit_per_minute, allow_timesheet_ack, expires_at, created_by,
-            allow_payroll_dismissal_import, allow_payroll_payouts_import)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            allow_payroll_dismissal_import, allow_payroll_payouts_import, allow_payroll_remainder_read)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          RETURNING id`,
         [
           input.name,
@@ -102,6 +107,7 @@ export const dataApiKeyService = {
           input.created_by,
           input.allow_payroll_dismissal_import ?? false,
           input.allow_payroll_payouts_import ?? false,
+          input.allow_payroll_remainder_read ?? false,
         ],
       );
     } catch (err) {
@@ -152,7 +158,7 @@ export const dataApiKeyService = {
   async authenticateRawToken(rawToken: string): Promise<
     | { ok: true; key: {
       id: string; name: string; rate_limit_per_minute: number; allow_timesheet_ack: boolean; allow_payroll_dismissal_import: boolean;
-      allow_payroll_payouts_import: boolean;
+      allow_payroll_payouts_import: boolean; allow_payroll_remainder_read: boolean;
     } }
     | { ok: false; detail: string }
   > {
@@ -162,7 +168,7 @@ export const dataApiKeyService = {
     let row: {
       id: string; name: string; key_hash: string;
       rate_limit_per_minute: number; allow_timesheet_ack: boolean; allow_payroll_dismissal_import?: boolean;
-      allow_payroll_payouts_import?: boolean;
+      allow_payroll_payouts_import?: boolean; allow_payroll_remainder_read?: boolean;
       expires_at: string | null; revoked_at: string | null;
     } | null;
     try {
@@ -201,6 +207,7 @@ export const dataApiKeyService = {
         allow_timesheet_ack: row.allow_timesheet_ack === true,
         allow_payroll_dismissal_import: row.allow_payroll_dismissal_import === true,
         allow_payroll_payouts_import: row.allow_payroll_payouts_import === true,
+        allow_payroll_remainder_read: row.allow_payroll_remainder_read === true,
       },
     };
   },
@@ -208,7 +215,8 @@ export const dataApiKeyService = {
   async updateKey(
     id: string,
     patch: Partial<Pick<DataApiKeyRow,
-      'name' | 'description' | 'rate_limit_per_minute' | 'allow_timesheet_ack' | 'allow_payroll_dismissal_import' | 'allow_payroll_payouts_import' | 'expires_at'>>,
+      'name' | 'description' | 'rate_limit_per_minute' | 'allow_timesheet_ack' | 'allow_payroll_dismissal_import' | 'allow_payroll_payouts_import'
+      | 'allow_payroll_remainder_read' | 'expires_at'>>,
   ): Promise<void> {
     const setClauses: string[] = [];
     const params: unknown[] = [];
@@ -227,6 +235,8 @@ export const dataApiKeyService = {
       setClauses.push(`allow_payroll_dismissal_import = ${addParam(patch.allow_payroll_dismissal_import)}`);
     if (patch.allow_payroll_payouts_import !== undefined)
       setClauses.push(`allow_payroll_payouts_import = ${addParam(patch.allow_payroll_payouts_import)}`);
+    if (patch.allow_payroll_remainder_read !== undefined)
+      setClauses.push(`allow_payroll_remainder_read = ${addParam(patch.allow_payroll_remainder_read)}`);
     if (patch.expires_at !== undefined) setClauses.push(`expires_at = ${addParam(patch.expires_at)}`);
 
     if (setClauses.length === 0) return;

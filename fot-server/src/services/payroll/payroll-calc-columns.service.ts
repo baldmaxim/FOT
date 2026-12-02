@@ -260,9 +260,9 @@ export const gphMonths = (terms: readonly IPayrollTerms[], months: readonly stri
 /**
  * Строки ведомостей выплаты 1С (FROM … WHERE): сотрудники employeeWhere за месяцы monthsParam (date[] первых чисел;
  * NULL — все) по месяцу начисления строки. Один источник «Выплат на карту» и «Суммы» месяцев ГПХ — у ГПХ
- * «Остаток к выплате» за месяц 0.
+ * «Остаток к выплате» за месяц 0 — и выплат платёжного «Остатка к выплате» для 1С (payroll-remainder-1c.service).
  */
-const payoutLinesSql = (employeeWhere: string, monthsParam: string): string => `FROM payroll_1c_payout_lines l
+export const payoutLinesSql = (employeeWhere: string, monthsParam: string): string => `FROM payroll_1c_payout_lines l
                             JOIN payroll_1c_payout_documents d ON d.id = l.document_id
                            WHERE ${employeeWhere}
                              AND (${monthsParam}::date[] IS NULL OR ${PAYOUT_LINE_MONTH_SQL} = ANY(${monthsParam}::date[]))`;

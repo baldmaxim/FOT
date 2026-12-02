@@ -1,0 +1,195 @@
+/**
+ * «Остаток к выплате» для 1С (GET /api/public/v1/payroll/remainder) — правила строки «сотрудник × месяц», без БД.
+ *
+ * Решения пользователя 02.12.2026: 1С по остатку формирует ведомость «Премии» и платит её, поэтому число отдаётся
+ * только там, где по нему можно платить, — иначе remainder null и причины. Остаток = «Сумма» ФОТ (как на экране
+ * «Расчёты»: начислено − удержания «Справочника», на руки) − все ведомости выплаты 1С месяца начисления, в копейках.
+ * Удержания, которые 1С сделала сама, остаток возвращает (1С платит его целиком). Минус и 0 отдаются как есть.
+ *
+ * Сверх экрана (внешнее ревью, сверено с кодом) остаток блокируют случаи, где закрытый табель и положительное число
+ * дали бы неверную или повторную выплату: отпуск/больничный без суммы 1С или с суммой «Оплачено» без ведомости,
+ * увольнение без ведомости «Увольнения», действующая «ЗП к выплате» ЗУП2 (её снимут «Премии» — остаток вырастет),
+ * похожая ведомость без сотрудника, расхождение кода физлица, перевод между организациями, ГПХ.
+ */
+import type { CalcColumnsIssue } from './payroll-calc-columns.service.js';
+import type { PayrollCalc } from './payroll-calc.service.js';
+import { ABSENCE_PAYOUT_METHODS, type PayrollCalcLineCode, type PayrollCalcMissing } from './payroll-calc.rules.js';
+import { normalizePayoutName } from './payroll-1c-payouts.parser.js';
+import { centsToAmount, toCents } from './payroll-summary.attribution.js';
+
+/** Причины «остаток не отдаётся» — в этом порядке и в ответе. */
+export const REMAINDER_REASONS = [
+  'timesheet_not_closed', 'dismissed_in_month', 'brigade_not_fixed', 'not_worked',
+  'hourly', 'no_terms', 'no_norm', 'brigade_output', 'brigade_no_hours', 'brigade_error', 'unknown_amount',
+  'no_days', 'vacation_pay', 'sick_pay', 'educational_pay',
+  'absence_payout_mismatch', 'dismissal_payout_pending', 'to_pay_pending',
+  'unmatched_payout', 'payout_id_conflict', 'organization_changed', 'organization_unknown', 'organization_not_connected',
+  'gph',
+] as const;
+
+export type RemainderReason = typeof REMAINDER_REASONS[number];
+
+const REASON_ORDER = new Map<RemainderReason, number>(REMAINDER_REASONS.map((reason, index) => [reason, index]));
+
+/** Дни отсутствия есть, суммы 1С за них нет (на экране эти признаки скрыты: там суммы 1С — не неполнота). */
+const ABSENCE_MISSING: ReadonlySet<PayrollCalcMissing> = new Set<PayrollCalcMissing>(['vacation_pay', 'sick_pay', 'educational_pay']);
+
+/** Способ выплаты ведомости увольнения 1С: в ней компенсация отпуска и выходное пособие. */
+export const DISMISSAL_PAYOUT_METHOD = 'Увольнения';
+
+/** Строки расчёта из документа увольнения 1С: пока их не выплатила ведомость «Увольнения», они сидят в остатке. */
+const DISMISSAL_LINE_CODES: ReadonlySet<PayrollCalcLineCode> = new Set<PayrollCalcLineCode>(['vacation_compensation', 'severance']);
+
+/** Выплата сотрудника за месяц по одной ведомости: способ 1С и сумма его строк (NUMERIC текстом). */
+export interface IRemainderPayout {
+  method: string;
+  amount: string;
+}
+
+export interface IRemainderRowInput {
+  /** Расчёт ФОТ месяца по закрытому табелю (getPayoutForEmployees без фиксации бригад); undefined — нет в расчёте. */
+  calc: PayrollCalc | undefined;
+  /** «Сумма» месяца, как на экране (sumCalcColumns): null — неизвестна. */
+  net: string | null;
+  /** Неполнота расчёта, как на экране (sumCalcColumns.incomplete), — с no_days и unknown_amount. */
+  issues: readonly CalcColumnsIssue[];
+  /** Все ведомости 1С месяца начисления этого сотрудника. */
+  payouts: readonly IRemainderPayout[];
+  /** Месяц под договором ГПХ. */
+  gph: boolean;
+  /** Сколько организаций (СУ-10, СМ) у сотрудника в месяце. */
+  organizations: number;
+  /** Действует строка «ЗП к выплате» ЗУП2 за месяц. */
+  toPayPending: boolean;
+  /** Есть ведомость месяца без сотрудника ФОТ, похожая на этого сотрудника. */
+  unmatchedPayout: boolean;
+  /** Строка привязана к сотруднику, а код физлица в ней — другой. */
+  payoutIdConflict: boolean;
+  /**
+   * Уволен в этом месяце: закрытая редакция табеля его не содержит (его дни — живые), расчёт ФОТ месяц не считает
+   * закрытым, а окончательный расчёт идёт ведомостью «Увольнения» — «ждать закрытия табеля» тут бессмысленно.
+   */
+  dismissedInMonth?: boolean;
+  /**
+   * false — организация сотрудника в месяце не подключена к оплате по API (решение пользователя 02.12.2026: СМ пока нет —
+   * её база ведомости в ФОТ не шлёт, остаток был бы всей «Суммой»).
+   */
+  organizationConnected?: boolean;
+}
+
+export interface IRemainderRowResult {
+  ready: boolean;
+  reasons: RemainderReason[];
+  /** «Остаток к выплате», NUMERIC текстом; null — не готово. */
+  remainder: string | null;
+  /** Для сверки (диагностический скрипт), в ответ 1С не уходит: «Сумма» ФОТ и все выплаты месяца. */
+  net: string | null;
+  paid: string;
+}
+
+const sumCents = (amounts: readonly string[]): number => amounts.reduce((sum, amount) => sum + toCents(amount), 0);
+
+/** Незакрытый месяц → причина. */
+const notClosedReason = (reason: string, dismissedInMonth: boolean): RemainderReason => {
+  if (reason === 'no_period') return 'not_worked';
+  if (reason === 'brigade_open') return 'brigade_not_fixed';
+  return dismissedInMonth ? 'dismissed_in_month' : 'timesheet_not_closed';
+};
+
+/** Причины закрытого расчёта: неполнота, отпуска и больничные без сумм или не по ведомостям, увольнение без ведомости. */
+const closedReasons = (
+  calc: Extract<PayrollCalc, { state: 'closed' }>,
+  input: IRemainderRowInput,
+  reasons: Set<RemainderReason>,
+): void => {
+  for (const issue of input.issues) reasons.add(issue);
+  for (const code of calc.missing) {
+    if (ABSENCE_MISSING.has(code)) reasons.add(code as RemainderReason);
+  }
+  if (input.net === null && reasons.size === 0) reasons.add('unknown_amount');
+  // Отпускные и больничные в «Сумме» должны быть ровно ведомостями того же вида: сумма «Оплачено» без ведомости (или с
+  // другой суммой) иначе ушла бы в «Премии», а потом пришла бы ещё и ведомостью.
+  for (const [method, code] of Object.entries(ABSENCE_PAYOUT_METHODS)) {
+    const lines = calc.lines.filter(line => line.code === code);
+    if (lines.length === 0) continue;
+    if (lines.some(line => line.amount === null)) {
+      reasons.add('absence_payout_mismatch');
+      continue;
+    }
+    const lineCents = sumCents(lines.map(line => line.amount as string));
+    const paidCents = sumCents(input.payouts.filter(payout => payout.method === method).map(payout => payout.amount));
+    if (lineCents !== paidCents) reasons.add('absence_payout_mismatch');
+  }
+  const dismissalCents = sumCents(calc.lines
+    .filter(line => DISMISSAL_LINE_CODES.has(line.code) && line.amount !== null)
+    .map(line => line.amount as string));
+  const dismissalPaid = input.payouts.some(payout => payout.method === DISMISSAL_PAYOUT_METHOD && toCents(payout.amount) !== 0);
+  if (dismissalCents !== 0 && !dismissalPaid) reasons.add('dismissal_payout_pending');
+};
+
+/** Строка «сотрудник × месяц»: готов ли остаток к оплате и сколько. */
+export const remainderRow = (input: IRemainderRowInput): IRemainderRowResult => {
+  const reasons = new Set<RemainderReason>();
+  const { calc } = input;
+  if (!calc) reasons.add('not_worked');
+  else if (calc.state === 'not_closed') reasons.add(notClosedReason(calc.reason, input.dismissedInMonth === true));
+  else closedReasons(calc, input, reasons);
+  if (input.toPayPending) reasons.add('to_pay_pending');
+  if (input.unmatchedPayout) reasons.add('unmatched_payout');
+  if (input.payoutIdConflict) reasons.add('payout_id_conflict');
+  if (input.organizations > 1) reasons.add('organization_changed');
+  if (input.organizations === 0) reasons.add('organization_unknown');
+  if (input.organizationConnected === false) reasons.add('organization_not_connected');
+  if (input.gph) reasons.add('gph');
+
+  const paidCents = sumCents(input.payouts.map(payout => payout.amount));
+  const ordered = [...reasons].sort((a, b) => REASON_ORDER.get(a)! - REASON_ORDER.get(b)!);
+  const ready = ordered.length === 0 && input.net !== null;
+  return {
+    ready,
+    reasons: ready || ordered.length > 0 ? ordered : ['unknown_amount'],
+    remainder: ready ? centsToAmount(toCents(input.net as string) - paidCents) : null,
+    net: input.net,
+    paid: centsToAmount(paidCents),
+  };
+};
+
+/**
+ * Ключ сравнения ФИО ведомости без сотрудника с сотрудником: фамилия и имя (отчество в 1С и ФОТ пишут по-разному —
+ * Асанов «Абужабборович» / «Абдужабборович»), без регистра, ё = е. Меньше двух слов — null.
+ */
+export const personNameKey = (fullName: string | null | undefined): string | null => {
+  if (!fullName) return null;
+  const words = normalizePayoutName(fullName).split(' ').filter(Boolean);
+  return words.length >= 2 ? `${words[0]} ${words[1]}` : null;
+};
+
+/** Строка ведомости без сотрудника ФОТ (для сравнения с сотрудниками и для meta). */
+export interface IUnmatchedPayoutLine {
+  full_name_1c: string;
+  person_id_all: string | null;
+  id_fot_1c: number | null;
+}
+
+/** Сотрудник — для поиска похожей строки без сотрудника. */
+export interface IRemainderPerson {
+  employee_id: number;
+  id_all: string | null;
+  full_name: string | null;
+  last_name: string | null;
+  first_name: string | null;
+}
+
+/**
+ * Похожа ли строка без сотрудника на этого сотрудника: тот же ID_FOT, тот же код физлица или те же фамилия и имя.
+ * Совпадение блокирует остаток (решение пользователя — точечно): не вычтенная ведомость завысила бы его.
+ */
+export const matchesUnmatchedLine = (person: IRemainderPerson, line: IUnmatchedPayoutLine): boolean => {
+  if (line.id_fot_1c !== null && line.id_fot_1c === person.employee_id) return true;
+  if (line.person_id_all && person.id_all && line.person_id_all.toLowerCase() === person.id_all.toLowerCase()) return true;
+  const personKey = person.last_name && person.first_name
+    ? personNameKey(`${person.last_name} ${person.first_name}`)
+    : personNameKey(person.full_name);
+  const lineKey = personNameKey(line.full_name_1c);
+  return personKey !== null && personKey === lineKey;
+};

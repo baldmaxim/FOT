@@ -1,0 +1,293 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import type { Pool } from 'pg';
+
+// «Остаток к выплате» для 1С на настоящем PostgreSQL: состав (подрядчик, «не выгружать в 1С», не работавший в месяце,
+// уволенный с ведомостью), организация за месяц (перевод СУ-10 → СМ), фильтры и порции, ведомости месяца начисления
+// (перенос строки), «ЗП к выплате», похожая ведомость без сотрудника; сквозной «прочитать → «Премии» по API →
+// перечитать = 0,00» и повтор той же ведомости; один снимок БД на порцию. Расчёт ФОТ замокан (его правила — свои
+// тесты), postgres.js — настоящий (снимок). Запускается только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД.
+
+const PG_URL = process.env.FOT_TEST_PG_URL;
+vi.hoisted(() => {
+  if (process.env.FOT_TEST_PG_URL) process.env.DATABASE_URL = process.env.FOT_TEST_PG_URL;
+});
+
+const ARCHIVE = 'f0000000-0000-4000-8000-000000000000';
+const calcState = vi.hoisted(() => ({
+  byEmployee: new Map<number, unknown>(),
+  during: null as null | (() => Promise<void>),
+}));
+
+vi.mock('./payroll-calc.service.js', () => ({
+  getPayoutForEmployees: vi.fn(async (ids: number[]) => {
+    if (calcState.during) await calcState.during();
+    return new Map(ids.filter(id => calcState.byEmployee.has(id)).map(id => [id, calcState.byEmployee.get(id)]));
+  }),
+  getPreliminaryPayoutForEmployees: vi.fn(),
+}));
+vi.mock('./payroll-terms.service.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('./payroll-terms.service.js')>()),
+  getTermsForPeriod: vi.fn(async () => new Map()),
+}));
+vi.mock('./payroll-registry-scope.service.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('./payroll-registry-scope.service.js')>()),
+  resolvePayrollArchiveDepartmentId: vi.fn(async () => 'f0000000-0000-4000-8000-000000000000'),
+}));
+vi.mock('./payroll-1c-payouts.matching.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('./payroll-1c-payouts.matching.js')>()),
+  loadPayoutEligibility: vi.fn(async (ids: number[]) => new Map(ids.map(id => [id, {
+    id, full_name: `Сотрудник ${id}`, employment_status: 'active', hire_date: null, dismissal_date: null, org_department_id: null,
+    eligible: true, department: null, departmentNames: [], workedInMonth: true,
+  }]))),
+}));
+vi.mock('./payroll-1c-payouts.api-lines.js', () => ({
+  resolvePayoutApiLines: vi.fn(async (doc: { lines: Array<{ lineKey: string; idFot: number | null }> }) => doc.lines.map(line => (
+    line.idFot !== null
+      ? { lineKey: line.lineKey, employeeId: line.idFot, resolution: 'auto_id_fot', reason: 'API 1С: по ID_FOT', warning: null }
+      : { lineKey: line.lineKey, employeeId: null, resolution: 'unmatched', reason: 'API 1С: нет в ФОТ — без сотрудника', warning: null }
+  ))),
+}));
+
+import { closeDb } from '../../config/postgres.js';
+import { getPayoutForEmployees, type IPayrollCalcClosed } from './payroll-calc.service.js';
+import { applyPayoutsApi } from './payroll-1c-payouts.api.service.js';
+import { listPayrollRemainder, type IRemainderFilters } from './payroll-remainder-1c.service.js';
+
+const read = (name: string) => readFileSync(fileURLToPath(new URL(`../../../../docs/migrations/${name}`, import.meta.url)), 'utf8');
+let raw: Pool | null = null;
+const sql = async (text: string, params: unknown[] = []) => (await raw!.query(text, params)).rows;
+
+const ROOT = '00000000-0000-4000-8000-000000000000';
+const SU10 = '2cd8a403-6454-408b-9c2b-8a2db65c7511';
+const SM = '6c4a3726-4ba9-4550-9978-c5ff50e4f77b';
+const D1 = 'a1000000-0000-4000-8000-000000000000';
+const D2 = 'a2000000-0000-4000-8000-000000000000';
+const CONTR = 'c0000000-0000-4000-8000-000000000000';
+const DC = 'c1000000-0000-4000-8000-000000000000';
+const G_AV = '11111111-1111-4111-8111-111111111111';
+const G_UV = '22222222-2222-4222-8222-222222222222';
+const G_PR = '33333333-3333-4333-8333-333333333333';
+const G_PR8 = '44444444-4444-4444-8444-444444444444';
+const INN_SU10 = '7736255508';
+const INN_SM = '7705794997';
+
+interface ILine { name: string; amount: string; idFot?: number }
+const xmlDoc = (input: { guid: string; version: number; number: string; method: string; day?: number; lines: ILine[] }) => {
+  const total = input.lines.reduce((sum, line) => sum + Math.round(Number(line.amount) * 100), 0) / 100;
+  return `<документ><имя_док>ВедомостьНаВыплатуЗарплатыВБанк</имя_док><организация_инн>${INN_SU10}</организация_инн>
+    <организация_имя>ООО "СУ-10"</организация_имя><Док_Гуид>${input.guid}</Док_Гуид><Док_Версия>${input.version}</Док_Версия>
+    <Док_Номер>${input.number}</Док_Номер><Док_Дата><Год>2026</Год><Мес>10</Мес><День>${input.day ?? 20}</День></Док_Дата>
+    <ПериодРегистрации><Год>2026</Год><Мес>10</Мес><День>1</День></ПериодРегистрации>
+    <СпособВыплаты>${input.method}</СпособВыплаты><СуммаПоДокументу>${total.toFixed(2)}</СуммаПоДокументу>
+    <Зарплата>${input.lines.map(line => `<расшифровка><ФизЛицо><наименование>${line.name}</наименование>
+      ${line.idFot ? `<ID_FOT>${line.idFot}</ID_FOT>` : ''}</ФизЛицо><КВыплате>${line.amount}</КВыплате></расшифровка>`).join('')}
+    </Зарплата></документ>`;
+};
+const xml = (...docs: string[]) => `<?xml version="1.0" encoding="UTF-8"?><зп_документы_31><имя>ЗарплатаКВыплате_из_ЗУП_Предст_31_В_ЗУП_УПР</имя>
+  <версия>1.0</версия><ЗарплатаКВыплатеОрганизаций>${docs.join('')}</ЗарплатаКВыплатеОрганизаций></зп_документы_31>`;
+const post = (body: string) => applyPayoutsApi({ xml: body, keyId: null, dryRun: false });
+
+const closedCalc = (net: string): IPayrollCalcClosed => ({
+  state: 'closed', quality: 'materialized', basis_ids: [1], version_ids: [1], norm_days: 22,
+  period_from: '2026-10-01', period_to: '2026-10-31', worked_days: { workday: 22, dayoff: 0 },
+  absences: { vacation: 0, sick: 0, educational_leave: 0 } as IPayrollCalcClosed['absences'],
+  rate_allowances: [], terms: [], lines: [{ code: 'contract', amount: net }], deductions: [], accrued: net, deducted: '0.00', net,
+  missing: [],
+});
+
+const filters = (over: Partial<IRemainderFilters> = {}): IRemainderFilters => ({
+  month: '2026-10', organizationInn: null, employeeIds: null, afterId: null, limit: 200, ...over,
+});
+const byId = async (over: Partial<IRemainderFilters> = {}) => {
+  const page = await listPayrollRemainder(filters(over));
+  return new Map(page.rows.map(row => [row.employee_id, row]));
+};
+
+describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
+  beforeAll(async () => {
+    const { Pool: PgPool } = await import('pg');
+    raw = new PgPool({ connectionString: PG_URL, max: 3 });
+    await sql(`DROP TABLE IF EXISTS payroll_1c_payout_to_pay_superseded, payroll_1c_payout_api_states, payroll_1c_payout_api_batches,
+                 payroll_1c_payout_imports, payroll_1c_payout_lines, payroll_1c_payout_documents, employee_hr_profiles,
+                 employee_assignments, employee_dismissal_events, payroll_paid_amounts, skud_daily_summary,
+                 attendance_adjustments, employees, org_departments, user_profiles, data_api_keys, schema_migrations CASCADE`);
+    await sql(`CREATE TABLE org_departments (id uuid PRIMARY KEY, parent_id uuid, name text NOT NULL, kind text,
+                 is_active boolean NOT NULL DEFAULT true)`);
+    await sql(`CREATE OR REPLACE FUNCTION public.get_descendant_department_ids(p_root_ids uuid[]) RETURNS TABLE(id uuid)
+                 LANGUAGE sql STABLE AS $$
+                 WITH RECURSIVE tree AS (
+                   SELECT d.id, d.parent_id FROM org_departments d WHERE d.id = ANY(p_root_ids)
+                   UNION ALL SELECT d.id, d.parent_id FROM org_departments d JOIN tree t ON d.parent_id = t.id)
+                 SELECT t.id FROM tree t $$`);
+    await sql(`CREATE TABLE employees (id int PRIMARY KEY, full_name text, last_name text, first_name text,
+                 employment_status text NOT NULL DEFAULT 'active', is_archived boolean NOT NULL DEFAULT false,
+                 org_department_id uuid, hire_date date, dismissal_date date, excluded_from_1c boolean NOT NULL DEFAULT false)`);
+    await sql('CREATE TABLE user_profiles (id uuid PRIMARY KEY)');
+    await sql('CREATE TABLE data_api_keys (id uuid PRIMARY KEY)');
+    await sql('CREATE TABLE employee_hr_profiles (employee_id int PRIMARY KEY, passdesk_id_all uuid)');
+    await sql('CREATE TABLE employee_assignments (employee_id int, org_department_id uuid, effective_from date NOT NULL, effective_to date)');
+    await sql(`CREATE TABLE employee_dismissal_events (id serial PRIMARY KEY, employee_id int, from_department_id uuid,
+                 dismissal_date date, cancelled boolean NOT NULL DEFAULT false, created_at timestamptz NOT NULL DEFAULT now())`);
+    await sql('CREATE TABLE payroll_paid_amounts (employee_id int, month date, item_code text, amount numeric(12,2))');
+    await sql('CREATE TABLE skud_daily_summary (employee_id int, date date, total_minutes int)');
+    await sql('CREATE TABLE attendance_adjustments (employee_id int, work_date date)');
+    for (const name of ['328_payroll_1c_payouts.sql', '366_payroll_1c_payouts_sm_inn.sql', '367_payroll_payouts_brigade_sheet.sql',
+      '379_payroll_1c_payouts_api.sql', '388_payroll_1c_payouts_manual_edit.sql', '389_payroll_1c_payout_lines_added.sql']) {
+      await sql(read(name));
+    }
+
+    await sql(`INSERT INTO org_departments (id, parent_id, name, kind) VALUES
+      ($1, NULL, 'Объект', 'object'), ($2, $1, '(СУ-10) ООО СУ-10', NULL), ($3, $1, '(СМ) Служба Механизации', NULL),
+      ($4, $2, 'Отдел СУ-10', NULL), ($5, $3, 'Отдел СМ', NULL), ($6, $1, 'Подрядные организации', NULL),
+      ($7, $6, 'ООО Подряд', NULL), ($8, $1, 'Уволенные', NULL)`, [ROOT, SU10, SM, D1, D2, CONTR, DC, ARCHIVE]);
+    await sql(`INSERT INTO employees (id, full_name, last_name, first_name, employment_status, org_department_id, hire_date,
+                 dismissal_date, excluded_from_1c) VALUES
+      (1, 'Иванов Иван Иванович', 'Иванов', 'Иван', 'active', $1, '2025-01-01', NULL, false),
+      (2, 'Петров Пётр Петрович', 'Петров', 'Пётр', 'active', $2, '2025-01-01', NULL, false),
+      (3, 'Подрядов Пётр', 'Подрядов', 'Пётр', 'active', $3, '2025-01-01', NULL, false),
+      (4, 'Учет проживания сотрудников', NULL, NULL, 'active', $1, '2025-01-01', NULL, true),
+      (5, 'Сидоров Сидор Сидорович', 'Сидоров', 'Сидор', 'fired', $4, '2025-01-01', '2026-09-20', false),
+      (6, 'Новиков Ной', 'Новиков', 'Ной', 'active', $1, '2026-11-05', NULL, false),
+      (7, 'Асанов Илгор Абужабборович', 'Асанов', 'Илгор', 'active', $1, '2025-01-01', NULL, false),
+      (8, 'Кузнецов Кузьма', 'Кузнецов', 'Кузьма', 'active', $1, '2025-01-01', NULL, false),
+      (9, 'Орлов Олег', 'Орлов', 'Олег', 'fired', $4, '2025-01-01', '2026-10-10', false),
+      (10, 'Механиков Марк', 'Механиков', 'Марк', 'active', $2, '2025-01-01', NULL, false)`, [D1, D2, DC, ARCHIVE]);
+    await sql(`INSERT INTO employee_assignments VALUES
+      (1, $1, '2025-01-01', NULL), (2, $1, '2025-01-01', '2026-10-15'), (2, $2, '2026-10-16', NULL), (3, $3, '2025-01-01', NULL),
+      (4, $1, '2025-01-01', NULL), (5, $1, '2025-01-01', '2026-09-20'), (5, $4, '2026-09-21', NULL), (6, $1, '2026-11-05', NULL),
+      (7, $1, '2025-01-01', NULL), (8, $1, '2025-01-01', NULL), (9, $1, '2025-01-01', '2026-10-10'),
+      (9, $4, '2026-10-11', NULL), (10, $2, '2025-01-01', NULL)`, [D1, D2, DC, ARCHIVE]);
+    await sql(`INSERT INTO employee_dismissal_events (employee_id, from_department_id, dismissal_date)
+               VALUES (5, $1, '2026-09-20'), (9, $1, '2026-10-10')`, [D1]);
+    // Орлов уволен 10.10: в «Расчётах» октября — по дням до увольнения.
+    await sql(`INSERT INTO skud_daily_summary VALUES (9, '2026-10-05', 480)`);
+
+    // Ведомости октября по API: аванс (Асанов — без ID_FOT, строка без сотрудника), увольнение Сидорова.
+    const results = await post(xml(
+      xmlDoc({ guid: G_AV, version: 1, number: '0000-002909', method: 'Аванс', lines: [
+        { name: 'Иванов Иван Иванович', amount: '50000.00', idFot: 1 },
+        { name: 'Петров Пётр Петрович', amount: '40000.00', idFot: 2 },
+        { name: 'Асанов Илгор Абдужабборович', amount: '25000.00' },
+      ] }),
+      xmlDoc({ guid: G_UV, version: 1, number: '0000-003042', method: 'Увольнения', lines: [
+        { name: 'Сидоров Сидор Сидорович', amount: '10000.00', idFot: 5 },
+      ] }),
+    ));
+    expect(results.map(result => result.action)).toEqual(['new', 'new']);
+    // Ведомость из файла за ноябрь со строкой, перенесённой в октябрь (миграция 367): считается в октябре.
+    const [file] = await sql(`INSERT INTO payroll_1c_payout_documents (doc_guid, doc_number, doc_date, period_month, payment_method,
+                                organization_inn, total_amount, content_hash, revision, origin)
+                              VALUES ('55555555-5555-4555-8555-555555555555', '0000-003500', '2026-11-20', '2026-11-01', 'Премии',
+                                      $1, 1000, $2, 1, 'file') RETURNING id`, [INN_SU10, 'c'.repeat(64)]);
+    await sql(`INSERT INTO payroll_1c_payout_lines (document_id, line_no, line_key, full_name_1c, amount, employee_id, resolution,
+                 resolution_reason, period_month, period_month_reason)
+               VALUES ($1, 1, 'k1', 'Иванов Иван Иванович', 1000, 1, 'confirmed', 'файл', '2026-10-01', 'премия за октябрь')`, [file.id]);
+    // «ЗП к выплате» ЗУП2 Кузнецова за октябрь — действует.
+    const [toPay] = await sql(`INSERT INTO payroll_1c_payout_documents (doc_guid, doc_number, doc_date, period_month, payment_method,
+                                 organization_inn, total_amount, content_hash, revision, origin)
+                               VALUES ('66666666-6666-4666-8666-666666666666', '0000000403', '2026-11-10', '2026-10-01',
+                                       'Зарплата за месяц', $1, 80000, $2, 1, 'to_pay') RETURNING id`, [INN_SU10, 'd'.repeat(64)]);
+    await sql(`INSERT INTO payroll_1c_payout_lines (document_id, line_no, line_key, full_name_1c, amount, employee_id, resolution,
+                 resolution_reason)
+               VALUES ($1, 1, 'k8', 'Кузнецов Кузьма', 80000, 8, 'confirmed', 'ЗП к выплате')`, [toPay.id]);
+  });
+
+  beforeEach(() => {
+    calcState.during = null;
+    calcState.byEmployee = new Map<number, unknown>([
+      [1, closedCalc('120000.00')], [2, closedCalc('100000.00')], [5, { state: 'not_closed', reason: 'no_period' }],
+      [7, closedCalc('50000.00')], [8, closedCalc('100000.00')], [9, { state: 'not_closed', reason: 'not_covered' }],
+      [10, closedCalc('90000.00')],
+    ]);
+  });
+
+  afterAll(async () => {
+    await closeDb();
+    await raw?.end();
+  });
+
+  it('состав, организация месяца, причины, ведомости месяца начисления, строки без сотрудника', async () => {
+    const page = await listPayrollRemainder(filters());
+    expect(page.rows.map(row => row.employee_id)).toEqual([1, 2, 5, 7, 8, 9, 10]);
+    expect(getPayoutForEmployees).toHaveBeenLastCalledWith([1, 2, 5, 7, 8, 9, 10], '2026-10', null, undefined, { fixBrigades: false, strictSources: true });
+    const rows = new Map(page.rows.map(row => [row.employee_id, row]));
+    expect(rows.get(1)).toMatchObject({
+      ready: true, reasons: [], remainder: '69000.00', organization: { inn: INN_SU10, name: 'СУ-10' },
+    });
+    expect(rows.get(1)!.counted_payouts).toEqual([
+      { doc_guid: G_AV, doc_version: 1, doc_number: '0000-002909', doc_date: '2026-10-20', amount: '50000.00' },
+      { doc_guid: '55555555-5555-4555-8555-555555555555', doc_version: null, doc_number: '0000-003500', doc_date: '2026-11-20', amount: '1000.00' },
+    ]);
+    expect(page.diagnostics.get(1)).toEqual({
+      net: '120000.00', paid: '51000.00', payouts: [{ method: 'Аванс', amount: '50000.00' }, { method: 'Премии', amount: '1000.00' }],
+    });
+    expect(rows.get(2)).toMatchObject({ ready: false, reasons: ['organization_changed'], remainder: null, organization: null });
+    expect(rows.get(5)).toMatchObject({ ready: false, reasons: ['not_worked'], organization: { inn: INN_SU10 } });
+    expect(rows.get(7)).toMatchObject({ ready: false, reasons: ['unmatched_payout'], remainder: null });
+    expect(rows.get(8)).toMatchObject({ ready: false, reasons: ['to_pay_pending'], remainder: null });
+    expect(rows.get(9)).toMatchObject({ ready: false, reasons: ['dismissed_in_month'], organization: { inn: INN_SU10 } });
+    // СМ пока не подключена к оплате по API — остаток не отдаётся (решение 02.12.2026).
+    expect(rows.get(10)).toMatchObject({
+      ready: false, reasons: ['organization_not_connected'], remainder: null, organization: { inn: INN_SM, name: 'Служба механизации' },
+    });
+    expect(page.unmatched).toEqual([expect.objectContaining({
+      doc_guid: G_AV, full_name_1c: 'Асанов Илгор Абдужабборович', amount: '25000.00', id_fot_1c: null, organization_inn: INN_SU10,
+    })]);
+    expect(page.nextAfterId).toBeNull();
+  });
+
+  it('фильтры: организация, порции по ID_FOT, перепроверка по employee_ids', async () => {
+    expect([...(await byId({ organizationInn: INN_SM })).keys()]).toEqual([2, 10]);
+    expect([...(await byId({ organizationInn: INN_SU10 })).keys()]).toEqual([1, 2, 5, 7, 8, 9]);
+    const first = await listPayrollRemainder(filters({ limit: 2 }));
+    expect([first.rows.map(row => row.employee_id), first.nextAfterId]).toEqual([[1, 2], 2]);
+    const second = await listPayrollRemainder(filters({ limit: 2, afterId: 2 }));
+    expect([second.rows.map(row => row.employee_id), second.nextAfterId]).toEqual([[5, 7], 7]);
+    const recheck = await listPayrollRemainder(filters({ employeeIds: [8, 1, 3, 6], limit: 1 }));
+    expect([recheck.rows.map(row => row.employee_id), recheck.nextAfterId]).toEqual([[1, 8], null]);
+    await expect(listPayrollRemainder(filters({ organizationInn: '1234567890' }))).rejects.toMatchObject({ code: 'invalid_filter' });
+  });
+
+  it('один снимок на порцию: ведомость, записанная во время расчёта, войдёт только в следующее чтение', async () => {
+    calcState.during = async () => {
+      calcState.during = null;
+      const [doc] = await sql(`INSERT INTO payroll_1c_payout_documents (doc_guid, doc_number, doc_date, period_month, payment_method,
+                                 organization_inn, total_amount, content_hash, revision, origin)
+                               VALUES ('77777777-7777-4777-8777-777777777777', '0000-003600', '2026-10-25', '2026-10-01', 'Премии',
+                                       $1, 500, $2, 1, 'file') RETURNING id`, [INN_SU10, 'e'.repeat(64)]);
+      await sql(`INSERT INTO payroll_1c_payout_lines (document_id, line_no, line_key, full_name_1c, amount, employee_id, resolution,
+                   resolution_reason) VALUES ($1, 1, 'k1b', 'Иванов Иван Иванович', 500, 1, 'confirmed', 'файл')`, [doc.id]);
+    };
+    expect((await byId({ employeeIds: [1] })).get(1)!.remainder).toBe('69000.00');
+    expect((await byId({ employeeIds: [1] })).get(1)!.remainder).toBe('68500.00');
+    await sql(`DELETE FROM payroll_1c_payout_documents WHERE doc_guid = '77777777-7777-4777-8777-777777777777'`);
+  });
+
+  it('сквозной: остаток → «Премии» по API → 0,00; повтор той же ведомости ничего не удваивает', async () => {
+    const before = (await byId({ employeeIds: [1] })).get(1)!;
+    expect(before.remainder).toBe('69000.00');
+    const premium = xml(xmlDoc({ guid: G_PR, version: 1, number: '0000-003283', method: 'Премии', day: 30, lines: [
+      { name: 'Иванов Иван Иванович', amount: before.remainder!, idFot: 1 },
+    ] }));
+    expect((await post(premium)).map(result => result.action)).toEqual(['new']);
+    const after = (await byId({ employeeIds: [1] })).get(1)!;
+    expect(after).toMatchObject({ ready: true, remainder: '0.00' });
+    expect(after.counted_payouts).toContainEqual({
+      doc_guid: G_PR, doc_version: 1, doc_number: '0000-003283', doc_date: '2026-10-30', amount: '69000.00',
+    });
+    // Таймаут в 1С — та же ведомость с той же версией ещё раз.
+    expect((await post(premium)).map(result => result.action)).toEqual(['unchanged']);
+    expect((await byId({ employeeIds: [1] })).get(1)!.remainder).toBe('0.00');
+  });
+
+  it('«ЗП к выплате»: пока действует — остаток не отдаётся; «Премии» по API её снимают — остаток вырастает', async () => {
+    expect((await byId({ employeeIds: [8] })).get(8)).toMatchObject({ reasons: ['to_pay_pending'], remainder: null });
+    await post(xml(xmlDoc({ guid: G_PR8, version: 1, number: '0000-003284', method: 'Премии', day: 30, lines: [
+      { name: 'Кузнецов Кузьма', amount: '20000.00', idFot: 8 },
+    ] })));
+    // Без блокировки 1С заплатила бы 20 000 «Премиями» по остатку 100 000 − 80 000, а после снятия строки ЗУП2 — ещё 80 000.
+    expect((await byId({ employeeIds: [8] })).get(8)).toMatchObject({ ready: true, reasons: [], remainder: '80000.00' });
+  });
+});

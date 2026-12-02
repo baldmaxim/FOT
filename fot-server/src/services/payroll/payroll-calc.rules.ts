@@ -559,6 +559,12 @@ const MISSING_BY_ABSENCE: ReadonlyArray<[keyof PayrollAbsenceDays, PayrollCalcMi
   ['educational_leave', 'educational_pay'],
 ];
 
+/** Способ выплаты ведомости 1С → строка расчёта: отпускные и больничные (их же сверяет «Остаток к выплате» для 1С). */
+export const ABSENCE_PAYOUT_METHODS: Readonly<Record<string, IAbsencePay1c['code']>> = {
+  'Отпуска': 'vacation',
+  'Больничные листы': 'sick_leave',
+};
+
 /** Статус отсутствия, дни которого оплачивает строка 1С. */
 const ABSENCE_BY_PAY_CODE: Record<IAbsencePay1c['code'], keyof PayrollAbsenceDays> = {
   vacation: 'vacation',
