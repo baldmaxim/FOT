@@ -23,6 +23,7 @@ import {
   decidePayoutInactive,
   decidePayoutPost,
   payoutApiHash,
+  planFotAmounts,
   type IFotLineDecision,
   type IPayoutApiState,
   type IStoredPayoutDoc,
@@ -31,6 +32,7 @@ import {
 } from './payroll-1c-payouts.api.rules.js';
 import { resolvePayoutApiLines, type IPayoutApiLineTarget } from './payroll-1c-payouts.api-lines.js';
 import {
+  applyFotAmounts,
   assertDocTotals,
   centsText,
   insertApiLines,
@@ -47,6 +49,7 @@ import {
   writeApiJournal,
 } from './payroll-1c-payouts.api.store.js';
 import { parsePayout1cApiXml, type IPayoutApiDocument, type PayoutInactiveReason } from './payroll-1c-payouts.month-xml.js';
+import { ADDED_RESOLUTION } from './payroll-1c-payouts.edit.rules.js';
 import { reconcileToPayLines, toPayWarning, type IToPayChange } from './payroll-1c-payouts.to-pay.js';
 
 export class PayoutApiError extends Error {
@@ -160,6 +163,8 @@ const finishBatch = async (client: PoolClient, batchId: string, changes: readonl
  * Запись одной ведомости (new / replace / restore / adopt) — документ, строки, журнал. Решения ФОТ прежних строк
  * (перенос месяца, сотрудник вручную) переносятся; у restore прежние строки — из снимка последней отмены. adopt —
  * ведомость из файла: ГУИД — из 1С, origin — api; её месяц в ФОТ ≠ периоду 1С — перенос строк в месяц ФОТ.
+ * Сборка (389): строки 1С с номерами 1…N и проверка с итогом 1С → суммы, исправленные в ФОТ, по тому же line_key →
+ * добавленные в ФОТ с номерами N+1… → итог = Σ строк и проверка (planFotAmounts, applyFotAmounts).
  */
 const writeDoc = async (client: PoolClient, doc: IPayoutApiDocument, action: 'new' | 'replace' | 'restore' | 'adopt',
   stored: IStoredPayoutDoc | null, targets: readonly IPayoutApiLineTarget[], ctx: { keyId: string | null; batchId: string; bodySha: string }) => {
@@ -206,16 +211,27 @@ const writeDoc = async (client: PoolClient, doc: IPayoutApiDocument, action: 'ne
     );
     await client.query('DELETE FROM payroll_1c_payout_lines WHERE document_id = $1', [documentId]);
   }
+  // Добавленные в ФОТ (389) — не строки 1С: у них нет пары, решения ФОТ переносятся только строкам 1С.
   const carried = carryFotDecisions({
     docPeriod: doc.periodMonth,
     docMovedTo,
-    oldLines,
+    oldLines: oldLines.filter(line => line.resolution !== ADDED_RESOLUTION),
     targets: targets.map(target => ({ ...target, amountCents: amounts.get(target.lineKey) ?? 0 })),
   });
   await insertApiLines(client, documentId, doc, carried.lines);
   if (!(await assertDocTotals(client, documentId, doc.lines.length))) {
     throw new PayoutApiError(400, 'invalid_xml', `Ведомость ${doc.docNumber}: сумма строк не равна итогу — ничего не записано`, false);
   }
+  const fot = planFotAmounts({
+    oldLines,
+    newAmounts: amounts,
+    newEmployees: new Set([...carried.lines.values()].flatMap(line => (line.employeeId === null ? [] : [line.employeeId]))),
+    docPeriod: doc.periodMonth,
+  });
+  if (!(await applyFotAmounts(client, documentId, doc.lines.length, fot))) {
+    throw new PayoutApiError(500, 'internal', `Ведомость ${doc.docNumber}: правки ФОТ не сошлись с итогом — ничего не записано`, true);
+  }
+  const warnings = [...carried.warnings, ...fot.warnings];
   // Сотрудник строки — после переноса решений ФОТ: по нему счётчики журнала и ответа.
   const finalTargets = targets.map(target => {
     const line = carried.lines.get(target.lineKey);
@@ -234,8 +250,9 @@ const writeDoc = async (client: PoolClient, doc: IPayoutApiDocument, action: 'ne
     amountsCents: amounts,
     keyId: ctx.keyId,
     batchId: ctx.batchId,
+    warnings,
   });
-  return { documentId, revision: revisionBefore + 1, previous, warnings: carried.warnings, finalTargets };
+  return { documentId, revision: revisionBefore + 1, previous, warnings, finalTargets };
 };
 
 /**

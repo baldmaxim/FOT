@@ -1,6 +1,7 @@
 /**
  * Правка ведомости в «Ведомостях 1С» (миграция 388): черновики окон «Ведомость» и «Строка ведомости», их разбор (те же
- * проверки, что у сервера — ошибка видна до запроса) и что обновить после сохранения.
+ * проверки, что у сервера — ошибка видна до запроса) и что обновить после сохранения. Добавленный в ФОТ сотрудник
+ * (389): сотрудник обязателен, сумма от нуля.
  */
 import type { QueryClient } from '@tanstack/react-query';
 
@@ -12,7 +13,7 @@ import type {
   IPayoutLinePayload,
 } from '../services/payroll1cPayoutsService';
 import { isCalendarDate } from './dormitoryStayForm';
-import { rateAmountInputValue } from './payrollDictionary';
+import { parseRateAmount, rateAmountInputValue } from './payrollDictionary';
 import { parsePositiveAmount } from './payrollRegistryForms';
 
 /** ИНН организаций ведомостей (CHECK миграции 366): СУ-10, СМ. */
@@ -108,11 +109,21 @@ export const lineDraftOf = (line: IPayoutJournalLine): IPayoutLineDraft => ({
   basis: line.basis ?? '',
 });
 
-export const parseLineDraft = (draft: IPayoutLineDraft): PayoutEditParse<IPayoutLinePayload> => {
+/** Сумма добавленного в ФОТ: от нуля (только что добавлен), до двух знаков после запятой. */
+const parseAddedAmount = (raw: string): { amount: number } | { error: string } => {
+  const parsed = parseRateAmount(raw);
+  if (parsed.error !== null) return { error: 'Сумма — число не меньше нуля, до двух знаков после запятой' };
+  if (parsed.amount === null) return { error: 'Укажите сумму' };
+  return { amount: parsed.amount };
+};
+
+/** added — строка добавленного в ФОТ (389): «ФИО в 1С» у неё нет в окне, сотрудник обязателен, сумма от нуля. */
+export const parseLineDraft = (draft: IPayoutLineDraft, added = false): PayoutEditParse<IPayoutLinePayload> => {
   const fullName = required(draft.fullName, 'full_name_1c', 'ФИО в 1С', PAYOUT_NAME_MAX);
   if (typeof fullName !== 'string') return fullName;
+  if (added && draft.employee === null) return fail('employee', 'Выберите сотрудника — или удалите строку');
   if (!MONTH_RE.test(draft.month)) return fail('month', 'Укажите месяц');
-  const amount = parsePositiveAmount(draft.amount);
+  const amount = added ? parseAddedAmount(draft.amount) : parsePositiveAmount(draft.amount);
   if ('error' in amount) return fail('amount', amount.error);
   const basis = draft.basis.trim();
   if (basis.length > PAYOUT_BASIS_MAX) return fail('basis', `«Основание» — не длиннее ${PAYOUT_BASIS_MAX} знаков`);

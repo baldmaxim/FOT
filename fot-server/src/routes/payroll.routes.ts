@@ -192,6 +192,8 @@ router.post('/1c-payouts/documents/export', paymentsView, payroll1cPayoutsContro
 router.get('/1c-payouts/employees', paymentsEdit, payroll1cPayoutsController.searchEmployees);
 router.patch('/1c-payouts/documents/:id', paymentsEdit, payroll1cPayoutsController.editHeader);
 router.patch('/1c-payouts/documents/:id/lines/:lineNo', paymentsEdit, payroll1cPayoutsController.editLine);
+router.post('/1c-payouts/documents/:id/lines', paymentsEdit, payroll1cPayoutsController.addLine);
+router.delete('/1c-payouts/documents/:id/lines/:lineNo', paymentsEdit, payroll1cPayoutsController.deleteLine);
 
 // ─── Отпуск в карточке сотрудника (только чтение) ────────────────────────────
 router.get('/vacation/employee/:empId', termsView, payrollVacationController.getByEmployee);

@@ -8,6 +8,7 @@
  * поэтому повтор ничего не меняет, а любой путь (приём, отмена, откат) приводит к одному результату. Вызывается внутри
  * транзакции API под SET LOCAL fot.payout_writer = 'api'; ведомость to_pay не из API — триггер её строки не держит.
  * «Остаток к выплате» считается как прежде («Сумма» − «Выплаты на карту»), здесь меняется только состав «Выплат».
+ * Сотрудник, добавленный в ведомость в «Ведомостях 1С» (389), его «ЗП к выплате» не снимает.
  */
 import type { PoolClient } from 'pg';
 
@@ -94,6 +95,8 @@ export const reconcileToPayLines = async (client: PoolClient, ctx: {
        JOIN unnest($1::int[], $2::date[]) AS q(employee_id, month)
          ON q.employee_id = l.employee_id AND q.month = COALESCE(l.period_month, d.period_month)
       WHERE d.origin = 'api' AND d.payment_method = ANY($3::text[])
+        -- Добавленный в «Ведомостях 1С» (389) получил часть чужой суммы — это не его зарплата из 1С, «ЗП к выплате» не снимает.
+        AND l.resolution <> 'added'
       GROUP BY l.employee_id, COALESCE(l.period_month, d.period_month)`,
     [list.map(pair => pair.employeeId), list.map(pair => pair.month), TO_PAY_COVER_METHODS],
   );

@@ -60,6 +60,11 @@ export interface IPayoutJournalDoc {
   updated_at: string;
 }
 
+/** Ведомость в окне: ещё предупреждения последнего приёма из 1С (389) — пока ведомость не поправили. */
+export interface IPayoutJournalDocDetails extends IPayoutJournalDoc {
+  warnings: string[];
+}
+
 /** В списке журнала — ещё ФИО строк через « · » (поиск). */
 export interface IPayoutJournalListDoc extends IPayoutJournalDoc {
   names: string;
@@ -86,7 +91,8 @@ export interface IPayoutsCapability {
   can_view_journal: boolean;
 }
 
-export type PayoutResolution = 'auto_id_fot' | 'auto_id_all' | 'confirmed' | 'unmatched';
+/** added — сотрудник добавлен в ведомость в «Ведомостях 1С» (миграция 389), в 1С этой строки нет. */
+export type PayoutResolution = 'auto_id_fot' | 'auto_id_all' | 'confirmed' | 'unmatched' | 'added';
 
 /** Шапка ведомости в окне правки: период — YYYY-MM, пустой комментарий — null. */
 export interface IPayoutHeaderPayload {
@@ -114,6 +120,8 @@ export interface IPayoutEditResult {
   changes: string[];
   /** Снятые или возвращённые строки «ЗП к выплате». */
   warnings: string[];
+  /** «Добавить» — номер строки добавленного сотрудника. */
+  line_no?: number;
 }
 
 /** Сотрудник для строки ведомости; eligible = false — в месяце строки у подрядчика, выбрать нельзя. */
@@ -147,8 +155,8 @@ export const payroll1cPayoutsService = {
   },
 
   /** Ведомость журнала и её строки. */
-  journalDoc: async (id: number, signal?: AbortSignal): Promise<{ document: IPayoutJournalDoc; lines: IPayoutJournalLine[] }> =>
-    (await apiClient.get<IApiResponse<{ document: IPayoutJournalDoc; lines: IPayoutJournalLine[] }>>(
+  journalDoc: async (id: number, signal?: AbortSignal): Promise<{ document: IPayoutJournalDocDetails; lines: IPayoutJournalLine[] }> =>
+    (await apiClient.get<IApiResponse<{ document: IPayoutJournalDocDetails; lines: IPayoutJournalLine[] }>>(
       `/payroll/1c-payouts/documents/${id}`,
       { signal },
     )).data,
@@ -177,6 +185,19 @@ export const payroll1cPayoutsService = {
     (await apiClient.patch<IApiResponse<IPayoutEditResult>>(
       `/payroll/1c-payouts/documents/${id}/lines/${lineNo}`,
       { expected_revision: expectedRevision, ...payload },
+    )).data,
+
+  /** «Добавить» сотрудника ФОТ в ведомость: строка с суммой 0 в конце (миграция 389). */
+  addLine: async (id: number, expectedRevision: number, employeeId: number): Promise<IPayoutEditResult> =>
+    (await apiClient.post<IApiResponse<IPayoutEditResult>>(
+      `/payroll/1c-payouts/documents/${id}/lines`,
+      { expected_revision: expectedRevision, employee_id: employeeId },
+    )).data,
+
+  /** «Удалить» добавленного в ФОТ: итог ведомости меньше на его сумму. */
+  deleteLine: async (id: number, lineNo: number, expectedRevision: number): Promise<IPayoutEditResult> =>
+    (await apiClient.delete<IApiResponse<IPayoutEditResult>>(
+      `/payroll/1c-payouts/documents/${id}/lines/${lineNo}?expected_revision=${expectedRevision}`,
     )).data,
 
   /** Сотрудники для строки ведомости по ФИО (от 2 символов), месяц — YYYY-MM строки. */

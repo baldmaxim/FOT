@@ -19,8 +19,9 @@
 import { createHash } from 'node:crypto';
 
 import { canonicalJson } from '../../utils/canonical-json.js';
-import { MANUAL_UNMATCHED_REASON } from './payroll-1c-payouts.edit.rules.js';
+import { ADDED_RESOLUTION, MANUAL_UNMATCHED_REASON } from './payroll-1c-payouts.edit.rules.js';
 import type { IPayoutApiDocument } from './payroll-1c-payouts.month-xml.js';
+import { payoutLineKeyCents } from './payroll-1c-payouts.parser.js';
 
 export type PayoutApiAction = 'new' | 'replace' | 'restore' | 'unchanged' | 'stale' | 'already_loaded' | 'adopted' | 'cancelled';
 
@@ -260,9 +261,11 @@ export const carryFotDecisions = (input: {
     const old = take(line => line.line_key === target.lineKey);
     if (old) pairs.set(target.lineKey, old);
   }
+  // Сумма 1С строки — из её ключа: сумма, исправленная в «Ведомостях 1С» (388), с суммой 1С не сравнивается.
+  const sumOf1c = (line: IFotLineDecision) => payoutLineKeyCents(line.line_key) ?? toCentsLocal(line.amount);
   for (const target of input.targets) {
     if (pairs.has(target.lineKey) || target.employeeId === null) continue;
-    const old = take(line => line.employee_id === target.employeeId && toCentsLocal(line.amount) === target.amountCents);
+    const old = take(line => line.employee_id === target.employeeId && sumOf1c(line) === target.amountCents);
     if (old) pairs.set(target.lineKey, old);
   }
   const lines = new Map<string, ICarriedLine>();
@@ -299,4 +302,77 @@ export const carryFotDecisions = (input: {
     .map(line => `${line.full_name_1c} ${line.amount}: в 1С строки с такой суммой нет — `
       + (line.period_month !== null ? `перенос в ${ymOf(line.period_month)} не применён` : 'сотрудник подобран заново'));
   return { lines, warnings };
+};
+
+/** Строка, добавленная в «Ведомостях 1С» (389), из снимка ведомости до замены. */
+export interface IAddedLineCarry {
+  line_key: string;
+  full_name_1c: string;
+  amount: string;
+  employee_id: number | null;
+  resolution_reason: string | null;
+  /** YYYY-MM-01 или NULL — период ведомости. */
+  period_month: string | null;
+  period_month_reason: string | null;
+  basis: string | null;
+}
+
+export interface IFotAmountsPlan {
+  /** Строки 1С (line_key) с суммой, исправленной в ФОТ, — копейки ФОТ. */
+  amounts: Map<string, number>;
+  /** Добавленные в ФОТ — все, по порядку прежних строк; месяц = периоду 1С — NULL. */
+  added: IAddedLineCarry[];
+  warnings: string[];
+}
+
+/**
+ * Правки ФОТ при новой версии ведомости из 1С (389, решение пользователя 02.12):
+ *  - добавленные в ФОТ сотрудники остаются всегда;
+ *  - сумма строки 1С, исправленная в ФОТ (сумма ≠ копейкам line_key), остаётся, если в новой версии та же строка
+ *    (тот же line_key — те же ФИО и сумма 1С); иначе — сумма 1С и предупреждение «проверьте итог»;
+ *  - у добавленного в новой версии есть своя строка 1С — предупреждение: сумма может учитываться дважды.
+ * oldLines — строки до замены по порядку; newAmounts — копейки 1С по line_key; newEmployees — сотрудники строк 1С
+ * после переноса решений ФОТ.
+ */
+export const planFotAmounts = (input: {
+  oldLines: ReadonlyArray<IFotLineDecision & { basis?: string | null }>;
+  newAmounts: ReadonlyMap<string, number>;
+  newEmployees: ReadonlySet<number>;
+  docPeriod: string;
+}): IFotAmountsPlan => {
+  const toCentsLocal = (amount: string) => Math.round(Number(amount) * 100);
+  const money = (cents: number) => (cents / 100).toFixed(2);
+  const amounts = new Map<string, number>();
+  const added: IAddedLineCarry[] = [];
+  const warnings: string[] = [];
+  for (const line of input.oldLines) {
+    if (line.resolution === ADDED_RESOLUTION) {
+      const toPeriod = line.period_month === input.docPeriod;
+      added.push({
+        line_key: line.line_key,
+        full_name_1c: line.full_name_1c,
+        amount: line.amount,
+        employee_id: line.employee_id,
+        resolution_reason: line.resolution_reason,
+        period_month: toPeriod ? null : line.period_month,
+        period_month_reason: toPeriod ? null : line.period_month_reason,
+        basis: line.basis ?? null,
+      });
+      if (line.employee_id !== null && input.newEmployees.has(line.employee_id)) {
+        warnings.push(`${line.full_name_1c}: добавлен в ФОТ, а в новой версии из 1С у него есть своя строка — проверьте, `
+          + 'не учтена ли сумма дважды');
+      }
+      continue;
+    }
+    const keyCents = payoutLineKeyCents(line.line_key);
+    const cents = toCentsLocal(line.amount);
+    if (keyCents === null || keyCents === cents) continue;
+    if (input.newAmounts.get(line.line_key) === keyCents) {
+      amounts.set(line.line_key, cents);
+      continue;
+    }
+    warnings.push(`${line.full_name_1c}: сумма ${money(cents)}, исправленная в ФОТ, заменена суммой из 1С — строка в 1С `
+      + 'изменилась, проверьте итог');
+  }
+  return { amounts, added, warnings };
 };

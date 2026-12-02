@@ -3,8 +3,9 @@
  * строка ведомости. Одни и те же значения — «без изменений» (повтор и двойной клик ничего не пишут).
  *
  * Сотрудник и месяц строки — решения ФОТ: новая версия ведомости из 1С их переносит (carryFotDecisions), поэтому выбор
- * сотрудника пишется как confirmed, месяц не по периоду ведомости — переносом period_month с причиной. Остальное — данные
- * 1С: новая версия из 1С их заменит (решение пользователя 01.12.2026).
+ * сотрудника пишется как confirmed, месяц не по периоду ведомости — переносом period_month с причиной. Сумма, исправленная
+ * в ФОТ, остаётся, если строка в 1С та же (line_key), иначе — сумма 1С (planFotAmounts, 389). Остальное — данные 1С:
+ * новая версия из 1С их заменит (решения пользователя 01.12 и 02.12.2026). Добавленный в ФОТ (389) — added.
  */
 
 /** ИНН организаций ведомостей (CHECK миграции 366): СУ-10, СМ. */
@@ -44,6 +45,11 @@ export interface IStoredPayoutLine {
 export const MANUAL_EMPLOYEE_REASON = 'выбран в «Ведомостях 1С»';
 export const MANUAL_UNMATCHED_REASON = 'без сотрудника — выбрано в «Ведомостях 1С»';
 export const MANUAL_MONTH_REASON = 'месяц изменён в «Ведомостях 1С»';
+/** Сотрудник, добавленный в ведомость в «Ведомостях 1С» (389): в 1С этой строки нет. */
+export const ADDED_RESOLUTION = 'added';
+export const ADDED_REASON = 'добавлен в «Ведомостях 1С»';
+/** Ключ добавленной строки: не вида «ФИО|копейки|№», с ключами 1С не совпадает. */
+export const ADDED_LINE_KEY_PREFIX = 'fot-added:';
 
 const HEADER_LABELS: Readonly<Record<keyof IPayoutHeaderFields, string>> = {
   doc_date: 'дата',
@@ -114,14 +120,33 @@ export const lineChanges = (stored: IPayoutLineFields, next: IPayoutLineFields):
 );
 
 /**
+ * Что не так с правкой строки (null — можно): у строки 1С сумма больше нуля; у добавленной — сотрудник обязателен
+ * (убрать — «Удалить»), сумма от нуля.
+ */
+export const lineEditError = (stored: Pick<IStoredPayoutLine, 'resolution'>, next: IPayoutLineFields): string | null => {
+  if (stored.resolution === ADDED_RESOLUTION) {
+    return next.employee_id === null ? 'У добавленного сотрудника строку не оставить без сотрудника — удалите её' : null;
+  }
+  return toCents(next.amount) > 0 ? null : 'Сумма должна быть больше нуля';
+};
+
+/**
  * Новая строка после правки: сотрудник не менялся — прежние сопоставление и причина (в том числе по ID_FOT); выбран —
  * confirmed; снят — unmatched. Месяц не менялся — прежний перенос; стал периодом ведомости — без переноса; другой —
- * перенос с причиной.
+ * перенос с причиной. Добавленная в ФОТ (389) остаётся added, «ФИО в 1С» у неё — ФИО сотрудника (employeeName — у
+ * выбранного заново).
  */
-export const nextLineRow = (stored: IStoredPayoutLine, next: IPayoutLineFields, docPeriod: string): IStoredPayoutLine => {
+export const nextLineRow = (
+  stored: IStoredPayoutLine, next: IPayoutLineFields, docPeriod: string, employeeName: string | null = null,
+): IStoredPayoutLine => {
   const before = storedLineFields(stored, docPeriod);
   let { resolution, resolution_reason: resolutionReason } = stored;
-  if (next.employee_id !== before.employee_id) {
+  let fullName = next.full_name_1c;
+  if (stored.resolution === ADDED_RESOLUTION) {
+    resolution = ADDED_RESOLUTION;
+    resolutionReason = ADDED_REASON;
+    fullName = next.employee_id !== before.employee_id && employeeName ? employeeName : stored.full_name_1c;
+  } else if (next.employee_id !== before.employee_id) {
     resolution = next.employee_id === null ? 'unmatched' : 'confirmed';
     resolutionReason = next.employee_id === null ? MANUAL_UNMATCHED_REASON : MANUAL_EMPLOYEE_REASON;
   }
@@ -133,7 +158,7 @@ export const nextLineRow = (stored: IStoredPayoutLine, next: IPayoutLineFields, 
     periodMonthReason = toDocPeriod ? null : MANUAL_MONTH_REASON;
   }
   return {
-    full_name_1c: next.full_name_1c,
+    full_name_1c: fullName,
     employee_id: next.employee_id,
     resolution,
     resolution_reason: resolutionReason,

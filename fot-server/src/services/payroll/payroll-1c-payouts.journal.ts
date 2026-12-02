@@ -9,7 +9,7 @@
  */
 import { query, queryOne } from '../../config/postgres.js';
 import { PAYOUT_LINE_MONTH_SQL } from './payroll-1c-payouts.parser.js';
-import type { PayoutResolution } from './payroll-1c-payouts.service.js';
+import type { PayoutLineResolution } from './payroll-1c-payouts.service.js';
 
 export type PayoutOrigin = 'api' | 'file' | 'register' | 'generator' | 'brigade_sheet' | 'to_pay';
 export type PayoutJournalState = 'active' | 'cancelled';
@@ -50,6 +50,11 @@ export interface IPayoutJournalListDoc extends IPayoutJournalDoc {
   names: string;
 }
 
+/** Ведомость в окне: ещё предупреждения последнего приёма из 1С (389) — пока ведомость не поправили. */
+export interface IPayoutJournalDocDetails extends IPayoutJournalDoc {
+  warnings: string[];
+}
+
 export interface IPayoutJournalLine {
   line_no: number;
   /** Месяц начисления строки YYYY-MM (у ведомости бригады строку переносят в другой месяц, миграция 367). */
@@ -59,7 +64,7 @@ export interface IPayoutJournalLine {
   basis: string | null;
   employee_id: number | null;
   employee_name: string | null;
-  resolution: PayoutResolution;
+  resolution: PayoutLineResolution;
   resolution_reason: string | null;
   id_fot_1c: number | null;
 }
@@ -109,11 +114,24 @@ export const listPayoutJournal = async (months: readonly string[]): Promise<IPay
   return rows.map(row => ({ ...toDoc(row), names: row.names }));
 };
 
-/** Ведомость и её строки по порядку 1С; null — нет такой. */
+/**
+ * Ведомость и её строки по порядку 1С (добавленные в ФОТ — после); null — нет такой. warnings — предупреждения приёмов
+ * из 1С после последней правки в «Ведомостях 1С» (без повторов): правка их снимает, новая версия из 1С — нет.
+ */
 export const getPayoutJournalDoc = async (
   documentId: number,
-): Promise<{ document: IPayoutJournalDoc; lines: IPayoutJournalLine[] } | null> => {
-  const document = await queryOne<IPayoutJournalDoc>(`SELECT ${JOURNAL_SELECT} FROM ${JOURNAL_FROM} WHERE d.id = $1`, [documentId]);
+): Promise<{ document: IPayoutJournalDocDetails; lines: IPayoutJournalLine[] } | null> => {
+  const document = await queryOne<IPayoutJournalDoc & { warnings: string[] | null }>(
+    `SELECT ${JOURNAL_SELECT},
+            (SELECT array_agg(u.warning ORDER BY i.id, u.ord)
+               FROM payroll_1c_payout_imports i
+               CROSS JOIN LATERAL unnest(i.warnings) WITH ORDINALITY AS u(warning, ord)
+              WHERE i.document_id = d.id
+                AND i.id > COALESCE((SELECT max(e.id) FROM payroll_1c_payout_imports e
+                                      WHERE e.document_id = d.id AND e.action = 'edit'), 0)) AS warnings
+       FROM ${JOURNAL_FROM} WHERE d.id = $1`,
+    [documentId],
+  );
   if (!document) return null;
   const lines = await query<IPayoutJournalLine>(
     `SELECT l.line_no, to_char(${PAYOUT_LINE_MONTH_SQL}, 'YYYY-MM') AS month, l.full_name_1c, l.amount::text AS amount,
@@ -125,5 +143,5 @@ export const getPayoutJournalDoc = async (
       ORDER BY l.line_no`,
     [documentId],
   );
-  return { document: toDoc(document), lines };
+  return { document: { ...toDoc(document), warnings: [...new Set(document.warnings ?? [])] }, lines };
 };

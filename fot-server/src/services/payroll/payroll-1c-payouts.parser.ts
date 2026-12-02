@@ -223,6 +223,15 @@ export const buildPayoutLineKeys = (lines: ReadonlyArray<{ fullName: string; amo
   });
 };
 
+/**
+ * Сумма 1С строки в копейках из её ключа buildPayoutLineKeys («ФИО|копейки|№»): ключ при правке в «Ведомостях 1С» не
+ * меняется, поэтому сумма ≠ копейкам ключа — исправлена в ФОТ (389). Ключ не того вида (добавленная строка) — null.
+ */
+export const payoutLineKeyCents = (lineKey: string): number | null => {
+  const match = /\|(\d{1,12})\|\d+$/.exec(lineKey);
+  return match ? Number(match[1]) : null;
+};
+
 /** Строки с номерами по порядку в файле и ключами buildPayoutLineKeys. */
 const withKeys = (lines: readonly IRawLine[]): IPayout1cLine[] => {
   const keys = buildPayoutLineKeys(lines);

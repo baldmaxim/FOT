@@ -12,6 +12,11 @@
  * line_key и content_hash не меняются — это опознание строки и документа 1С (по ним новая версия из 1С находит пару).
  * Номер, дата и организация до первой их правки остаются в source_*: по ним 1С находит ведомость без своего ГУИДа
  * (loadDocsByNumber) — правка не порождает вторую копию.
+ *
+ * «Добавить» (389): сотрудник ФОТ, которого в ведомости нет, — строка added с суммой 0 в конце ведомости; сумму ему
+ * вносят правкой строки, у другого вычитают так же — итог прежний. Добавленную можно удалить (итог − её сумма), строки
+ * 1С — нет. Повтор «Добавить» и «Удалить» (двойной клик, обрыв) узнаётся по журналу: запись edit с той же ревизией «до»
+ * и тем же отпечатком операции — «без изменений», без второй строки и без 404/409.
  */
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
@@ -25,9 +30,13 @@ import {
   waitPayoutLocks,
 } from './payroll-1c-payouts.api.store.js';
 import {
+  ADDED_LINE_KEY_PREFIX,
+  ADDED_REASON,
+  ADDED_RESOLUTION,
   centsText,
   headerChanges,
   lineChanges,
+  lineEditError,
   monthStart,
   nextLineRow,
   normalizeHeader,
@@ -56,6 +65,8 @@ export interface IPayoutEditResult {
   changes: string[];
   /** Снятые или возвращённые строки «ЗП к выплате». */
   warnings: string[];
+  /** «Добавить» — номер строки добавленного сотрудника. */
+  line_no?: number;
 }
 
 interface IDocRow extends IPayoutHeaderFields {
@@ -67,6 +78,7 @@ interface IDocRow extends IPayoutHeaderFields {
   revision: number;
   content_hash: string;
   total_amount: string;
+  origin: string;
   state: 'active' | 'cancelled';
 }
 
@@ -78,7 +90,7 @@ const PG_NUMERIC_OUT_OF_RANGE = '22003';
 const DOC_SQL = `SELECT d.id, d.doc_guid::text AS guid, d.doc_number, d.doc_date::text AS doc_date, d.organization_inn,
        d.source_doc_number, d.source_doc_date::text AS source_doc_date,
        to_char(d.period_month, 'YYYY-MM') AS period_month, d.payment_method, d.comment, d.revision, d.content_hash,
-       d.total_amount::text AS total_amount, CASE WHEN st.state = 'cancelled' THEN 'cancelled' ELSE 'active' END AS state
+       d.total_amount::text AS total_amount, d.origin, CASE WHEN st.state = 'cancelled' THEN 'cancelled' ELSE 'active' END AS state
   FROM payroll_1c_payout_documents d
   LEFT JOIN payroll_1c_payout_api_states st ON st.document_id = d.id
  WHERE d.id = $1`;
@@ -134,11 +146,38 @@ const inEditTransaction = async <T>(
   }
 };
 
+const REVISION_CONFLICT = 'Ведомость изменилась: пришла новая версия из 1С или её исправил другой пользователь. '
+  + 'Откройте её заново';
+
 const assertRevision = (doc: IDocRow, expected: number): void => {
-  if (doc.revision !== expected) {
-    throw new PayoutEditError(409, 'Ведомость изменилась: пришла новая версия из 1С или её исправил другой пользователь. '
-      + 'Откройте её заново');
-  }
+  if (doc.revision !== expected) throw new PayoutEditError(409, REVISION_CONFLICT);
+};
+
+/** Отпечаток операции «Добавить» / «Удалить»: операция, ведомость, ревизия, которую видел пользователь, данные. */
+const operationSha = (op: 'add' | 'delete', documentId: number, expectedRevision: number, data: Record<string, unknown>): string => (
+  sha256(canonicalJson({ op, document_id: documentId, expected_revision: expectedRevision, ...data }))
+);
+
+/** Повтор уже сделанной операции: в журнале правка с той же ревизией «до» и тем же отпечатком. */
+const isReplay = async (client: PoolClient, documentId: number, expectedRevision: number, editSha: string): Promise<boolean> => {
+  const rows = await rowsOf<{ id: string }>(
+    client,
+    `SELECT id FROM payroll_1c_payout_imports
+      WHERE document_id = $1 AND action = 'edit' AND revision_before = $2 AND file_sha256 = $3 LIMIT 1`,
+    [documentId, expectedRevision, editSha],
+  );
+  return rows.length > 0;
+};
+
+/** Сотрудник уже есть в ведомости (кроме строки exceptLineNo) — номер его строки. */
+const lineOfEmployee = async (client: PoolClient, documentId: number, employeeId: number, exceptLineNo: number | null): Promise<number | null> => {
+  const [row] = await rowsOf<{ line_no: number }>(
+    client,
+    `SELECT line_no FROM payroll_1c_payout_lines
+      WHERE document_id = $1 AND employee_id = $2 AND ($3::int IS NULL OR line_no <> $3) ORDER BY line_no LIMIT 1`,
+    [documentId, employeeId, exceptLineNo],
+  );
+  return row ? Number(row.line_no) : null;
 };
 
 /** Журнал «edit»: прежние шапка и изменённые строки, итоги строк после правки, автор. */
@@ -236,7 +275,7 @@ export const editPayoutHeader = async (input: {
   });
 };
 
-/** Правка строки ведомости. */
+/** Правка строки ведомости. У добавленной (389) «ФИО в 1С» — ФИО её сотрудника, присланное не учитывается. */
 export const editPayoutLine = async (input: {
   documentId: number;
   lineNo: number;
@@ -244,7 +283,7 @@ export const editPayoutLine = async (input: {
   fields: IPayoutLineFields;
   userId: string | null;
 }): Promise<IPayoutEditResult> => {
-  const next = normalizeLine(input.fields);
+  const normalized = normalizeLine(input.fields);
   return inEditTransaction(input.documentId, [], async (client, doc) => {
     const documentId = Number(doc.id);
     const [stored] = await rowsOf<IStoredPayoutLine & Record<string, unknown>>(
@@ -253,14 +292,22 @@ export const editPayoutLine = async (input: {
       [documentId, input.lineNo],
     );
     if (!stored) throw new PayoutEditError(404, 'Строка ведомости не найдена — откройте ведомость заново');
+    const added = stored.resolution === ADDED_RESOLUTION;
+    const next = added ? { ...normalized, full_name_1c: stored.full_name_1c } : normalized;
     const before = storedLineFields(stored, doc.period_month);
     const changes = lineChanges(before, next);
     if (changes.length === 0) return { action: 'unchanged', revision: doc.revision, changes, warnings: [] };
+    const invalid = lineEditError(stored, next);
+    if (invalid) throw new PayoutEditError(400, invalid);
     assertRevision(doc, input.expectedRevision);
+    let employeeName: string | null = null;
     if (next.employee_id !== null && (next.employee_id !== before.employee_id || next.month !== before.month)) {
-      await assertEligible(next.employee_id, next.month);
+      employeeName = await assertEligible(next.employee_id, next.month);
     }
-    const row = nextLineRow(stored, next, doc.period_month);
+    if (added && next.employee_id !== null && next.employee_id !== before.employee_id) {
+      await assertNotInDoc(client, documentId, next.employee_id, input.lineNo);
+    }
+    const row = nextLineRow(stored, next, doc.period_month, employeeName);
     await client.query(
       `UPDATE payroll_1c_payout_lines SET full_name_1c = $3, employee_id = $4, resolution = $5, resolution_reason = $6,
          period_month = $7::date, period_month_reason = $8, amount = $9::numeric, basis = $10
@@ -285,12 +332,103 @@ export const editPayoutLine = async (input: {
   });
 };
 
-/** Сотрудник для строки: есть в ФОТ и в месяце строки не в подрядной организации (как кандидаты сопоставления). */
-const assertEligible = async (employeeId: number, month: string): Promise<void> => {
+/**
+ * «Добавить» (389): сотрудник ФОТ, которого в ведомости нет, — последняя строка с суммой 0 (сумму вносят правкой
+ * строки, итог пока не меняется). Не в «ЗП к выплате» и не подрядчик в месяце ведомости.
+ */
+export const addPayoutLine = async (input: {
+  documentId: number;
+  expectedRevision: number;
+  employeeId: number;
+  userId: string | null;
+}): Promise<IPayoutEditResult> => inEditTransaction(input.documentId, [], async (client, doc) => {
+  const documentId = Number(doc.id);
+  const editSha = operationSha('add', documentId, input.expectedRevision, { employee_id: input.employeeId });
+  if (doc.revision !== input.expectedRevision) {
+    if (await isReplay(client, documentId, input.expectedRevision, editSha)) {
+      const lineNo = await lineOfEmployee(client, documentId, input.employeeId, null);
+      return { action: 'unchanged', revision: doc.revision, changes: [], warnings: [], ...(lineNo === null ? {} : { line_no: lineNo }) };
+    }
+    throw new PayoutEditError(409, REVISION_CONFLICT);
+  }
+  if (doc.origin === 'to_pay') throw new PayoutEditError(400, 'В «ЗП к выплате» сотрудников не добавляют');
+  await assertNotInDoc(client, documentId, input.employeeId, null);
+  const fullName = await assertEligible(input.employeeId, doc.period_month);
+  const [{ line_no: lineNo }] = await rowsOf<{ line_no: number }>(
+    client, 'SELECT COALESCE(max(line_no), 0) + 1 AS line_no FROM payroll_1c_payout_lines WHERE document_id = $1', [documentId],
+  );
+  const previousHeader = await headerSnapshot(client, documentId);
+  await client.query(
+    `INSERT INTO payroll_1c_payout_lines (document_id, line_no, line_key, full_name_1c, amount, employee_id, resolution,
+       resolution_reason)
+     VALUES ($1, $2, $3, $4, 0, $5, $6, $7)`,
+    [documentId, lineNo, `${ADDED_LINE_KEY_PREFIX}${editSha.slice(0, 32)}`, fullName, input.employeeId, ADDED_RESOLUTION, ADDED_REASON],
+  );
+  await client.query(
+    'UPDATE payroll_1c_payout_documents SET revision = revision + 1, updated_at = now(), updated_by = $2::uuid WHERE id = $1',
+    [documentId, input.userId],
+  );
+  await writeEditJournal(client, {
+    documentId, revisionBefore: doc.revision, previousHeader, previousLines: [], editSha, userId: input.userId,
+  });
+  const warnings = await reconcileAfterEdit(client, editSha, input.userId);
+  return { action: 'edited', revision: doc.revision + 1, changes: ['добавлен сотрудник'], warnings, line_no: Number(lineNo) };
+});
+
+/** «Удалить» добавленного (389): строка уходит, итог меньше на её сумму. Строки из 1С не удаляются. */
+export const deletePayoutLine = async (input: {
+  documentId: number;
+  lineNo: number;
+  expectedRevision: number;
+  userId: string | null;
+}): Promise<IPayoutEditResult> => inEditTransaction(input.documentId, [], async (client, doc) => {
+  const documentId = Number(doc.id);
+  const editSha = operationSha('delete', documentId, input.expectedRevision, { line_no: input.lineNo });
+  if (doc.revision !== input.expectedRevision) {
+    if (await isReplay(client, documentId, input.expectedRevision, editSha)) {
+      return { action: 'unchanged', revision: doc.revision, changes: [], warnings: [] };
+    }
+    throw new PayoutEditError(409, REVISION_CONFLICT);
+  }
+  const [stored] = await rowsOf<IStoredPayoutLine & Record<string, unknown>>(
+    client,
+    `SELECT ${LINE_COLUMNS} FROM payroll_1c_payout_lines WHERE document_id = $1 AND line_no = $2 FOR UPDATE`,
+    [documentId, input.lineNo],
+  );
+  if (!stored) throw new PayoutEditError(404, 'Строка ведомости не найдена — откройте ведомость заново');
+  if (stored.resolution !== ADDED_RESOLUTION) {
+    throw new PayoutEditError(400, 'Удалить можно только сотрудника, добавленного в ФОТ: строки из 1С остаются');
+  }
+  const previousHeader = await headerSnapshot(client, documentId);
+  await client.query('DELETE FROM payroll_1c_payout_lines WHERE document_id = $1 AND line_no = $2', [documentId, input.lineNo]);
+  await client.query(
+    `UPDATE payroll_1c_payout_documents SET total_amount = total_amount - $2::numeric, revision = revision + 1,
+       updated_at = now(), updated_by = $3::uuid
+     WHERE id = $1`,
+    [documentId, centsText(toCents(stored.amount)), input.userId],
+  );
+  await writeEditJournal(client, {
+    documentId, revisionBefore: doc.revision, previousHeader, previousLines: [stored], editSha, userId: input.userId,
+  });
+  const warnings = await reconcileAfterEdit(client, editSha, input.userId);
+  return { action: 'edited', revision: doc.revision + 1, changes: ['удалён добавленный сотрудник'], warnings };
+});
+
+/** Сотрудник для строки: есть в ФОТ и в месяце строки не в подрядной организации (как кандидаты сопоставления). ФИО. */
+const assertEligible = async (employeeId: number, month: string): Promise<string> => {
   const info = (await loadPayoutEligibility([employeeId], monthStart(month))).get(employeeId);
   if (!info) throw new PayoutEditError(400, 'Сотрудник не найден');
   if (!info.eligible) {
     throw new PayoutEditError(400, `${info.full_name} в этом месяце — в подрядной организации, выплату к нему не привязывают`);
+  }
+  return info.full_name;
+};
+
+/** Добавить можно только того, кого в ведомости нет: есть — сумму вносят в его строку. */
+const assertNotInDoc = async (client: PoolClient, documentId: number, employeeId: number, exceptLineNo: number | null): Promise<void> => {
+  const lineNo = await lineOfEmployee(client, documentId, employeeId, exceptLineNo);
+  if (lineNo !== null) {
+    throw new PayoutEditError(400, `Этот сотрудник уже есть в ведомости (строка ${lineNo}) — внесите сумму в его строку`);
   }
 };
 

@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 // (кандидаты по ФИО, подрядчик в месяце исключён, авто только по одному коду физлица); выборки по месяцу строки
 // (история, «Выплаты на карту», «Свод», видимость уволенного, месяцы «Расчётов»), перенос строки (367), удаление
 // сотрудника; правка в «Ведомостях 1С» (388): сотрудник строки — только допустимый, итог = Σ строк, повтор — без
-// записи, устаревшая ревизия и дубль номера — 409, двойная отправка — одна правка, поиск сотрудников.
+// записи, устаревшая ревизия и дубль номера — 409, двойная отправка — одна правка, поиск сотрудников; «Добавить» и
+// «Удалить» (389): +X добавленному и −X другому — итог прежний, «Выплаты на карту» у обоих, повтор — без второй строки.
 // Загрузки файлом (кнопка «Загрузить из 1С») больше нет — ведомости здесь вставляются SQL.
 // Запускается только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД (таблицы пересоздаются). Гонять отдельно от
 // других *.pg.test.ts: они дропают те же таблицы.
@@ -49,7 +50,14 @@ vi.mock('../../config/postgres.js', async () => {
 const CONTRACTORS = '00000000-0000-0000-0000-0000000000c0';
 vi.mock('../../config/contractor.js', () => ({ getContractorRootId: async () => CONTRACTORS }));
 
-import { editPayoutHeader, editPayoutLine, PayoutEditError, searchPayoutEmployees } from './payroll-1c-payouts.edit.js';
+import {
+  addPayoutLine,
+  deletePayoutLine,
+  editPayoutHeader,
+  editPayoutLine,
+  PayoutEditError,
+  searchPayoutEmployees,
+} from './payroll-1c-payouts.edit.js';
 import { matchPayoutLines } from './payroll-1c-payouts.matching.js';
 import { parsePayout1cXml } from './payroll-1c-payouts.parser.js';
 import { listEmployeePayouts1c, listPayouts1cMonths } from './payroll-1c-payouts.service.js';
@@ -204,6 +212,8 @@ describe.skipIf(!PG_URL)('«Перечислено (1С)»: сопоставле
     await run(migration('379_payroll_1c_payouts_api.sql'));
     await run(migration('388_payroll_1c_payouts_manual_edit.sql'));
     await run(migration('388_payroll_1c_payouts_manual_edit.sql'));
+    await run(migration('389_payroll_1c_payout_lines_added.sql'));
+    await run(migration('389_payroll_1c_payout_lines_added.sql'));
   });
 
   afterAll(async () => {
@@ -382,6 +392,75 @@ describe.skipIf(!PG_URL)('«Перечислено (1С)»: сопоставле
       .toBe('409: Ведомость № 0000-000097 от 09.10.2026 этой организации уже есть');
     expect(await edit({ doc_number: '0000-000098', organization_inn: '7705794997', comment: 'Исправлено' }, 2))
       .toMatchObject({ action: 'edited', revision: 3, changes: ['номер', 'организация'] });
+  });
+
+  it('«Добавить» сотрудника: 0,00 в конце, +X ему и −X другому — итог прежний; повтор, запреты, «Удалить»', async () => {
+    const id = await insertDoc({ guid: '11111111-2222-3333-4444-888888888888', number: '0000-000099', lines: [
+      { name: SIDOROV.name, amount: '300', employeeId: 2 }, { name: IVANOV.name, amount: '50', employeeId: null },
+    ] });
+    const add = (employeeId: number, expectedRevision: number) => addPayoutLine({ documentId: id, expectedRevision, employeeId, userId: USER });
+    const edit = (lineNo: number, fields: { full_name_1c: string; employee_id: number | null; amount: string; month?: string }, expectedRevision: number) => (
+      editPayoutLine({ documentId: id, lineNo, expectedRevision, fields: { month: '2026-09', basis: null, ...fields }, userId: USER })
+    );
+    const remove = (lineNo: number, expectedRevision: number) => deletePayoutLine({ documentId: id, lineNo, expectedRevision, userId: USER });
+
+    // Добавлен — последняя строка с суммой 0, итог прежний; ФИО — сотрудника ФОТ.
+    expect(await add(3, 1)).toEqual({ action: 'edited', revision: 2, changes: ['добавлен сотрудник'], warnings: [], line_no: 3 });
+    expect((await lineRows(id))[2]).toMatchObject({
+      line_no: 3, employee_id: 3, resolution: 'added', resolution_reason: 'добавлен в «Ведомостях 1С»', amount: '0.00', period_month: null,
+      full_name_1c: 'Сидоров  Сидор сидорович',
+    });
+    expect(await docRow(id)).toMatchObject({ revision: 2, total: '350.00' });
+    // Повтор (двойной клик, обрыв) — без второй строки; уже есть в ведомости, подрядчик в месяце — 400.
+    expect(await add(3, 1)).toEqual({ action: 'unchanged', revision: 2, changes: [], warnings: [], line_no: 3 });
+    expect(await editError(add(3, 2))).toBe('400: Этот сотрудник уже есть в ведомости (строка 3) — внесите сумму в его строку');
+    expect(await editError(add(2, 2))).toMatch(/^400: .*\(строка 1\)/);
+    expect(await editError(add(4, 2))).toMatch(/^400: .* в подрядной организации/);
+    expect(await editError(add(1, 1))).toMatch(/^409: Ведомость изменилась/);
+    expect((await lineRows(id)).length).toBe(3);
+
+    // +100 добавленному, −100 у другого — итог прежний, Σ строк = итог; «Выплаты на карту» и «Свод» — по строкам.
+    expect(await edit(3, { full_name_1c: 'что угодно', employee_id: 3, amount: '100' }, 2)).toMatchObject({ action: 'edited', revision: 3, changes: ['сумма'] });
+    expect(await docRow(id)).toMatchObject({ total: '450.00' });
+    expect(await edit(1, { full_name_1c: SIDOROV.name, employee_id: 2, amount: '200' }, 3)).toMatchObject({ action: 'edited', revision: 4 });
+    expect(await docRow(id)).toMatchObject({ total: '350.00' });
+    expect(await linesSum(id)).toBe('350.00');
+    const sumOf = (rows: Awaited<ReturnType<typeof listEmployeePayouts1c>>) => rows
+      .filter(row => row.document_id === id).reduce((sum, row) => sum + Math.round(Number(row.amount) * 100), 0);
+    expect(sumOf(await listEmployeePayouts1c(3, '2026-09', '2026-09'))).toBe(10_000);
+    expect(sumOf(await listEmployeePayouts1c(2, '2026-09', '2026-09'))).toBe(20_000);
+    expect(await loadPayouts(['2026-09'])).toEqual(expect.arrayContaining([{ employee_id: 3, month: '2026-09', amount: '100.00' }]));
+
+    // Добавленный: 0 можно, без сотрудника — нет, сменить на того, кто уже есть, — нет; ФИО — нового сотрудника.
+    expect(await editError(edit(3, { full_name_1c: 'x', employee_id: null, amount: '100' }, 4))).toMatch(/^400: .*удалите её/);
+    expect(await editError(edit(3, { full_name_1c: 'x', employee_id: 2, amount: '100' }, 4))).toMatch(/^400: .*\(строка 1\)/);
+    expect(await editError(edit(1, { full_name_1c: SIDOROV.name, employee_id: 2, amount: '0' }, 4))).toBe('400: Сумма должна быть больше нуля');
+    expect(await edit(3, { full_name_1c: 'x', employee_id: 1, amount: '0' }, 4)).toMatchObject({ action: 'edited', revision: 5 });
+    expect((await lineRows(id))[2]).toMatchObject({ employee_id: 1, resolution: 'added', amount: '0.00', full_name_1c: IVANOV.name });
+    expect(await edit(3, { full_name_1c: 'x', employee_id: 3, amount: '100' }, 5)).toMatchObject({ action: 'edited', revision: 6 });
+
+    // Смена периода ведомости — добавленный переходит вместе с ней (месяц «как у ведомости»).
+    expect(await editPayoutHeader({ documentId: id, expectedRevision: 6, userId: USER, fields: {
+      doc_date: '2026-10-09', doc_number: '0000-000099', organization_inn: '7736255508', period_month: '2026-08',
+      payment_method: 'Увольнения', comment: null,
+    } })).toMatchObject({ action: 'edited', revision: 7, changes: ['период'] });
+    expect(await loadPayouts(['2026-08'])).toEqual(expect.arrayContaining([{ employee_id: 3, month: '2026-08', amount: '100.00' }]));
+
+    // «Удалить»: строку 1С — нет; добавленного — итог меньше на его сумму; повтор — «без изменений», не 404.
+    expect(await editError(remove(1, 7))).toMatch(/^400: Удалить можно только сотрудника, добавленного в ФОТ/);
+    expect(await remove(3, 7)).toMatchObject({ action: 'edited', revision: 8, changes: ['удалён добавленный сотрудник'] });
+    expect(await remove(3, 7)).toMatchObject({ action: 'unchanged', revision: 8 });
+    expect(await editError(remove(3, 8))).toMatch(/^404: /);
+    expect(await docRow(id)).toMatchObject({ total: '250.00' });
+    expect(await linesSum(id)).toBe('250.00');
+    expect((await journal(id)).map(row => [row.action, row.previous_lines])).toEqual([
+      ['edit', 0], ['edit', 1], ['edit', 1], ['edit', 1], ['edit', 1], ['edit', 0], ['edit', 1],
+    ]);
+
+    // «ЗП к выплате» — без «Добавить».
+    await run(`UPDATE payroll_1c_payout_documents SET origin = 'to_pay' WHERE id = $1`, [id]);
+    expect(await editError(add(3, 8))).toBe('400: В «ЗП к выплате» сотрудников не добавляют');
+    await run('DELETE FROM payroll_1c_payout_documents WHERE id = $1', [id]);
   });
 
   it('поиск сотрудников для строки: по ФИО (ё, регистр, пробелы), с уволенными, подрядчик в месяце — нельзя выбрать', async () => {

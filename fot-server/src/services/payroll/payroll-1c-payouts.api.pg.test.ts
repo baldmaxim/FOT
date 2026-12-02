@@ -41,7 +41,7 @@ vi.mock('./payroll-1c-payouts.api-lines.js', () => ({
 }));
 
 import { applyPayoutsApi, cancelPayoutsApi, PayoutApiError } from './payroll-1c-payouts.api.service.js';
-import { editPayoutHeader, editPayoutLine } from './payroll-1c-payouts.edit.js';
+import { addPayoutLine, editPayoutHeader, editPayoutLine } from './payroll-1c-payouts.edit.js';
 import { rollbackPayoutApiBatch } from './payroll-1c-payouts.api-rollback.js';
 import { getPayoutJournalDoc, listPayoutJournal } from './payroll-1c-payouts.journal.js';
 import { parsePayout1cApiXml } from './payroll-1c-payouts.month-xml.js';
@@ -103,7 +103,8 @@ describe.skipIf(!PG_URL)('payroll-1c-payouts.api — PostgreSQL', () => {
     await sql('CREATE TABLE employee_hr_profiles (employee_id int PRIMARY KEY, passdesk_id_all uuid)');
     await sql('INSERT INTO employees VALUES (1), (2)');
     for (const name of ['328_payroll_1c_payouts.sql', '366_payroll_1c_payouts_sm_inn.sql', '367_payroll_payouts_brigade_sheet.sql',
-      '379_payroll_1c_payouts_api.sql', '379_payroll_1c_payouts_api.sql', '388_payroll_1c_payouts_manual_edit.sql']) {
+      '379_payroll_1c_payouts_api.sql', '379_payroll_1c_payouts_api.sql', '388_payroll_1c_payouts_manual_edit.sql',
+      '389_payroll_1c_payout_lines_added.sql']) {
       await sql(read(name));
     }
   });
@@ -360,7 +361,7 @@ describe.skipIf(!PG_URL)('payroll-1c-payouts.api — PostgreSQL', () => {
       .toEqual(['supersede', 'restore', 'supersede', 'restore']);
   });
 
-  it('правка в «Ведомостях 1С»: та же версия и то же содержимое из 1С — правка остаётся; новая — данные 1С, месяц из ФОТ', async () => {
+  it('правка в «Ведомостях 1С»: та же версия и то же содержимое из 1С — правка остаётся; новая — данные 1С, месяц и сумма той же строки из ФОТ', async () => {
     const GE = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1';
     const docE = (version: number, ivanov = '1000.00', comment = 'Аванс') => xmlDoc({ guid: GE, version, number: '0000-006001', comment, lines: [
       { name: 'Иванов Иван', amount: ivanov, idFot: 1, basis: 'аванс' }, { name: 'Пётр Неизвестный', amount: '500.00' },
@@ -402,14 +403,95 @@ describe.skipIf(!PG_URL)('payroll-1c-payouts.api — PostgreSQL', () => {
                                      WHERE changes @> $1::jsonb ORDER BY received_at LIMIT 1`, [JSON.stringify([{ guid: GE, action: 'new' }])]);
     await expect(rollbackPayoutApiBatch({ batchId: firstBatch.id, by: 'Тест', apply: true })).rejects.toThrow('Откат невозможен');
 
-    // Новая версия с другим содержимым: суммы и комментарий из 1С, месяц строки, выбранный в ФОТ, остаётся.
-    expect((await post(xml(docE(3, '1100.00', 'Аванс v3'))))[0].action).toBe('replace');
+    // Новая версия с другим содержимым: сумма Иванова и комментарий из 1С; у Петра строка в 1С та же (ФИО и 500) —
+    // сумма 600 и месяц, исправленные в ФОТ, остаются (389); итог — Σ строк.
+    const v3 = await post(xml(docE(3, '1100.00', 'Аванс v3')));
+    expect(v3[0]).toMatchObject({ action: 'replace', warnings: [] });
     expect(await linesE()).toEqual([
       { full_name_1c: 'Иванов Иван', amount: '1100.00', employee_id: 1, resolution: 'auto_id_fot', period_month: null },
-      { full_name_1c: 'Пётр Неизвестный', amount: '500.00', employee_id: null, resolution: 'unmatched', period_month: '2026-10-01' },
+      { full_name_1c: 'Пётр Неизвестный', amount: '600.00', employee_id: null, resolution: 'unmatched', period_month: '2026-10-01' },
     ]);
-    expect(await docE1()).toEqual({ revision: 4, comment: 'Аванс v3', total: '1600.00' });
+    expect(await docE1()).toEqual({ revision: 4, comment: 'Аванс v3', total: '1700.00' });
     expect(await journal(GE)).toEqual(['new', 'edit', 'edit', 'replace']);
+  });
+
+  it('добавленный в ФОТ и исправленная сумма: новая версия из 1С — добавленный остаётся после строк 1С, сумма той же строки — из ФОТ, изменившейся — из 1С с предупреждением', async () => {
+    const GA = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeea1';
+    const docA = (version: number, comment: string, ivanov = '1000.00', extra: ILine[] = []) => xmlDoc({
+      guid: GA, version, number: '0000-006010', comment, lines: [
+        { name: 'Иванов Иван', amount: ivanov, idFot: 1 }, { name: 'Пётр Неизвестный', amount: '500.00' }, ...extra,
+      ],
+    });
+    await post(xml(docA(1, 'v1')));
+    const [{ id }] = await sql('SELECT id::int AS id FROM payroll_1c_payout_documents WHERE doc_guid = $1::uuid', [GA]);
+    const rowsA = async () => sql(
+      `SELECT line_no, full_name_1c, amount::text AS amount, employee_id, resolution FROM payroll_1c_payout_lines
+        WHERE document_id = $1 ORDER BY line_no`, [id]);
+    const totalA = async () => (await sql(
+      `SELECT d.total_amount::text AS total, (SELECT sum(amount)::text FROM payroll_1c_payout_lines WHERE document_id = d.id) AS lines
+         FROM payroll_1c_payout_documents d WHERE d.id = $1`, [id]))[0];
+    const line = (name: string, employeeId: number | null, amount: string) => ({ full_name_1c: name, employee_id: employeeId, month: '2026-11', amount, basis: null });
+
+    // «Добавить» 2 → +300 ему, −300 у Иванова: итог прежний.
+    expect(await addPayoutLine({ documentId: id, expectedRevision: 1, employeeId: 2, userId: null })).toMatchObject({ line_no: 3 });
+    await editPayoutLine({ documentId: id, lineNo: 3, expectedRevision: 2, fields: line('', 2, '300.00'), userId: null });
+    await editPayoutLine({ documentId: id, lineNo: 1, expectedRevision: 3, fields: line('Иванов Иван', 1, '700.00'), userId: null });
+    expect(await totalA()).toEqual({ total: '1500.00', lines: '1500.00' });
+
+    // Новая версия, строки 1С те же: сумма ФОТ Иванова и добавленный остаются; ложных предупреждений нет.
+    const v2 = await post(xml(docA(2, 'v2')));
+    expect(v2[0]).toMatchObject({ action: 'replace', warnings: [] });
+    expect(await rowsA()).toEqual([
+      { line_no: 1, full_name_1c: 'Иванов Иван', amount: '700.00', employee_id: 1, resolution: 'auto_id_fot' },
+      { line_no: 2, full_name_1c: 'Пётр Неизвестный', amount: '500.00', employee_id: null, resolution: 'unmatched' },
+      { line_no: 3, full_name_1c: 'Сотрудник 2', amount: '300.00', employee_id: 2, resolution: 'added' },
+    ]);
+    expect(await totalA()).toEqual({ total: '1500.00', lines: '1500.00' });
+    expect((await listEmployeePayouts1c(2, '2026-11', '2026-11')).find(row => row.document_id === id)).toMatchObject({ amount: '300.00' });
+
+    // В 1С строк стало больше: добавленный — после строк 1С, номера не сталкиваются.
+    expect((await post(xml(docA(3, 'v3', '1000.00', [{ name: 'Новый Человек', amount: '250.00' }]))))[0]).toMatchObject({ action: 'replace', warnings: [] });
+    expect((await rowsA()).map(row => [row.line_no, row.amount, row.resolution])).toEqual([
+      [1, '700.00', 'auto_id_fot'], [2, '500.00', 'unmatched'], [3, '250.00', 'unmatched'], [4, '300.00', 'added'],
+    ]);
+    expect(await totalA()).toEqual({ total: '1750.00', lines: '1750.00' });
+
+    // Строка Иванова в 1С изменилась — сумма из 1С и предупреждение (ответ, журнал, окно ведомости); добавленный остаётся.
+    const v4 = await post(xml(docA(4, 'v4', '1200.00', [{ name: 'Новый Человек', amount: '250.00' }])));
+    expect(v4[0].warnings).toEqual(['Иванов Иван: сумма 700.00, исправленная в ФОТ, заменена суммой из 1С — строка в 1С изменилась, проверьте итог']);
+    expect((await rowsA()).map(row => [row.line_no, row.amount, row.resolution])).toEqual([
+      [1, '1200.00', 'auto_id_fot'], [2, '500.00', 'unmatched'], [3, '250.00', 'unmatched'], [4, '300.00', 'added'],
+    ]);
+    expect(await totalA()).toEqual({ total: '2250.00', lines: '2250.00' });
+    expect((await getPayoutJournalDoc(id))?.document.warnings).toEqual(v4[0].warnings);
+
+    // У добавленного в новой версии своя строка 1С — предупреждение о двойном учёте.
+    const v5 = await post(xml(docA(5, 'v5', '1200.00', [{ name: 'Сидоров Сидор', amount: '80.00', idFot: 2 }])));
+    expect(v5[0].warnings).toEqual(['Сотрудник 2: добавлен в ФОТ, а в новой версии из 1С у него есть своя строка — проверьте, не учтена ли сумма дважды']);
+    // В окне — предупреждения всех версий после последней правки; правка ведомости их убирает.
+    expect((await getPayoutJournalDoc(id))?.document.warnings).toEqual([...v4[0].warnings, ...v5[0].warnings]);
+    const [{ revision }] = await sql('SELECT revision FROM payroll_1c_payout_documents WHERE id = $1', [id]);
+    expect(revision).toBe(8);
+    await editPayoutLine({ documentId: id, lineNo: 4, expectedRevision: 8, fields: line('', 2, '0'), userId: null });
+    expect((await getPayoutJournalDoc(id))?.document.warnings).toEqual([]);
+    expect(await totalA()).toEqual({ total: '1780.00', lines: '1780.00' });
+
+    // Отмена и повторное проведение — добавленный возвращается из снимка отмены.
+    await cancel([{ guid: GA, version: 6 }]);
+    expect(await rowsA()).toEqual([]);
+    expect((await post(xml(docA(7, 'v7', '1200.00', [{ name: 'Сидоров Сидор', amount: '80.00', idFot: 2 }]))))[0].action).toBe('restore');
+    expect((await rowsA()).map(row => [row.line_no, row.amount, row.resolution])).toEqual([
+      [1, '1200.00', 'auto_id_fot'], [2, '500.00', 'unmatched'], [3, '80.00', 'auto_id_fot'], [4, '0.00', 'added'],
+    ]);
+    expect(await totalA()).toEqual({ total: '1780.00', lines: '1780.00' });
+
+    // Правка после выгрузки — откат этой выгрузки отказывает (ревизия изменилась), добавленный остаётся.
+    const [last] = await sql(`SELECT batch_id::text AS id FROM payroll_1c_payout_api_batches
+                               WHERE changes @> $1::jsonb ORDER BY received_at DESC LIMIT 1`, [JSON.stringify([{ guid: GA }])]);
+    const [{ revision: current }] = await sql('SELECT revision FROM payroll_1c_payout_documents WHERE id = $1', [id]);
+    await editPayoutLine({ documentId: id, lineNo: 4, expectedRevision: Number(current), fields: line('', 2, '10.00'), userId: null });
+    await expect(rollbackPayoutApiBatch({ batchId: last.id, by: 'Тест', apply: true })).rejects.toThrow('Откат невозможен');
+    expect((await rowsA()).at(-1)).toMatchObject({ line_no: 4, amount: '10.00', resolution: 'added' });
   });
 
   it('правка вида ведомости API снимает и возвращает строку «ЗП к выплате» (сверка по состоянию)', async () => {
@@ -431,6 +513,24 @@ describe.skipIf(!PG_URL)('payroll-1c-payouts.api — PostgreSQL', () => {
     expect(await toPayLines()).toEqual([1, 2]);
     expect((await sql(`SELECT action, source_format FROM payroll_1c_payout_imports WHERE document_id = $1 ORDER BY id DESC LIMIT 2`, [toPay.id])))
       .toEqual([{ action: 'restore', source_format: 'manual' }, { action: 'supersede', source_format: 'manual' }]);
+  });
+
+  it('добавленный в ведомость «Премии» не снимает свою «ЗП к выплате» (389)', async () => {
+    const [toPay] = await sql(`SELECT id::int AS id FROM payroll_1c_payout_documents WHERE origin = 'to_pay'`);
+    const toPayLines = async () => (await sql('SELECT employee_id FROM payroll_1c_payout_lines WHERE document_id = $1 ORDER BY line_no', [toPay.id]))
+      .map(row => row.employee_id);
+    expect(await toPayLines()).toEqual([1, 2]);
+    const GP = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeea2';
+    await post(xml(xmlDoc({ guid: GP, version: 1, number: '0000-006011', month: 10, method: 'Премии', lines: [{ name: 'Иванов Иван', amount: '10.00', idFot: 1 }] })));
+    expect(await toPayLines()).toEqual([2]);
+    const [{ id }] = await sql('SELECT id::int AS id FROM payroll_1c_payout_documents WHERE doc_guid = $1::uuid', [GP]);
+    expect(await addPayoutLine({ documentId: id, expectedRevision: 1, employeeId: 2, userId: null })).toMatchObject({ warnings: [] });
+    const edited = await editPayoutLine({ documentId: id, lineNo: 2, expectedRevision: 2, userId: null,
+      fields: { full_name_1c: '', employee_id: 2, month: '2026-10', amount: '5.00', basis: null } });
+    expect(edited.warnings).toEqual([]);
+    expect(await toPayLines()).toEqual([2]);
+    await cancel([{ guid: GP, version: 2 }]);
+    expect(await toPayLines()).toEqual([1, 2]);
   });
 
   it('правка сотрудника строки — решение ФОТ: новая версия из 1С сохраняет выбранного и «без сотрудника» (ID_FOT главнее)', async () => {

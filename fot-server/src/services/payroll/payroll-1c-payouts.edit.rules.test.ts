@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  ADDED_REASON,
   headerChanges,
   lineChanges,
+  lineEditError,
   MANUAL_EMPLOYEE_REASON,
   MANUAL_MONTH_REASON,
   MANUAL_UNMATCHED_REASON,
@@ -62,5 +64,23 @@ describe('payroll-1c-payouts.edit.rules', () => {
     expect(back).toMatchObject({ period_month: null, period_month_reason: null });
     const untouched = nextLineRow(transferred, { ...storedLineFields(transferred, DOC_PERIOD), basis: 'другое' }, DOC_PERIOD);
     expect(untouched).toMatchObject({ period_month: '2026-09-01', period_month_reason: 'решение 17.11', basis: 'другое' });
+  });
+
+  it('добавленный в ФОТ (389): остаётся added, ФИО — сотрудника, сумма от 0; без сотрудника — нельзя; у строки 1С сумма > 0', () => {
+    const added: IStoredPayoutLine = {
+      full_name_1c: 'Петров Пётр', employee_id: 2, resolution: 'added', resolution_reason: ADDED_REASON,
+      period_month: null, period_month_reason: null, amount: '0.00', basis: null,
+    };
+    const fields = storedLineFields(added, DOC_PERIOD);
+    expect(lineEditError(added, { ...fields, amount: '0.00' })).toBeNull();
+    expect(lineEditError(added, { ...fields, employee_id: null })).toMatch(/удалите её/);
+    expect(lineEditError(STORED, { ...storedLineFields(STORED, DOC_PERIOD), amount: '0.00' })).toBe('Сумма должна быть больше нуля');
+    expect(nextLineRow(added, { ...fields, employee_id: 5, month: '2026-10' }, DOC_PERIOD, 'Козлов Козьма')).toMatchObject({
+      full_name_1c: 'Козлов Козьма', employee_id: 5, resolution: 'added', resolution_reason: ADDED_REASON,
+      period_month: '2026-10-01', period_month_reason: MANUAL_MONTH_REASON,
+    });
+    expect(nextLineRow(added, { ...fields, full_name_1c: 'чужое', amount: '300.00' }, DOC_PERIOD)).toMatchObject({
+      full_name_1c: 'Петров Пётр', amount: '300.00', resolution: 'added',
+    });
   });
 });

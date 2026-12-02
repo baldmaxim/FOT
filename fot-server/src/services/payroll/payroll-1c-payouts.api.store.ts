@@ -5,8 +5,9 @@
  */
 import type { PoolClient } from 'pg';
 
-import type { ICarriedLine, IFotLineDecision, IPayoutApiState, IStoredPayoutDoc } from './payroll-1c-payouts.api.rules.js';
+import type { ICarriedLine, IFotAmountsPlan, IFotLineDecision, IPayoutApiState, IStoredPayoutDoc } from './payroll-1c-payouts.api.rules.js';
 import type { IPayoutApiLineTarget } from './payroll-1c-payouts.api-lines.js';
+import { ADDED_RESOLUTION } from './payroll-1c-payouts.edit.rules.js';
 import type { IPayoutApiDocument } from './payroll-1c-payouts.month-xml.js';
 import { payoutNumberLockKey } from './payroll-1c-payouts.service.js';
 
@@ -205,6 +206,38 @@ export const insertSnapshotLines = async (client: PoolClient, documentId: number
   }
 };
 
+/**
+ * Правки ФОТ поверх строк из 1С (389, planFotAmounts): суммы ФОТ — по line_key, добавленные в ФОТ — номерами после
+ * строк 1С с прежними ключами; итог — Σ строк. Проверка: строк 1С + добавленные, Σ строк = итог — иначе false.
+ */
+export const applyFotAmounts = async (
+  client: PoolClient, documentId: number, lines1c: number, plan: IFotAmountsPlan,
+): Promise<boolean> => {
+  if (plan.amounts.size === 0 && plan.added.length === 0) return true;
+  for (const [lineKey, cents] of plan.amounts) {
+    await client.query(
+      'UPDATE payroll_1c_payout_lines SET amount = $3::numeric WHERE document_id = $1 AND line_key = $2',
+      [documentId, lineKey, centsText(cents)],
+    );
+  }
+  for (const [index, line] of plan.added.entries()) {
+    await client.query(
+      `INSERT INTO payroll_1c_payout_lines (document_id, line_no, line_key, full_name_1c, amount, employee_id, resolution,
+         resolution_reason, period_month, period_month_reason, basis)
+       VALUES ($1, $2, $3, $4, $5::numeric, $6, $7, $8, $9::date, $10, $11)`,
+      [documentId, lines1c + index + 1, line.line_key, line.full_name_1c, line.amount, line.employee_id, ADDED_RESOLUTION,
+        line.resolution_reason, line.period_month, line.period_month_reason, line.basis],
+    );
+  }
+  await client.query(
+    `UPDATE payroll_1c_payout_documents d
+        SET total_amount = (SELECT COALESCE(sum(l.amount), 0) FROM payroll_1c_payout_lines l WHERE l.document_id = d.id)
+      WHERE d.id = $1`,
+    [documentId],
+  );
+  return assertDocTotals(client, documentId, lines1c + plan.added.length);
+};
+
 /** Σ строк = итог документа и число строк — иначе запись отменяется. */
 export const assertDocTotals = async (client: PoolClient, documentId: number, expectedLines: number): Promise<boolean> => {
   const [check] = await rowsOf<{ total: string; doc_total: string; count: number }>(
@@ -235,6 +268,8 @@ export const writeApiJournal = async (client: PoolClient, input: {
   keyId: string | null;
   batchId: string | null;
   manual?: { userId: string | null };
+  /** Предупреждения приёма из 1С (389): показываются в окне ведомости, пока её не поправят. */
+  warnings?: readonly string[];
 }): Promise<void> => {
   let matched = 0;
   let unmatched = 0;
@@ -246,8 +281,9 @@ export const writeApiJournal = async (client: PoolClient, input: {
   await client.query(
     `INSERT INTO payroll_1c_payout_imports (document_id, action, revision_before, revision_after, content_hash_before,
        content_hash_after, previous_header, previous_lines, source_format, file_name, file_sha256, lines_matched,
-       lines_unmatched, amount_matched, amount_unmatched, imported_by, data_api_key_id, batch_id)
-     VALUES ($1, $2, $3, $3 + 1, $4, $5, $6::jsonb, $7::jsonb, $15, $16, $8, $9, $10, $11::numeric, $12::numeric, $17::uuid, $13::uuid, $14::uuid)`,
+       lines_unmatched, amount_matched, amount_unmatched, imported_by, data_api_key_id, batch_id, warnings)
+     VALUES ($1, $2, $3, $3 + 1, $4, $5, $6::jsonb, $7::jsonb, $15, $16, $8, $9, $10, $11::numeric, $12::numeric, $17::uuid, $13::uuid, $14::uuid,
+             $18::text[])`,
     [input.documentId, input.action, input.revisionBefore, input.contentHashBefore, input.contentHashAfter,
       input.previousHeader ? JSON.stringify(input.previousHeader) : null,
       input.previousLines ? JSON.stringify(input.previousLines) : null,
@@ -255,7 +291,8 @@ export const writeApiJournal = async (client: PoolClient, input: {
       input.targets.filter(target => target.employeeId !== null).length,
       input.targets.filter(target => target.employeeId === null).length,
       centsText(matched), centsText(unmatched), input.keyId, input.batchId,
-      input.manual ? 'manual' : 'api', input.manual ? PAYOUT_MANUAL_FILE_NAME : 'API 1С', input.manual?.userId ?? null],
+      input.manual ? 'manual' : 'api', input.manual ? PAYOUT_MANUAL_FILE_NAME : 'API 1С', input.manual?.userId ?? null,
+      input.warnings && input.warnings.length > 0 ? input.warnings.slice(0, 500) : null],
   );
 };
 

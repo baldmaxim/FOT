@@ -7,6 +7,7 @@ import {
   decidePayoutInactive,
   decidePayoutPost,
   payoutApiHash,
+  planFotAmounts,
   type IStoredPayoutDoc,
 } from './payroll-1c-payouts.api.rules.js';
 import { MANUAL_UNMATCHED_REASON } from './payroll-1c-payouts.edit.rules.js';
@@ -184,5 +185,53 @@ describe('payroll-1c-payouts.api.rules', () => {
     expect(manual.lines.get('m')).toMatchObject({ employeeId: null, resolution: 'unmatched', reason: MANUAL_UNMATCHED_REASON });
     expect(manual.lines.get('f')).toMatchObject({ employeeId: 4, resolution: 'auto_id_fot' });
     expect(manual.lines.get('n')).toMatchObject({ employeeId: 5, resolution: 'auto_id_all' });
+  });
+
+  it('правки ФОТ при новой версии (389): добавленные — всегда, сумма ФОТ — у той же строки 1С, изменившейся — сумма 1С и предупреждение', () => {
+    const old = (over: Record<string, unknown>) => ({
+      line_key: 'иванов иван|100000|1', full_name_1c: 'Иванов Иван', amount: '1000.00', employee_id: 1, resolution: 'auto_id_fot',
+      resolution_reason: null, period_month: null, period_month_reason: null, basis: null, ...over,
+    });
+    const plan = planFotAmounts({
+      oldLines: [
+        old({ amount: '700.00' }),
+        old({ line_key: 'пётр|50000|1', full_name_1c: 'Пётр', amount: '600.00', employee_id: null, resolution: 'unmatched' }),
+        old({ line_key: 'сидор|20000|1', full_name_1c: 'Сидор', amount: '200.00', employee_id: 3 }),
+        old({ line_key: 'fot-added:a', full_name_1c: 'Петров П', amount: '300.00', employee_id: 2, resolution: 'added', resolution_reason: 'добавлен',
+          period_month: '2026-11-01', period_month_reason: 'месяц', basis: 'доплата' }),
+        old({ line_key: 'fot-added:b', full_name_1c: 'Козлов К', amount: '0.00', employee_id: 4, resolution: 'added', period_month: '2026-10-01', period_month_reason: 'м' }),
+      ],
+      newAmounts: new Map([['иванов иван|100000|1', 100000], ['сидор|20000|1', 20000]]),
+      newEmployees: new Set([1, 3, 4]),
+      docPeriod: '2026-11-01',
+    });
+    // Иванов: строка 1С та же — 700 из ФОТ; Пётр: строки нет — сумма 1С, предупреждение; Сидор не правлен — ничего.
+    expect([...plan.amounts]).toEqual([['иванов иван|100000|1', 70000]]);
+    // Добавленные — все, по порядку; месяц = периоду 1С — без переноса.
+    expect(plan.added).toEqual([
+      { line_key: 'fot-added:a', full_name_1c: 'Петров П', amount: '300.00', employee_id: 2, resolution_reason: 'добавлен',
+        period_month: null, period_month_reason: null, basis: 'доплата' },
+      { line_key: 'fot-added:b', full_name_1c: 'Козлов К', amount: '0.00', employee_id: 4, resolution_reason: null,
+        period_month: '2026-10-01', period_month_reason: 'м', basis: null },
+    ]);
+    expect(plan.warnings).toEqual([
+      'Пётр: сумма 600.00, исправленная в ФОТ, заменена суммой из 1С — строка в 1С изменилась, проверьте итог',
+      'Козлов К: добавлен в ФОТ, а в новой версии из 1С у него есть своя строка — проверьте, не учтена ли сумма дважды',
+    ]);
+  });
+
+  it('пара «сотрудник + сумма» — по сумме 1С из ключа: строка с суммой, исправленной в ФОТ, не теряет перенос месяца', () => {
+    const { lines, warnings } = carryFotDecisions({
+      docPeriod: '2026-10-01',
+      docMovedTo: null,
+      oldLines: [{
+        line_key: 'иванов иван|100000|1', full_name_1c: 'Иванов Иван', amount: '700.00', employee_id: 1, resolution: 'auto_id_fot',
+        resolution_reason: null, period_month: '2026-09-01', period_month_reason: 'бригада',
+      }],
+      // ФИО в 1С записано иначе — другой ключ, та же сумма 1С.
+      targets: [{ lineKey: 'иванов и.|100000|1', amountCents: 100000, employeeId: 1, resolution: 'auto_id_fot', reason: 'API' }],
+    });
+    expect(lines.get('иванов и.|100000|1')).toMatchObject({ employeeId: 1, periodMonth: '2026-09-01' });
+    expect(warnings).toEqual([]);
   });
 });

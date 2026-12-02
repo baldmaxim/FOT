@@ -58,6 +58,14 @@ describe('payroll1cEdit', () => {
     expect(parseLineDraft({ ...draft, fullName: ' ' })).toMatchObject({ field: 'full_name_1c' });
   });
 
+  it('добавленный в ФОТ (389): сумма от нуля, сотрудник обязателен; у строки 1С 0 — нельзя', () => {
+    const draft = lineDraftOf({ ...line, resolution: 'added', amount: '0.00' });
+    expect(parseLineDraft({ ...draft, amount: '0' }, true)).toMatchObject({ ok: true, payload: { amount: '0.00', employee_id: 5 } });
+    expect(parseLineDraft({ ...draft, employee: null }, true)).toMatchObject({ ok: false, field: 'employee' });
+    expect(parseLineDraft({ ...draft, amount: '1,005' }, true)).toMatchObject({ ok: false, field: 'amount' });
+    expect(parseLineDraft({ ...draft, amount: '0' })).toMatchObject({ ok: false, field: 'amount' });
+  });
+
   it('месяцы — год до и после; виды — без повторов, по алфавиту', () => {
     const months = payoutMonthChoices('2026-01');
     expect([months[0], months[12], months[24], months.length]).toEqual(['2025-01', '2026-01', '2027-01', 25]);

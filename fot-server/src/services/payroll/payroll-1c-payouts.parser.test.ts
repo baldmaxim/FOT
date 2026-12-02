@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseAmountCents, parsePayout1cXml, Payout1cParseError } from './payroll-1c-payouts.parser.js';
+import { buildPayoutLineKeys, parseAmountCents, parsePayout1cXml, Payout1cParseError, payoutLineKeyCents } from './payroll-1c-payouts.parser.js';
 
 // Синтетические выгрузки по образцам 1С (temp/pz): вымышленные ФИО, коды и ГУИДы, без паспортных данных.
 const GUID = '11111111-2222-3333-4444-555555555555';
@@ -123,5 +123,11 @@ describe('ведомость выплаты 1С: разбор', () => {
 
   it('неизвестные теги в данных физлица (ПДн) не мешают', () => {
     expect(parsePayout1cXml(zup2({ personExtra: '<НовоеПолеКадров>x</НовоеПолеКадров>' })).lines).toHaveLength(2);
+  });
+
+  it('сумма 1С из ключа строки (389): «ФИО|копейки|№»; ключ добавленной строки — null', () => {
+    const keys = buildPayoutLineKeys([{ fullName: 'Иванов  Иван', amountCents: 4350000 }, { fullName: 'Иванов Иван', amountCents: 4350000 }]);
+    expect(keys.map(payoutLineKeyCents)).toEqual([4350000, 4350000]);
+    expect(payoutLineKeyCents('fot-added:abc')).toBeNull();
   });
 });

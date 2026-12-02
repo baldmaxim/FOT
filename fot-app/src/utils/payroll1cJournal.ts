@@ -32,7 +32,11 @@ export const PAYOUT_RESOLUTION_LABELS: Readonly<Record<PayoutResolution, string>
   auto_id_all: 'По коду физлица 1С',
   confirmed: 'По ФИО',
   unmatched: 'Без сотрудника',
+  added: 'Добавлен в ФОТ',
 };
+
+/** Сотрудник, добавленный в ведомость в «Ведомостях 1С» (389): в 1С строки нет. */
+export const isAddedPayoutLine = (line: Pick<IPayoutJournalLine, 'resolution'>): boolean => line.resolution === 'added';
 
 export const PAYOUT_STATE_LABELS = { active: 'Действует', cancelled: 'Отменена в 1С' } as const;
 const TOTAL_LABEL = 'Итого';
@@ -92,7 +96,7 @@ export const payoutJournalSearchText = (doc: IPayoutJournalListDoc): string => (
 /** Столбцы состава ведомости. Ширины — чтобы на 1280 со столбцом ✎ таблица помещалась в окно без прокрутки. */
 export const PAYOUT_LINE_COLUMNS: ReadonlyArray<IRegistryColumn<IPayoutJournalLine>> = [
   { key: 'full_name_1c', label: 'ФИО в 1С', type: 'text',
-    text: line => line.full_name_1c, sortValue: line => line.full_name_1c },
+    text: line => (isAddedPayoutLine(line) ? '—' : line.full_name_1c), sortValue: line => (isAddedPayoutLine(line) ? null : line.full_name_1c) },
   { key: 'employee_name', label: 'Сотрудник ФОТ', type: 'text', width: 200,
     text: line => line.employee_name ?? '—', sortValue: line => line.employee_name },
   { key: 'month', label: 'Месяц', type: 'text', width: 120, nowrap: true,

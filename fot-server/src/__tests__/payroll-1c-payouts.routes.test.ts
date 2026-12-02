@@ -6,13 +6,14 @@ import jwt from 'jsonwebtoken';
 /**
  * Ведомости выплаты из 1С: журнал «Ведомости 1С» (миграция 379) и его правка (388) — только весь штат «Зарплаты», правка —
  * ещё и правка «Расчётов». Права настоящие (resolveEffectivePageAccess, canEditPayouts1c), сервис правки — заглушка:
- * ✎ (capability) и API решаются одной функцией. Загрузки файлом («Загрузить из 1С») больше нет — 404.
+ * ✎ (capability) и API решаются одной функцией. Загрузки файлом («Загрузить из 1С») больше нет — 404. «Добавить» и
+ * «Удалить» добавленного (389) — те же права.
  */
 
 const h = vi.hoisted(() => ({
   listedUserIds: new Set<string>(),
   scope: 'all' as string[] | 'all',
-  edits: [] as Array<{ documentId: number; lineNo?: number; expectedRevision: number }>,
+  edits: [] as Array<{ documentId: number; lineNo?: number; expectedRevision: number; employeeId?: number; op?: string }>,
 }));
 
 vi.mock('../config/postgres.js', () => ({
@@ -57,6 +58,14 @@ vi.mock('../services/payroll/payroll-1c-payouts.edit.js', async importOriginal =
     h.edits.push({ documentId: input.documentId, lineNo: input.lineNo, expectedRevision: input.expectedRevision });
     return { action: 'unchanged', revision: input.expectedRevision, changes: [], warnings: [] };
   }),
+  addPayoutLine: vi.fn(async (input: { documentId: number; expectedRevision: number; employeeId: number }) => {
+    h.edits.push({ op: 'add', documentId: input.documentId, expectedRevision: input.expectedRevision, employeeId: input.employeeId });
+    return { action: 'edited', revision: input.expectedRevision + 1, changes: ['добавлен сотрудник'], warnings: [], line_no: 9 };
+  }),
+  deletePayoutLine: vi.fn(async (input: { documentId: number; lineNo: number; expectedRevision: number }) => {
+    h.edits.push({ op: 'delete', documentId: input.documentId, lineNo: input.lineNo, expectedRevision: input.expectedRevision });
+    return { action: 'edited', revision: input.expectedRevision + 1, changes: ['удалён добавленный сотрудник'], warnings: [] };
+  }),
 }));
 
 const app = express();
@@ -95,6 +104,10 @@ const editHeader = (userId: string, role: string, body: object = HEADER) => requ
   .patch('/api/payroll/1c-payouts/documents/7').set('Authorization', `Bearer ${tokenFor(userId, role)}`).send(body);
 const editLine = (userId: string, role: string, body: object = LINE) => request(app)
   .patch('/api/payroll/1c-payouts/documents/7/lines/2').set('Authorization', `Bearer ${tokenFor(userId, role)}`).send(body);
+const addLine = (userId: string, role: string, body: object = { expected_revision: 3, employee_id: 5 }) => request(app)
+  .post('/api/payroll/1c-payouts/documents/7/lines').set('Authorization', `Bearer ${tokenFor(userId, role)}`).send(body);
+const deleteLine = (userId: string, role: string, query = '?expected_revision=4') => request(app)
+  .delete(`/api/payroll/1c-payouts/documents/7/lines/9${query}`).set('Authorization', `Bearer ${tokenFor(userId, role)}`);
 
 beforeEach(() => {
   h.listedUserIds.clear();
@@ -109,6 +122,8 @@ describe('ведомости выплаты из 1С: права журнала 
     expect((await journal('outside', 'office')).status).toBe(403);
     expect((await editHeader('outside', 'office')).status).toBe(403);
     expect((await editLine('outside', 'office')).status).toBe(403);
+    expect((await addLine('outside', 'office')).status).toBe(403);
+    expect((await deleteLine('outside', 'office')).status).toBe(403);
     expect(h.edits).toEqual([]);
   });
 
@@ -121,6 +136,8 @@ describe('ведомости выплаты из 1С: права журнала 
     expect((await journal('company-admin', 'admin')).status).toBe(403);
     expect((await editHeader('company-admin', 'admin')).status).toBe(403);
     expect((await editLine('company-admin', 'admin')).status).toBe(403);
+    expect((await addLine('company-admin', 'admin')).status).toBe(403);
+    expect((await deleteLine('company-admin', 'admin')).status).toBe(403);
     expect(h.edits).toEqual([]);
   });
 
@@ -142,12 +159,21 @@ describe('ведомости выплаты из 1С: права журнала 
     };
     expect(await bad(editLine('buh', 'office', { ...LINE, amount: '10.555' })))
       .toEqual([400, 'Сумма — число, не больше двух знаков после запятой']);
-    expect(await bad(editLine('buh', 'office', { ...LINE, amount: '0' }))).toEqual([400, 'Сумма должна быть больше нуля']);
     expect(await bad(editLine('buh', 'office', { ...LINE, full_name_1c: '  ' }))).toEqual([400, 'Заполните «ФИО в 1С»']);
     expect(await bad(editHeader('buh', 'office', { ...HEADER, doc_date: '2026-02-30' }))).toEqual([400, 'Такой даты нет']);
     expect(await bad(editHeader('buh', 'office', { ...HEADER, organization_inn: '1234567890' }))).toEqual([400, 'Выберите организацию']);
     expect(await bad(editHeader('buh', 'office', { ...HEADER, expected_revision: undefined }))).toEqual([400, 'Required']);
+    expect(await bad(addLine('buh', 'office', { expected_revision: 3 }))).toEqual([400, 'Выберите сотрудника']);
+    expect(await bad(deleteLine('buh', 'office', ''))).toEqual([400, 'Нет ревизии ведомости']);
     expect(h.edits).toHaveLength(2);
+
+    // «Добавить» и «Удалить» добавленного (389).
+    const added = await addLine('buh', 'office');
+    expect([added.status, added.body.data]).toEqual([200, { action: 'edited', revision: 4, changes: ['добавлен сотрудник'], warnings: [], line_no: 9 }]);
+    expect((await deleteLine('buh', 'office')).status).toBe(200);
+    expect(h.edits.slice(2)).toEqual([
+      { op: 'add', documentId: 7, expectedRevision: 3, employeeId: 5 }, { op: 'delete', documentId: 7, lineNo: 9, expectedRevision: 4 },
+    ]);
 
     expect((await request(app).post('/api/payroll/1c-payouts/preview')
       .set('Authorization', `Bearer ${tokenFor('buh', 'office')}`)).status).toBe(404);

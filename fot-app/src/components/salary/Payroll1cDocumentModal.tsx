@@ -1,6 +1,6 @@
 import { useMemo, useState, type FC } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Pencil } from 'lucide-react';
+import { Pencil, UserPlus } from 'lucide-react';
 
 import {
   PAYOUTS_1C_KEYS,
@@ -19,6 +19,7 @@ import {
 import { formatPaidAmount } from '../../utils/payrollPaid';
 import { buildExportTable, type ITableView } from '../../utils/tableView';
 import { RegistryPanel } from '../ui/registry/RegistryPanel';
+import { Payroll1cAddLineForm } from './Payroll1cAddLineForm';
 import { Payroll1cHeaderForm } from './Payroll1cHeaderForm';
 import { Payroll1cLineForm } from './Payroll1cLineForm';
 import { PayrollRegistryModal } from './registry/PayrollRegistryModal';
@@ -46,7 +47,8 @@ const sendExport = payroll1cPayoutsService.exportJournal;
  * «Ведомости 1С» → ведомость: строки в порядке 1С — ФИО в 1С, сотрудник ФОТ, месяц начисления, сумма, основание и как
  * строка привязана (ID_FOT, код физлица, ФИО, без сотрудника); сотрудник ФОТ — ссылка на его карточку. Над таблицей —
  * вид, организация, период, сумма, состояние и комментарий. Отменённая в 1С — без строк. canEdit — «Изменить» шапку
- * (то же окно, что ✎ в журнале) и ✎ строки.
+ * (то же окно, что ✎ в журнале), ✎ строки и «Добавить» сотрудника (389; не в «ЗП к выплате»). Предупреждения
+ * последнего приёма из 1С — под реквизитами, пока ведомость не поправили.
  */
 export const Payroll1cDocumentModal: FC<IPayroll1cDocumentModalProps> = ({
   doc, canEdit = false, methodOptions = [], onClose, onOpenEmployee,
@@ -54,6 +56,7 @@ export const Payroll1cDocumentModal: FC<IPayroll1cDocumentModalProps> = ({
   const [filterOpen, setFilterOpen] = useState(false);
   const [editing, setEditing] = useState<IPayoutJournalLine | null>(null);
   const [editingHeader, setEditingHeader] = useState(false);
+  const [adding, setAdding] = useState(false);
   const query = useQuery({
     queryKey: PAYOUTS_1C_KEYS.journalDoc(doc.id),
     queryFn: ({ signal }) => payroll1cPayoutsService.journalDoc(doc.id, signal),
@@ -62,6 +65,12 @@ export const Payroll1cDocumentModal: FC<IPayroll1cDocumentModalProps> = ({
     refetchOnMount: 'always',
   });
   const header = query.data?.document ?? doc;
+  const warnings = query.data?.document.warnings ?? [];
+  const editable = canEdit && header.state !== 'cancelled';
+  const takenEmployeeIds = useMemo(
+    () => new Set((query.data?.lines ?? []).flatMap(line => (line.employee_id === null ? [] : [line.employee_id]))),
+    [query.data?.lines],
+  );
   const title = `Ведомость № ${header.doc_number} от ${formatDate(header.doc_date)}`;
   const subtitle = [
     header.payment_method,
@@ -99,7 +108,7 @@ export const Payroll1cDocumentModal: FC<IPayroll1cDocumentModalProps> = ({
     <PayrollRegistryModal
       title={title}
       onClose={onClose}
-      closeOnEscape={!filterOpen && editing === null && !editingHeader}
+      closeOnEscape={!filterOpen && editing === null && !editingHeader && !adding}
       backLabel="Назад к ведомостям"
     >
       <div className={styles.docInfo}>
@@ -108,13 +117,28 @@ export const Payroll1cDocumentModal: FC<IPayroll1cDocumentModalProps> = ({
             {subtitle}
             {header.version !== null && ` · версия ${header.version}`}
           </p>
-          {canEdit && header.state !== 'cancelled' && (
-            <button type="button" className={styles.docEdit} aria-haspopup="dialog" onClick={() => setEditingHeader(true)}>
-              <Pencil size={14} aria-hidden="true" />
-              Изменить
-            </button>
+          {editable && (
+            <div className={styles.docActions}>
+              {header.origin !== 'to_pay' && (
+                <button
+                  type="button"
+                  className={styles.docEdit}
+                  aria-haspopup="dialog"
+                  onClick={() => setAdding(true)}
+                  disabled={query.data === undefined}
+                >
+                  <UserPlus size={14} aria-hidden="true" />
+                  Добавить
+                </button>
+              )}
+              <button type="button" className={styles.docEdit} aria-haspopup="dialog" onClick={() => setEditingHeader(true)}>
+                <Pencil size={14} aria-hidden="true" />
+                Изменить
+              </button>
+            </div>
           )}
         </div>
+        {warnings.map(warning => <p key={warning} className={styles.warn} role="status">⚠ {warning}</p>)}
         {header.state === 'cancelled' && (
           <p className={styles.warn} role="status">
             {PAYOUT_STATE_LABELS.cancelled}: ведомость распровели или удалили, её суммы не учитываются.
@@ -138,7 +162,7 @@ export const Payroll1cDocumentModal: FC<IPayroll1cDocumentModalProps> = ({
         sendExport={sendExport}
         totals={payoutLinesTotals}
         cellRenderers={cellRenderers}
-        onEdit={canEdit && header.state !== 'cancelled' ? setEditing : undefined}
+        onEdit={editable ? setEditing : undefined}
         raisedFilters
         onFilterOpenChange={setFilterOpen}
       />
@@ -151,7 +175,17 @@ export const Payroll1cDocumentModal: FC<IPayroll1cDocumentModalProps> = ({
           revision={header.revision}
           docPeriod={header.period_month}
           line={editing}
+          takenEmployeeIds={takenEmployeeIds}
           onClose={() => setEditing(null)}
+        />
+      )}
+      {adding && (
+        <Payroll1cAddLineForm
+          documentId={header.id}
+          revision={header.revision}
+          docPeriod={header.period_month}
+          takenEmployeeIds={takenEmployeeIds}
+          onClose={() => setAdding(false)}
         />
       )}
     </PayrollRegistryModal>

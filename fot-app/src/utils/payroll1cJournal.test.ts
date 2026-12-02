@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import type { IEmployeePayout1c, IPayoutJournalListDoc } from '../services/payroll1cPayoutsService';
+import type { IEmployeePayout1c, IPayoutJournalLine, IPayoutJournalListDoc } from '../services/payroll1cPayoutsService';
 import {
   employeePayoutMonths,
   PAYOUT_JOURNAL_COLUMNS,
+  PAYOUT_LINE_COLUMNS,
   payoutJournalSearchText,
   payoutJournalTotals,
   payoutMonthsRange,
@@ -48,5 +49,16 @@ describe('payroll1cJournal', () => {
     expect(state.text(doc({ state: 'cancelled' }))).toBe('Отменена в 1С');
     // «Откуда» убран (01.12.2026): ни на экране, ни в выгрузке.
     expect(PAYOUT_JOURNAL_COLUMNS.map(column => column.key)).not.toContain('origin');
+  });
+
+  it('строка добавленного в ФОТ (389): «ФИО в 1С» — «—», «Как найден» — «Добавлен в ФОТ»', () => {
+    const line: IPayoutJournalLine = {
+      line_no: 3, month: '2026-11', full_name_1c: 'Петров Пётр', amount: '0.00', basis: null, employee_id: 2,
+      employee_name: 'Петров Пётр', resolution: 'added', resolution_reason: 'добавлен в «Ведомостях 1С»', id_fot_1c: null,
+    };
+    const column = (key: string) => PAYOUT_LINE_COLUMNS.find(item => item.key === key)!;
+    expect(column('full_name_1c').text(line)).toBe('—');
+    expect(column('resolution').text(line)).toBe('Добавлен в ФОТ');
+    expect(column('full_name_1c').text({ ...line, resolution: 'confirmed' })).toBe('Петров Пётр');
   });
 });

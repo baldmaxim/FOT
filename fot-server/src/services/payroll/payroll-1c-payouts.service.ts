@@ -9,6 +9,8 @@ import { PAYOUT_LINE_MONTH_SQL } from './payroll-1c-payouts.parser.js';
 import { payrollContractorDeptsCte, payrollStaffWhereSql } from './payroll-registry-scope.service.js';
 
 export type PayoutResolution = 'auto_id_fot' | 'auto_id_all' | 'confirmed' | 'unmatched';
+/** Строка ведомости в ФОТ: ещё added — сотрудник добавлен в ведомость в «Ведомостях 1С» (389), в 1С строки нет. */
+export type PayoutLineResolution = PayoutResolution | 'added';
 
 /**
  * Ключ advisory lock ведомости по номеру и дате. Та же ведомость бывает загружена под другим ГУИДом — из регистра

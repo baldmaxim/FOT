@@ -1,6 +1,6 @@
 /**
- * Ведомости выплаты из 1С (миграции 328, 379, 388): ведомости сотрудника, журнал всех ведомостей и правка ведомости в
- * журнале. Суммы ведомостей — «Выплаты на карту (1С)» «Расчётов» и вычитаются из «Остатка к выплате». Право правки —
+ * Ведомости выплаты из 1С (миграции 328, 379, 388, 389): ведомости сотрудника, журнал всех ведомостей, правка ведомости
+ * в журнале, «Добавить» сотрудника в ведомость и «Удалить» добавленного. Суммы ведомостей — «Выплаты на карту (1С)» «Расчётов» и вычитаются из «Остатка к выплате». Право правки —
  * canEditPayouts1c (его же видит ✎), журнала — canViewPayouts1cJournal. ФИО и суммы в логи не пишутся.
  */
 import type { Response } from 'express';
@@ -10,6 +10,8 @@ import type { AuthenticatedRequest } from '../types/index.js';
 import { auditService } from '../services/audit.service.js';
 import { canEditPayouts1c, canViewPayouts1cJournal } from '../services/payroll/payroll-1c-payouts.access.js';
 import {
+  addPayoutLine,
+  deletePayoutLine,
   editPayoutHeader,
   editPayoutLine,
   PayoutEditError,
@@ -49,10 +51,12 @@ const textSchema = (label: string, max: number) => z.string({ invalid_type_error
   .refine(value => value.trim().length <= max, `«${label}» — не длиннее ${max} знаков`);
 const optionalTextSchema = (label: string, max: number) => z.string().nullable().default(null)
   .refine(value => value === null || value.trim().length <= max, `«${label}» — не длиннее ${max} знаков`);
-/** Сумма строки: рубли, до двух знаков после точки, больше нуля, в NUMERIC(12,2). */
+/**
+ * Сумма строки: рубли, до двух знаков после точки, в NUMERIC(12,2). Больше нуля — у строки из 1С, у добавленного в ФОТ
+ * (389) можно 0 — проверяет сервис (lineEditError).
+ */
 const amountSchema = z.string({ invalid_type_error: 'Укажите сумму' })
-  .regex(/^\d{1,10}(\.\d{1,2})?$/, 'Сумма — число, не больше двух знаков после запятой')
-  .refine(value => Number(value) > 0, 'Сумма должна быть больше нуля');
+  .regex(/^\d{1,10}(\.\d{1,2})?$/, 'Сумма — число, не больше двух знаков после запятой');
 
 const headerBodySchema = z.object({
   expected_revision: revisionSchema,
@@ -70,6 +74,14 @@ const lineBodySchema = z.object({
   month: monthSchema,
   amount: amountSchema,
   basis: optionalTextSchema('Основание', 500),
+});
+const addLineBodySchema = z.object({
+  expected_revision: revisionSchema,
+  employee_id: z.number({ required_error: 'Выберите сотрудника', invalid_type_error: 'Выберите сотрудника' }).int().positive('Выберите сотрудника'),
+});
+const deleteLineQuerySchema = z.object({
+  expected_revision: z.string({ required_error: 'Нет ревизии ведомости' }).regex(/^\d{1,9}$/, 'Нет ревизии ведомости')
+    .transform(Number).pipe(revisionSchema),
 });
 const employeesQuerySchema = z.object({ q: z.string().max(100).default(''), month: monthSchema });
 const positiveId = (value: string | undefined): number | null => {
@@ -224,6 +236,51 @@ const editLine = async (req: AuthenticatedRequest, res: Response): Promise<void>
   }
 };
 
+/** POST /api/payroll/1c-payouts/documents/:id/lines — «Добавить» сотрудника ФОТ (строка с суммой 0 в конце ведомости). */
+const addLine = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  try {
+    if (!(await canEditPayouts1c(req))) {
+      res.status(403).json(NO_EDIT);
+      return;
+    }
+    const documentId = positiveId(req.params.id);
+    if (documentId === null) {
+      res.status(404).json({ success: false, error: 'Ведомость не найдена' });
+      return;
+    }
+    const body = addLineBodySchema.parse(req.body ?? {});
+    const result = await addPayoutLine({
+      documentId, expectedRevision: body.expected_revision, employeeId: body.employee_id, userId: req.user.id ?? null,
+    });
+    await auditEdit(req, documentId, result.line_no ?? null, result);
+    res.json({ success: true, data: result });
+  } catch (err) {
+    sendError(res, err, 'addLine');
+  }
+};
+
+/** DELETE /api/payroll/1c-payouts/documents/:id/lines/:lineNo?expected_revision= — «Удалить» добавленного в ФОТ. */
+const deleteLine = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  try {
+    if (!(await canEditPayouts1c(req))) {
+      res.status(403).json(NO_EDIT);
+      return;
+    }
+    const documentId = positiveId(req.params.id);
+    const lineNo = positiveId(req.params.lineNo);
+    if (documentId === null || lineNo === null) {
+      res.status(404).json({ success: false, error: 'Строка ведомости не найдена' });
+      return;
+    }
+    const params = deleteLineQuerySchema.parse(req.query);
+    const result = await deletePayoutLine({ documentId, lineNo, expectedRevision: params.expected_revision, userId: req.user.id ?? null });
+    await auditEdit(req, documentId, lineNo, result);
+    res.json({ success: true, data: result });
+  } catch (err) {
+    sendError(res, err, 'deleteLine');
+  }
+};
+
 /** GET /api/payroll/1c-payouts/employees?q=&month=YYYY-MM — сотрудники для строки ведомости (поиск по ФИО). */
 const searchEmployees = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
@@ -239,5 +296,5 @@ const searchEmployees = async (req: AuthenticatedRequest, res: Response): Promis
 };
 
 export const payroll1cPayoutsController = {
-  capability, getByEmployee, months, journal, journalDoc, exportJournal, editHeader, editLine, searchEmployees,
+  capability, getByEmployee, months, journal, journalDoc, exportJournal, editHeader, editLine, addLine, deleteLine, searchEmployees,
 };
