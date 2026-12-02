@@ -157,8 +157,10 @@ vi.mock('../services/timesheet-department-assignments.service.js', () => ({
 }));
 
 vi.mock('../services/timesheet-export.service.js', () => ({
+  computeExportWeekendExemptions: vi.fn(async () => new Set<string>()),
   fetchTimesheetDataForDepartment: vi.fn(),
   fetchTimesheetDataForEmployees: vi.fn(),
+  includeExportDayHours: vi.fn(() => true),
 }));
 vi.mock('../services/employee-direct-reports.service.js', () => ({
   listDirectSubordinates: vi.fn(async () => []),

@@ -153,8 +153,10 @@ vi.mock('../services/timesheet-department-assignments.service.js', () => ({
 }));
 
 vi.mock('../services/timesheet-export.service.js', () => ({
+  computeExportWeekendExemptions: vi.fn(async () => new Set<string>()),
   fetchTimesheetDataForDepartment: vi.fn(),
   fetchTimesheetDataForEmployees: vi.fn(),
+  includeExportDayHours: vi.fn(() => true),
 }));
 vi.mock('../services/employee-direct-reports.service.js', () => ({
   listDirectSubordinates: vi.fn(async () => []),
@@ -303,6 +305,17 @@ describe('getAll — инверсия дефолта include_empty', () => {
 
     expect(res._status).toBe(200);
     expect(responseEmployeeIds(res)).toEqual([1, 2]);
+  });
+
+  it('записи несут paid_hours — часы к оплате для столбца «Часы»', async () => {
+    const res = makeRes();
+    await timesheetController.getAll(makeReq({}), res);
+
+    const entries = (res._json as {
+      data: { entries: Array<{ employee_id: number; paid_hours?: number | null }> };
+    }).data.entries;
+    // Графиков в моке нет: отработанный день без графика — null (расчёт часы не знает), неявка — 0.
+    expect(entries.map(e => [e.employee_id, e.paid_hours])).toEqual([[1, null], [2, 0]]);
   });
 
   it('include_empty=0 → «пустой» скрыт, активный остаётся', async () => {

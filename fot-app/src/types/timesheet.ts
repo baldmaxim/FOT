@@ -20,6 +20,11 @@ export interface TimesheetEntry {
   is_correction: boolean;
   /** Часы проставлены корректировкой (положительная правка часов) — авторитетны для 1С и переработки. */
   hours_overridden?: boolean;
+  /**
+   * Часы к оплате дня — как их возьмёт основа расчёта зарплаты (сервер, timesheet-paid-hours.ts): идут в столбец
+   * «Часы». null — день засчитан, но часы неизвестны (нет графика); нет поля — старый бэкенд.
+   */
+  paid_hours?: number | null;
   notes?: string | null;
   approval_status?: 'auto_approved' | 'pending' | 'approved' | 'rejected' | null;
   first_entry?: string | null;

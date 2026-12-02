@@ -96,7 +96,12 @@ import {
   type IEmployeeApprovalLock,
   type ITimesheetLockPair,
 } from '../services/timesheet-lock.service.js';
-import { fetchTimesheetDataForDepartment, fetchTimesheetDataForEmployees } from '../services/timesheet-export.service.js';
+import {
+  computeExportWeekendExemptions,
+  fetchTimesheetDataForDepartment,
+  fetchTimesheetDataForEmployees,
+} from '../services/timesheet-export.service.js';
+import { attachTimesheetPaidHours } from '../services/timesheet-paid-hours.js';
 import { listDirectSubordinates } from '../services/employee-direct-reports.service.js';
 import { splitDirectReportsByCoverage } from '../services/direct-report-coverage.service.js';
 import { resolveTimesheetViewOnlyEmployeeIds } from '../services/employee-timesheet-view-access.service.js';
@@ -2696,7 +2701,12 @@ export const timesheetController = {
         && weekendMissingMonth.endDate >= TIMESHEET_CORRECTION_FRAMES_FROM
         ? listWeekendMissingDays(employeeIds, weekendMissingMonth)
         : Promise.resolve([]);
-      const [attendance, weekendMissingRaw] = await Promise.all([buildAttendanceEntries({
+      // Плановые Сб/Вс в квоте графика за весь месяц — для «Часов» к оплате (attachTimesheetPaidHours). Только у тех,
+      // чей график ждёт выходов: у остальных квоты нет, лишних запросов на горячем эндпоинте не делаем.
+      const weekendQuotaIds = employeeIds.filter(employeeId => [...(dailySchedulesMap.get(employeeId)?.values() ?? [])]
+        .some(schedule => (schedule.expected_saturdays_per_month ?? 0) > 0 || (schedule.expected_sundays_per_month ?? 0) > 0));
+      const weekendExemptionsPromise = computeExportWeekendExemptions(weekendQuotaIds, year, mon, calendarMonth);
+      const [attendance, weekendMissingRaw, weekendExemptions] = await Promise.all([buildAttendanceEntries({
         employees: employees.map(employee => ({
           id: Number(employee.id),
           full_name: employee.full_name || null,
@@ -2716,7 +2726,7 @@ export const timesheetController = {
         // но с отсечкой synthesizeObjectOnlyDaysUpTo; здесь отсечки нет намеренно —
         // правка, внесённая заранее, должна быть видна табельщице сразу.
         synthesizeObjectOnlyDays: true,
-      }), weekendMissingPromise]);
+      }), weekendMissingPromise, weekendExemptionsPromise]);
       let { entries, objectEntries } = attendance;
       mark(includeObjectDetails ? 'attendance_with_objects' : 'attendance');
 
@@ -2816,6 +2826,19 @@ export const timesheetController = {
         const applyJoined = isFired || (joinedViaTransferByEmployeeId.get(empId) ?? false);
         joinedCutoffByEmployeeId.set(empId, applyJoined ? (joinedByEmployeeId.get(empId) ?? null) : null);
       }
+
+      // «Часы» табеля — часы к оплате по дням, как их возьмёт основа расчёта зарплаты (решение 02.12.2026). Отсечка —
+      // как у основы, только уволенных: перевод и исключение режет сетка по строке (isDayInactiveForEmployee), иначе
+      // в «По сотруднику» обнулились бы дни в новом отделе.
+      attachTimesheetPaidHours({
+        entries,
+        month,
+        dailySchedulesMap,
+        calendar: calendarMonth,
+        weekendExemptions,
+        cutoffByEmployeeId: buildFiredCutoffMap(employees, startDate),
+      });
+      mark('paid_hours');
 
       // Индекс «не рабочих» дней (отпуск/больничный/учебный/неоплачиваемый):
       // эти дни вычитаются из плана и не идут в факт. См. NON_WORKING_STATUSES.

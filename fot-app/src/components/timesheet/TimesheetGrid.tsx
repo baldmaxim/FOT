@@ -24,6 +24,7 @@ import { isDayInactiveForEmployee } from '../../utils/timesheetEmployeeWindow';
 import { selectVisibleHours, selectVisibleObjectHours, formatHoursLabel } from '../../utils/hoursDisplay';
 import { getDayStatus, STATUS_TO_GRID_CLASS, STATUS_LABEL_RU } from '../../utils/dayStatus';
 import { getSalaryLetterHours, salaryColumnTitle, type ISalaryLetterHours } from '../../utils/timesheetSalary';
+import { paidDayHours } from '../../utils/timesheetPaidHours';
 import { buildSalaryObjectsOverlay, salaryCalcCellText, type ISalaryObjectsOverlay } from '../../utils/timesheetSalaryOverlay';
 import { useAuth } from '../../contexts/AuthContext';
 import {
@@ -1831,9 +1832,8 @@ export const TimesheetGrid: FC<ITimesheetGridProps> = ({
               {showSumColumn && (
                 <th
                   className="ts-col-sum-sticky"
-                  title={salaryTab
-                    ? 'Сумма показываемых часов за месяц; УУ, РБ, УД — по графику, УУ с правкой часов — по корректировке'
-                    : 'Сумма показываемых часов за месяц'}
+                  title={'Часы к оплате по дням, как в расчёте зарплаты: СКУД — не больше графика дня (выход вне графика — '
+                    + 'не больше смены, несогласованный — 0); УУ, РБ, УД — по графику; правка часов — как внесена'}
                 >
                   Часы
                 </th>
@@ -1873,13 +1873,14 @@ export const TimesheetGrid: FC<ITimesheetGridProps> = ({
                 index > 0 ? employeeRows[index - 1] : null,
                 departmentName,
               );
-              // Сумма показываемых часов по строке — повтор логики ячейки, см. getDayCellHours;
-              // во вкладке «Зарплата» плюс часы под «УУ» / «РБ» / «УД».
+              // «Часы» — часы к оплате по дням с сервера (paid_hours, как основа расчёта зарплаты). Нет их (старый
+              // бэкенд, день без графика) — как раньше: цифра клетки, во вкладке «Зарплата» плюс часы под «УУ» / «РБ» / «УД».
               const rowSum = showSumColumn
                 ? days.reduce((acc, day) => {
                   if (isDayInactiveForEmployee(row.employee, year, month, day)) return acc;
                   const entry = row.days.get(day) || null;
-                  return acc + getDayCellHours(entry) + (getSalaryLetterCell(row.employee.id, day, entry)?.hours ?? 0);
+                  const cellHours = getDayCellHours(entry) + (getSalaryLetterCell(row.employee.id, day, entry)?.hours ?? 0);
+                  return acc + paidDayHours(entry, cellHours);
                 }, 0)
                 : 0;
               const rowDays = showDaysColumn ? countWorkedDays(row, days, year, month) : 0;
