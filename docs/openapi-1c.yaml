@@ -2327,7 +2327,7 @@ components:
           type: number
     PayrollRemainderRow:
       type: object
-      required: [employee_id, month, ready, reasons, remainder, counted_payouts]
+      required: [employee_id, timesheet_object, month, ready, reasons, remainder, counted_payouts]
       properties:
         employee_id:
           type: integer
@@ -2345,6 +2345,22 @@ components:
               type: string
             name:
               type: string
+        timesheet_object:
+          type: object
+          required: [mode, object]
+          description: |
+            Объект табелирования месяца = ОВ 1С для «Премий»; есть у каждой строки. Формат — как `timesheet_object` в
+            `/staff-month` и `/timesheets/{id}/objects`: `object` — закреплённый объект (ОВ сопоставлять по `object.id`),
+            `office` — «Офис» (ОВ «Текущая деятельность»), `skud` — не закреплён (`object: null`, ОВ — по часам табеля).
+            Прошедший месяц — на конец месяца.
+          properties:
+            mode:
+              type: string
+              enum: [object, office, skud]
+            object:
+              oneOf:
+                - $ref: '#/components/schemas/StaffMonthObject'
+                - type: 'null'
         month:
           type: string
         ready:

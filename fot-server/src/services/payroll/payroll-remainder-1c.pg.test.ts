@@ -7,7 +7,8 @@ import type { Pool } from 'pg';
 // уволенный с ведомостью), организация за месяц (перевод СУ-10 → СМ), фильтры и порции, ведомости месяца начисления
 // (перенос строки), «ЗП к выплате», похожая ведомость без сотрудника; сквозной «прочитать → «Премии» по API →
 // перечитать = 0,00» и повтор той же ведомости; один снимок БД на порцию; «К выплате» (391): отправка, ворота для 1С,
-// аванс после отправки, снятие, «Премии» после отправки. Расчёт ФОТ замокан (его правила — свои тесты), postgres.js —
+// аванс после отправки, снятие, «Премии» после отправки; объект табелирования строки. Расчёт ФОТ и режим табелирования
+// замоканы (его правила — свои тесты), postgres.js —
 // настоящий (снимок). Запускается только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД.
 
 const PG_URL = process.env.FOT_TEST_PG_URL;
@@ -43,6 +44,20 @@ vi.mock('./payroll-1c-payouts.matching.js', async importOriginal => ({
     eligible: true, department: null, departmentNames: [], workedInMonth: true,
   }]))),
 }));
+// Режим табелирования месяца (его правила — свои тесты): Иванов — закреплённый объект, Петров — «Офис», Асанов — объект,
+// которого нет в справочнике; остальные без режима — по СКУД.
+const OBJ = 'd0000000-0000-4000-8000-000000000000';
+vi.mock('../timesheet-export-mode.service.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../timesheet-export-mode.service.js')>()),
+  resolveExportModes: vi.fn(async (ids: number[]) => {
+    const modes = new Map([
+      [1, { mode: 'object', pinnedObjectId: 'd0000000-0000-4000-8000-000000000000', source: 'employee_explicit' }],
+      [2, { mode: 'current_activity', pinnedObjectId: null, source: 'employee_explicit' }],
+      [7, { mode: 'object', pinnedObjectId: 'd1000000-0000-4000-8000-000000000000', source: 'employee_explicit' }],
+    ]);
+    return new Map(ids.flatMap(id => (modes.has(id) ? [[id, modes.get(id)!]] : [])));
+  }),
+}));
 vi.mock('./payroll-1c-payouts.api-lines.js', () => ({
   resolvePayoutApiLines: vi.fn(async (doc: { lines: Array<{ lineKey: string; idFot: number | null }> }) => doc.lines.map(line => (
     line.idFot !== null
@@ -53,6 +68,8 @@ vi.mock('./payroll-1c-payouts.api-lines.js', () => ({
 
 import { closeDb } from '../../config/postgres.js';
 import { getPayoutForEmployees, type IPayrollCalcClosed } from './payroll-calc.service.js';
+import { OFFICE_OBJECT, UNKNOWN_OBJECT } from '../staff-month-1c.rules.js';
+import { resolveExportModes } from '../timesheet-export-mode.service.js';
 import { applyPayoutsApi } from './payroll-1c-payouts.api.service.js';
 import { listPayrollRemainder, type IRemainderFilters } from './payroll-remainder-1c.service.js';
 import { approveRemainders, listRemainderApprovals, revokeRemainderApprovals } from './payroll-remainder-approvals.service.js';
@@ -116,7 +133,7 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
     await sql(`DROP TABLE IF EXISTS payroll_remainder_approvals, payroll_1c_payout_to_pay_superseded, payroll_1c_payout_api_states, payroll_1c_payout_api_batches,
                  payroll_1c_payout_imports, payroll_1c_payout_lines, payroll_1c_payout_documents, employee_hr_profiles,
                  employee_assignments, employee_dismissal_events, payroll_paid_amounts, skud_daily_summary,
-                 attendance_adjustments, employees, org_departments, user_profiles, data_api_keys, schema_migrations CASCADE`);
+                 attendance_adjustments, employees, org_departments, user_profiles, data_api_keys, skud_objects, schema_migrations CASCADE`);
     await sql(`CREATE TABLE org_departments (id uuid PRIMARY KEY, parent_id uuid, name text NOT NULL, kind text,
                  is_active boolean NOT NULL DEFAULT true)`);
     await sql(`CREATE OR REPLACE FUNCTION public.get_descendant_department_ids(p_root_ids uuid[]) RETURNS TABLE(id uuid)
@@ -137,6 +154,8 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
     await sql('CREATE TABLE payroll_paid_amounts (employee_id int, month date, item_code text, amount numeric(12,2))');
     await sql('CREATE TABLE skud_daily_summary (employee_id int, date date, total_minutes int)');
     await sql('CREATE TABLE attendance_adjustments (employee_id int, work_date date)');
+    await sql('CREATE TABLE skud_objects (id uuid PRIMARY KEY, name text NOT NULL, alt_name text)');
+    await sql(`INSERT INTO skud_objects VALUES ($1, 'ЖК Север', 'Север корпус 2')`, [OBJ]);
     for (const name of ['328_payroll_1c_payouts.sql', '366_payroll_1c_payouts_sm_inn.sql', '367_payroll_payouts_brigade_sheet.sql',
       '379_payroll_1c_payouts_api.sql', '388_payroll_1c_payouts_manual_edit.sql', '389_payroll_1c_payout_lines_added.sql',
       '391_payroll_remainder_approvals.sql']) {
@@ -242,6 +261,22 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
       doc_guid: G_AV, full_name_1c: 'Асанов Илгор Абдужабборович', amount: '25000.00', id_fot_1c: null, organization_inn: INN_SU10,
     })]);
     expect(page.nextAfterId).toBeNull();
+  });
+
+  it('объект табелирования (ОВ) — у каждой строки, и у не готовых: режим месяца порции', async () => {
+    const rows = await byId();
+    expect(resolveExportModes).toHaveBeenLastCalledWith([1, 2, 5, 7, 8, 9, 10], undefined, { month: '2026-10-01' });
+    expect(rows.get(1)!.timesheet_object).toEqual({
+      mode: 'object', object: { key: OBJ, id: OBJ, name: 'ЖК Север', address: 'Север корпус 2' },
+    });
+    expect(rows.get(2)!.timesheet_object).toEqual({ mode: 'office', object: OFFICE_OBJECT });
+    // Объекта d1… больше нет в справочнике — «Не определён», как в /objects и /staff-month.
+    expect(rows.get(7)!.timesheet_object).toEqual({ mode: 'object', object: UNKNOWN_OBJECT });
+    for (const id of [5, 8, 9, 10]) expect(rows.get(id)!.timesheet_object).toEqual({ mode: 'skud', object: null });
+    expect(Object.keys(rows.get(1)!)).toEqual([
+      'employee_id', 'id_all', 'full_name', 'organization', 'timesheet_object', 'month', 'ready', 'reasons', 'remainder',
+      'counted_payouts',
+    ]);
   });
 
   it('фильтры: организация, порции по ID_FOT, перепроверка по employee_ids', async () => {

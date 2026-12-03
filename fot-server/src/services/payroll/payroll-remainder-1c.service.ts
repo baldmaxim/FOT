@@ -14,12 +14,18 @@
  *
  * Отметки «К выплате» (миграция 391) читаются в том же снимке и применяются только для 1С (requireApproval): проверка
  * при нажатии «К выплате» и сверка скрипта смотрят остаток без них.
+ *
+ * Объект табелирования (ОВ 1С) — у каждой строки, тем же расчётом, что /timesheets/{id}/objects и /staff-month: режим
+ * месяца (прошедший — из фиксации) и закреплённый объект.
  */
 import { query, queryOne, runInReadOnlySnapshot } from '../../config/postgres.js';
 import { getContractorRootId } from '../../config/contractor.js';
 import { ORGANIZATIONS } from '../employees-1c-directory.service.js';
 import { excludedFrom1cSql } from '../employees-1c-exclusion.js';
 import { createDepartmentPlacer, effectiveDepartmentSql, type IExportDepartmentRow } from '../employees-export.service.js';
+import type { IStaffMonthTimesheetObject } from '../staff-month-1c.rules.js';
+import { resolveExportModes } from '../timesheet-export-mode.service.js';
+import { loadObjectMeta, timesheetObjectFromMode } from '../timesheet-version-objects-api.js';
 import { gphMonths, payoutLinesSql, sumCalcColumns } from './payroll-calc-columns.service.js';
 import { getPayoutForEmployees, type IPayoutMetrics } from './payroll-calc.service.js';
 import { PAYOUT_LINE_MONTH_SQL } from './payroll-1c-payouts.parser.js';
@@ -88,6 +94,8 @@ export interface IRemainderApiRow {
   id_all: string | null;
   full_name: string | null;
   organization: { inn: string; name: string } | null;
+  /** Объект табелирования месяца = ОВ 1С (формат /staff-month): object | office | skud. */
+  timesheet_object: IStaffMonthTimesheetObject;
   month: string;
   ready: boolean;
   reasons: RemainderReason[];
@@ -283,6 +291,10 @@ export const listPayrollRemainder = async (
       const approvalRows = await query<IRemainderApproval & { employee_id: number }>(APPROVALS_SQL, [monthStart, ids]);
       for (const row of approvalRows) approvals.set(Number(row.employee_id), { net: row.net, paid: row.paid });
     }
+    const modes = await resolveExportModes(ids, undefined, { month: monthStart });
+    const objectMeta = await loadObjectMeta(
+      [...modes.values()].flatMap(mode => (mode.mode === 'object' && mode.pinnedObjectId ? [mode.pinnedObjectId] : [])),
+    );
 
     const payoutsByEmployee = new Map<number, IPayoutRow[]>();
     for (const row of payoutRows) {
@@ -323,6 +335,7 @@ export const listPayrollRemainder = async (
         id_all: person.id_all,
         full_name: person.full_name,
         organization: codes.length === 1 ? ORGANIZATIONS[codes[0]] ?? null : null,
+        timesheet_object: timesheetObjectFromMode(modes.get(employeeId), objectMeta),
         month,
         ready: result.ready,
         reasons: result.reasons,

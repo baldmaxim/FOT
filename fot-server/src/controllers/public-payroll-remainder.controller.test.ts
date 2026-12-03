@@ -39,6 +39,7 @@ const makeRes = () => {
 
 const ROW = {
   employee_id: 6112, id_all: null, full_name: 'Асанов Илгор Абужабборович', organization: { inn: '7736255508', name: 'СУ-10' },
+  timesheet_object: { mode: 'skud', object: null },
   month: '2026-10', ready: true, reasons: [], remainder: '20000.00',
   counted_payouts: [{ doc_guid: 'g1', doc_version: 3, doc_number: '0000-002909', doc_date: '2026-10-20', amount: '50000.00' }],
 };
