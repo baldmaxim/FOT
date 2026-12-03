@@ -55,5 +55,7 @@ router.post('/payroll/payouts/cancel', publicPayoutsController.cancel);
 router.use('/payroll/payouts', payoutsBodyErrorHandler);
 // «Остаток к выплате» для 1С: премия к выплате по сотруднику месяца (право allow_payroll_remainder_read).
 router.get('/payroll/remainder', publicPayrollRemainderController.list);
+// 1С записала ведомость «Премии» и подтверждает взятые остатки (то же право; миграция 394).
+router.post('/payroll/remainder/ack', publicPayrollRemainderController.ack);
 
 export default router;

@@ -16,6 +16,27 @@ export interface IRemainderApproval {
   approved_by_name: string | null;
 }
 
+/**
+ * Последнее подтверждение 1С за месяц (миграция 394): 1С записала ведомость «Премии» с этим остатком. Суммы — какими
+ * были при подтверждении; consumed — ведомость уже пришла в ФОТ.
+ */
+export interface IRemainderExport {
+  employee_id: number;
+  doc_guid: string;
+  document_ref: string | null;
+  remainder: string;
+  net: string;
+  paid: string;
+  acked_at: string;
+  consumed: boolean;
+}
+
+/** Отметки «К выплате» и подтверждения 1С месяца. */
+export interface IRemainderApprovalsMonth {
+  approvals: IRemainderApproval[];
+  exports: IRemainderExport[];
+}
+
 /** Что видел бухгалтер: сотрудник и «Остаток к выплате» на экране. */
 export interface IRemainderApprovalRequestRow {
   employee_id: number;
@@ -38,9 +59,12 @@ export const REMAINDER_APPROVALS_KEYS = {
 export const REMAINDER_APPROVAL_CHUNK = 100;
 
 export const payrollRemainderApprovalsService = {
-  list: async (month: string, signal?: AbortSignal): Promise<IRemainderApproval[]> => {
+  list: async (month: string, signal?: AbortSignal): Promise<IRemainderApprovalsMonth> => {
     const search = new URLSearchParams({ month });
-    return (await apiClient.get<IApiResponse<IRemainderApproval[]>>(`/payroll/remainder-approvals?${search.toString()}`, { signal })).data;
+    const body = await apiClient.get<IApiResponse<IRemainderApproval[]> & { exports?: IRemainderExport[] }>(
+      `/payroll/remainder-approvals?${search.toString()}`, { signal },
+    );
+    return { approvals: body.data, exports: body.exports ?? [] };
   },
 
   /** Отправить «К выплате»: сервер пересчитывает и отмечает только готовых с тем же остатком, что на экране. */

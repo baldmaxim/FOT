@@ -7,9 +7,10 @@ import type { Pool } from 'pg';
 // уволенный с ведомостью), организация за месяц (перевод СУ-10 → СМ), фильтры и порции, ведомости месяца начисления
 // (перенос строки), «ЗП к выплате», похожая ведомость без сотрудника; сквозной «прочитать → «Премии» по API →
 // перечитать = 0,00» и повтор той же ведомости; один снимок БД на порцию; «К выплате» (391): отправка, ворота для 1С,
-// аванс после отправки, снятие, «Премии» после отправки; объект табелирования строки. Расчёт ФОТ и режим табелирования
-// замоканы (его правила — свои тесты), postgres.js —
-// настоящий (снимок). Запускается только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД.
+// аванс после отправки, снятие, «Премии» после отправки; объект табелирования строки; подтверждение 1С (394): взяла →
+// exported, удержание или снятие → changed, «Премии» той ведомости → paid, удержание после выплаты → changed с минусом.
+// Расчёт ФОТ и режим табелирования замоканы (его правила — свои тесты), postgres.js — настоящий (снимок). Запускается
+// только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД.
 
 const PG_URL = process.env.FOT_TEST_PG_URL;
 vi.hoisted(() => {
@@ -71,7 +72,8 @@ import { getPayoutForEmployees, type IPayrollCalcClosed } from './payroll-calc.s
 import { OFFICE_OBJECT, UNKNOWN_OBJECT } from '../staff-month-1c.rules.js';
 import { resolveExportModes } from '../timesheet-export-mode.service.js';
 import { applyPayoutsApi } from './payroll-1c-payouts.api.service.js';
-import { listPayrollRemainder, type IRemainderFilters } from './payroll-remainder-1c.service.js';
+import { listPayrollRemainder, listRemainderExports, type IRemainderFilters } from './payroll-remainder-1c.service.js';
+import { ackRemainders } from './payroll-remainder-ack.service.js';
 import { approveRemainders, listRemainderApprovals, revokeRemainderApprovals } from './payroll-remainder-approvals.service.js';
 
 const read = (name: string) => readFileSync(fileURLToPath(new URL(`../../../../docs/migrations/${name}`, import.meta.url)), 'utf8');
@@ -130,7 +132,7 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
   beforeAll(async () => {
     const { Pool: PgPool } = await import('pg');
     raw = new PgPool({ connectionString: PG_URL, max: 3 });
-    await sql(`DROP TABLE IF EXISTS payroll_remainder_approvals, payroll_1c_payout_to_pay_superseded, payroll_1c_payout_api_states, payroll_1c_payout_api_batches,
+    await sql(`DROP TABLE IF EXISTS payroll_remainder_exports, payroll_remainder_approvals, payroll_1c_payout_to_pay_superseded, payroll_1c_payout_api_states, payroll_1c_payout_api_batches,
                  payroll_1c_payout_imports, payroll_1c_payout_lines, payroll_1c_payout_documents, employee_hr_profiles,
                  employee_assignments, employee_dismissal_events, payroll_paid_amounts, skud_daily_summary,
                  attendance_adjustments, employees, org_departments, user_profiles, data_api_keys, skud_objects, schema_migrations CASCADE`);
@@ -158,7 +160,7 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
     await sql(`INSERT INTO skud_objects VALUES ($1, 'ЖК Север', 'Север корпус 2')`, [OBJ]);
     for (const name of ['328_payroll_1c_payouts.sql', '366_payroll_1c_payouts_sm_inn.sql', '367_payroll_payouts_brigade_sheet.sql',
       '379_payroll_1c_payouts_api.sql', '388_payroll_1c_payouts_manual_edit.sql', '389_payroll_1c_payout_lines_added.sql',
-      '391_payroll_remainder_approvals.sql', '395_payroll_1c_payout_api_receipts.sql']) {
+      '391_payroll_remainder_approvals.sql', '394_payroll_remainder_exports.sql', '395_payroll_1c_payout_api_receipts.sql']) {
       await sql(read(name));
     }
 
@@ -275,7 +277,7 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
     for (const id of [5, 8, 9, 10]) expect(rows.get(id)!.timesheet_object).toEqual({ mode: 'skud', object: null });
     expect(Object.keys(rows.get(1)!)).toEqual([
       'employee_id', 'id_all', 'full_name', 'organization', 'timesheet_object', 'month', 'ready', 'reasons', 'remainder',
-      'counted_payouts',
+      'content_hash', 'export_state', 'last_export', 'counted_payouts',
     ]);
   });
 
@@ -372,5 +374,128 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
     ] })));
     // Без блокировки 1С заплатила бы 20 000 «Премиями» по остатку 100 000 − 80 000, а после снятия строки ЗУП2 — ещё 80 000.
     expect((await byId({ employeeIds: [8] })).get(8)).toMatchObject({ ready: true, reasons: [], remainder: '80000.00' });
+  });
+
+  it('подтверждение 1С: взяла → exported; удержание, снятие → changed; новая ведомость и исправленная сумма — подтверждаются заново; «Премии» → paid; минус → changed', async () => {
+    const G_ACK = '9A9A9A9A-9A9A-4A9A-8A9A-9A9A9A9A9A9A';
+    const KEY = 'e0000000-0000-4000-8000-000000000000';
+    await sql('INSERT INTO data_api_keys (id) VALUES ($1)', [KEY]);
+    const gated = async () => (await byId({ employeeIds: [8] }, true)).get(8)!;
+    const ack = (rows: Array<{ employee_id: number; remainder: string; content_hash: string }>) => ackRemainders({
+      month: '2026-10', docGuid: G_ACK, documentRef: 'ПР-77', rows, keyId: KEY,
+    });
+
+    // Кузнецов после «Премий» 20 000: остаток 80 000, но «К выплате» не отправлен — 1С его не берёт.
+    const notSent = await gated();
+    expect(notSent).toMatchObject({ ready: false, reasons: ['not_approved'], export_state: 'not_ready', last_export: null });
+    expect(await ack([{ employee_id: 8, remainder: '80000.00', content_hash: notSent.content_hash }])).toEqual({
+      accepted: [],
+      rejected: [{ employee_id: 8, code: 'not_ready', remainder: null, reasons: ['not_approved'], content_hash: notSent.content_hash, export_state: 'not_ready' }],
+    });
+
+    await approveRemainders('2026-10', [{ employee_id: 8, remainder: '80000.00' }], USER);
+    const sent = await gated();
+    expect(sent).toMatchObject({ ready: true, remainder: '80000.00', export_state: 'ready', last_export: null });
+    expect(sent.content_hash).not.toBe(notSent.content_hash);
+
+    // Устаревший хеш, другой остаток, не из остатка месяца — не принимаются, в ответе — строка сейчас.
+    const stale = await ack([
+      { employee_id: 8, remainder: '80000.00', content_hash: '0'.repeat(64) },
+      { employee_id: 3, remainder: '100.00', content_hash: '0'.repeat(64) },
+      { employee_id: 999, remainder: '100.00', content_hash: '0'.repeat(64) },
+    ]);
+    expect(stale.accepted).toEqual([]);
+    expect(stale.rejected).toEqual([
+      { employee_id: 8, code: 'changed', remainder: '80000.00', reasons: [], content_hash: sent.content_hash, export_state: 'ready' },
+      { employee_id: 3, code: 'not_found', remainder: null, reasons: [], content_hash: null, export_state: null },
+      { employee_id: 999, code: 'not_found', remainder: null, reasons: [], content_hash: null, export_state: null },
+    ]);
+    expect((await ack([{ employee_id: 8, remainder: '79000.00', content_hash: sent.content_hash }])).rejected)
+      .toEqual([expect.objectContaining({ employee_id: 8, code: 'changed', remainder: '80000.00' })]);
+    expect(await sql('SELECT count(*)::int AS n FROM payroll_remainder_exports')).toEqual([{ n: 0 }]);
+
+    // Взяла: строка записана с суммами и ключом; повтор — та же дата подтверждения, без второй строки.
+    const taken = await ack([{ employee_id: 8, remainder: '80000.00', content_hash: sent.content_hash }]);
+    expect(taken).toEqual({ accepted: [{ employee_id: 8, remainder: '80000.00', acked_at: expect.stringMatching(/^\d{4}-\d\d-\d\dT/) }], rejected: [] });
+    expect((await ack([{ employee_id: 8, remainder: '80000.00', content_hash: sent.content_hash }])).accepted).toEqual(taken.accepted);
+    expect(await sql(`SELECT employee_id, to_char(month, 'YYYY-MM-DD') AS month, doc_guid::text AS doc_guid, document_ref,
+                             remainder::text AS remainder, net::text AS net, paid::text AS paid, content_hash, data_api_key_id::text AS key
+                        FROM payroll_remainder_exports`)).toEqual([{
+      employee_id: 8, month: '2026-10-01', doc_guid: G_ACK.toLowerCase(), document_ref: 'ПР-77', remainder: '80000.00',
+      net: '100000.00', paid: '20000.00', content_hash: sent.content_hash, key: KEY,
+    }]);
+    const lastExport = { doc_guid: G_ACK.toLowerCase(), document_ref: 'ПР-77', remainder: '80000.00', acked_at: taken.accepted[0].acked_at };
+    expect(await gated()).toMatchObject({ export_state: 'exported', content_hash: sent.content_hash, last_export: lastExport });
+    // Без ворот (экран ФОТ) состояние то же: подтверждение — 1С.
+    expect((await byId({ employeeIds: [8] })).get(8)!.export_state).toBe('exported');
+    expect(await listRemainderExports('2026-10')).toEqual([{
+      employee_id: 8, ...lastExport, net: '100000.00', paid: '20000.00', consumed: false,
+    }]);
+
+    // Удержание до проведения ведомости — changed (1С исправляет или не проводит); убрали — снова exported.
+    calcState.byEmployee.set(8, closedCalc('95000.00'));
+    expect(await gated()).toMatchObject({ ready: false, reasons: ['not_approved'], export_state: 'changed' });
+    expect((await byId({ employeeIds: [8] })).get(8)).toMatchObject({ remainder: '75000.00', export_state: 'changed' });
+    calcState.byEmployee.set(8, closedCalc('100000.00'));
+    expect(await gated()).toMatchObject({ export_state: 'exported' });
+    // Снятие «К выплате» — changed; отправили заново с той же суммой — exported.
+    await revokeRemainderApprovals('2026-10', [8]);
+    expect(await gated()).toMatchObject({ export_state: 'changed' });
+    await approveRemainders('2026-10', [{ employee_id: 8, remainder: '80000.00' }], USER);
+    expect(await gated()).toMatchObject({ export_state: 'exported' });
+
+    // Ведомость удалили в 1С, остаток взят в новую: её подтверждение принимается и становится последним.
+    const G_NEW = '9b9b9b9b-9b9b-4b9b-8b9b-9b9b9b9b9b9b';
+    const ackNew = (rows: Array<{ employee_id: number; remainder: string; content_hash: string }>) => ackRemainders({
+      month: '2026-10', docGuid: G_NEW, documentRef: 'ПР-78', rows, keyId: KEY,
+    });
+    expect((await ackNew([{ employee_id: 8, remainder: '80000.00', content_hash: sent.content_hash }])).accepted).toHaveLength(1);
+    // Оба подтверждения — в одну секунду: последнее решает время до микросекунд, а не ГУИД (9a… < 9b…).
+    await sql(`UPDATE payroll_remainder_exports
+                  SET acked_at = date_trunc('second', now()) - interval '1 hour'
+                               + CASE WHEN doc_guid = $1 THEN interval '500 ms' ELSE interval '100 ms' END
+                WHERE employee_id = 8`, [G_NEW]);
+    expect(await gated()).toMatchObject({
+      export_state: 'exported', last_export: expect.objectContaining({ doc_guid: G_NEW, document_ref: 'ПР-78' }),
+    });
+
+    // Удержание до проведения, бухгалтер отправил новый остаток: changed → 1С исправляет строку и подтверждает заново.
+    calcState.byEmployee.set(8, closedCalc('95000.00'));
+    await approveRemainders('2026-10', [{ employee_id: 8, remainder: '75000.00' }], USER);
+    const fixed = await gated();
+    expect(fixed).toMatchObject({ ready: true, remainder: '75000.00', export_state: 'changed' });
+    const ackedAt = async () => (await sql(
+      'SELECT acked_at::text AS at FROM payroll_remainder_exports WHERE employee_id = 8 AND doc_guid = $1', [G_NEW],
+    ))[0].at as string;
+    const before = await ackedAt();
+    expect((await ackNew([{ employee_id: 8, remainder: '75000.00', content_hash: fixed.content_hash }])).accepted)
+      .toEqual([expect.objectContaining({ employee_id: 8, remainder: '75000.00' })]);
+    expect(await sql(`SELECT remainder::text AS remainder, net::text AS net, paid::text AS paid, content_hash
+                        FROM payroll_remainder_exports WHERE employee_id = 8 AND doc_guid = $1`, [G_NEW])).toEqual([{
+      remainder: '75000.00', net: '95000.00', paid: '20000.00', content_hash: fixed.content_hash,
+    }]);
+    expect(await ackedAt()).not.toBe(before);
+    const lastNew = (await gated()).last_export;
+    expect(await gated()).toMatchObject({ export_state: 'exported', last_export: { doc_guid: G_NEW, remainder: '75000.00' } });
+
+    // 1С провела и прислала новую ведомость — paid; подтверждать её же поздно.
+    await post(xml(xmlDoc({ guid: G_NEW, version: 1, number: 'ПР-78', method: 'Премии', day: 31, lines: [
+      { name: 'Кузнецов Кузьма', amount: '75000.00', idFot: 8 },
+    ] })));
+    const paid = await gated();
+    expect(paid).toMatchObject({ ready: true, remainder: '0.00', export_state: 'paid', last_export: lastNew });
+    expect(paid.counted_payouts.map(payout => payout.doc_guid)).toContain(G_NEW);
+    expect(await listRemainderExports('2026-10')).toEqual([expect.objectContaining({ employee_id: 8, doc_guid: G_NEW, consumed: true })]);
+    expect((await ackNew([{ employee_id: 8, remainder: '75000.00', content_hash: fixed.content_hash }])).rejected)
+      .toEqual([expect.objectContaining({ employee_id: 8, code: 'already_counted', remainder: '0.00', export_state: 'paid' })]);
+
+    // Удержание после выплаты — переплата: changed с минусом.
+    calcState.byEmployee.set(8, closedCalc('90000.00'));
+    expect(await gated()).toMatchObject({ ready: true, remainder: '-5000.00', export_state: 'changed' });
+    // Доплата после выплаты: пока бухгалтер не отправил — changed, отправил — снова ready.
+    calcState.byEmployee.set(8, closedCalc('98000.00'));
+    expect(await gated()).toMatchObject({ ready: false, export_state: 'changed' });
+    await approveRemainders('2026-10', [{ employee_id: 8, remainder: '3000.00' }], USER);
+    expect(await gated()).toMatchObject({ ready: true, remainder: '3000.00', export_state: 'ready' });
   });
 });

@@ -9,10 +9,10 @@ import {
   payrollRemainderApprovalsService,
   REMAINDER_APPROVALS_KEYS,
   type IRemainderApproval,
+  type IRemainderExport,
 } from '../services/payrollRemainderApprovalsService';
 import {
-  REMAINDER_APPROVAL_MARK_LABELS,
-  remainderApprovalMark,
+  remainderMarkText,
   summarizeApprovalSelection,
   type IApprovalSelectionSummary,
 } from '../utils/payrollRemainderApproval';
@@ -49,12 +49,14 @@ export interface IPayrollRemainderApprovalState {
 }
 
 const NO_APPROVALS: ReadonlyMap<number, IRemainderApproval> = new Map();
+const NO_EXPORTS: ReadonlyMap<number, IRemainderExport> = new Map();
 const NO_SELECTION: ReadonlySet<number> = new Set();
 
 /**
  * «К выплате» на «Расчётах» (миграция 391): режим выбора строк (галочки в «№», в шапке — все строки таблицы по
- * фильтрам), что уйдёт при отправке и пометки «к выплате» / «изменился» под «Остатком». Права — capability «Ведомостей
- * 1С» (тот же кеш, что у кнопки журнала): отметки видит журнал, отправляет правка. Смена месяца снимает выбор.
+ * фильтрам), что уйдёт при отправке и пометки под «Остатком» — «к выплате» / «изменился», с подтверждением 1С
+ * (миграция 394) — «1С взяла» / «выплачено 1С» / «изменился после выгрузки в 1С». Права — capability «Ведомостей 1С»
+ * (тот же кеш, что у кнопки журнала): отметки видит журнал, отправляет правка. Смена месяца снимает выбор.
  */
 export const usePayrollRemainderApproval = ({
   enabled, active, months, rows, loaded,
@@ -77,7 +79,13 @@ export const usePayrollRemainderApproval = ({
   });
   const approvals = useMemo(
     () => (month === null || !approvalsQuery.data ? NO_APPROVALS
-      : new Map(approvalsQuery.data.map(approval => [approval.employee_id, approval]))),
+      : new Map(approvalsQuery.data.approvals.map(approval => [approval.employee_id, approval]))),
+    [month, approvalsQuery.data],
+  );
+  // Подтверждения 1С (миграция 394): «1С взяла» / «выплачено 1С» / «изменился после выгрузки в 1С».
+  const exports = useMemo(
+    () => (month === null || !approvalsQuery.data ? NO_EXPORTS
+      : new Map(approvalsQuery.data.exports.map(item => [item.employee_id, item]))),
     [month, approvalsQuery.data],
   );
 
@@ -119,13 +127,13 @@ export const usePayrollRemainderApproval = ({
 
   const marks = useMemo(() => {
     const result = new Map<number, string>();
-    if (approvals.size === 0) return result;
+    if (approvals.size === 0 && exports.size === 0) return result;
     for (const row of rows) {
-      const mark = remainderApprovalMark(row, approvals.get(row.employee_id));
-      if (mark) result.set(row.employee_id, REMAINDER_APPROVAL_MARK_LABELS[mark]);
+      const mark = remainderMarkText(row, approvals.get(row.employee_id), exports.get(row.employee_id));
+      if (mark) result.set(row.employee_id, mark);
     }
     return result;
-  }, [rows, approvals]);
+  }, [rows, approvals, exports]);
 
   const table = useMemo<IPayrollRemainderApprovalView | undefined>(() => (
     enabled

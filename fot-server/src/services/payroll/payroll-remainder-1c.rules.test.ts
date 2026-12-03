@@ -5,7 +5,10 @@ import {
   approvalGate,
   matchesUnmatchedLine,
   personNameKey,
+  remainderContentHash,
+  remainderExportState,
   remainderRow,
+  type IRemainderHashInput,
   type IRemainderRowInput,
 } from './payroll-remainder-1c.rules.js';
 
@@ -204,5 +207,52 @@ describe('похожая ведомость без сотрудника', () => 
   it('без фамилии и имени в карточке — по ФИО', () => {
     const noParts = { ...person, last_name: null, first_name: null, full_name: 'Ёлкин Пётр Ильич (1)' };
     expect(matchesUnmatchedLine(noParts, { full_name_1c: 'Елкин Петр', person_id_all: null, id_fot_1c: null })).toBe(true);
+  });
+});
+
+describe('remainderContentHash — хеш строки для 1С', () => {
+  const base: IRemainderHashInput = {
+    employeeId: 7, month: '2026-10', ready: true, reasons: [], remainder: '70000.00', net: '120000.00', paid: '50000.00',
+  };
+
+  it('копейки строкой в любом виде — один хеш; любая сумма или причина — другой', () => {
+    const hash = remainderContentHash(base);
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(remainderContentHash({ ...base, remainder: '70000', net: '120000.0', paid: '50000.000' })).toBe(hash);
+    expect(remainderContentHash({ ...base, net: '119000.00', remainder: '69000.00' })).not.toBe(hash);
+    expect(remainderContentHash({ ...base, paid: '50000.01', remainder: '69999.99' })).not.toBe(hash);
+    expect(remainderContentHash({ ...base, ready: false, reasons: ['not_approved'], remainder: null })).not.toBe(hash);
+    expect(remainderContentHash({ ...base, employeeId: 8 })).not.toBe(hash);
+    expect(remainderContentHash({ ...base, month: '2026-11' })).not.toBe(hash);
+  });
+});
+
+describe('remainderExportState — состояние строки для 1С', () => {
+  const H = 'a'.repeat(64);
+  const OTHER = 'b'.repeat(64);
+  const ready = { ready: true, remainder: '70000.00' };
+  const zero = { ready: true, remainder: '0.00' };
+  const minus = { ready: true, remainder: '-5000.00' };
+  const gated = { ready: false, remainder: null };
+
+  it('без подтверждения: к выплате — ready, иначе not_ready', () => {
+    expect(remainderExportState(ready, H, null, false)).toBe('ready');
+    expect(remainderExportState(zero, H, null, false)).toBe('not_ready');
+    expect(remainderExportState(minus, H, null, false)).toBe('not_ready');
+    expect(remainderExportState(gated, H, null, false)).toBe('not_ready');
+  });
+
+  it('подтверждено, ведомость не пришла: тот же хеш — exported, иначе changed', () => {
+    expect(remainderExportState(ready, H, { contentHash: H }, false)).toBe('exported');
+    expect(remainderExportState(ready, OTHER, { contentHash: H }, false)).toBe('changed');
+    expect(remainderExportState(gated, OTHER, { contentHash: H }, false)).toBe('changed');
+  });
+
+  it('ведомость пришла: 0,00 — paid; доплата к выплате — ready; минус или не к выплате — changed', () => {
+    expect(remainderExportState(zero, OTHER, { contentHash: H }, true)).toBe('paid');
+    expect(remainderExportState(ready, OTHER, { contentHash: H }, true)).toBe('ready');
+    expect(remainderExportState(minus, OTHER, { contentHash: H }, true)).toBe('changed');
+    expect(remainderExportState(gated, OTHER, { contentHash: H }, true)).toBe('changed');
+    expect(remainderExportState({ ready: false, remainder: '0.00' }, OTHER, { contentHash: H }, true)).toBe('changed');
   });
 });

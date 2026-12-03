@@ -17,6 +17,9 @@
  *
  * Объект табелирования (ОВ 1С) — у каждой строки, тем же расчётом, что /timesheets/{id}/objects и /staff-month: режим
  * месяца (прошедший — из фиксации) и закреплённый объект.
+ *
+ * Подтверждения 1С (миграция 394) — тоже в снимке порции: по последнему подтверждению сотрудника за месяц и хешу строки
+ * — export_state (remainderExportState); ведомость подтверждения «пришла», если её ГУИД среди учтённых ведомостей.
  */
 import { query, queryOne, runInReadOnlySnapshot } from '../../config/postgres.js';
 import { getContractorRootId } from '../../config/contractor.js';
@@ -39,10 +42,13 @@ import {
 import {
   approvalGate,
   matchesUnmatchedLine,
+  remainderContentHash,
+  remainderExportState,
   remainderRow,
   type IRemainderApproval,
   type IRemainderPayout,
   type IUnmatchedPayoutLine,
+  type RemainderExportState,
   type RemainderReason,
 } from './payroll-remainder-1c.rules.js';
 import { getTermsForPeriod } from './payroll-terms.service.js';
@@ -100,7 +106,28 @@ export interface IRemainderApiRow {
   ready: boolean;
   reasons: RemainderReason[];
   remainder: string | null;
+  /** Хеш строки (остаток и его суммы) — его 1С присылает в подтверждении. */
+  content_hash: string;
+  /** not_ready | ready | exported (взят) | paid (выплачен, 0,00) | changed (изменился после подтверждения). */
+  export_state: RemainderExportState;
+  /** Последнее подтверждение 1С за месяц или null. */
+  last_export: IRemainderLastExport | null;
   counted_payouts: ICountedPayout[];
+}
+
+/** Последнее подтверждение 1С: какой остаток взят и в какую ведомость «Премии». */
+export interface IRemainderLastExport {
+  doc_guid: string;
+  document_ref: string | null;
+  remainder: string;
+  acked_at: string;
+}
+
+interface IExportRow extends IRemainderLastExport {
+  employee_id: number;
+  net: string;
+  paid: string;
+  content_hash: string;
 }
 
 /** Строка ведомости месяца без сотрудника ФОТ — в meta: её надо разобрать (ID_FOT) до оплаты похожих сотрудников. */
@@ -223,6 +250,19 @@ const APPROVALS_SQL = `
     FROM payroll_remainder_approvals
    WHERE month = $1::date AND employee_id = ANY($2::int[])`;
 
+/**
+ * Последнее подтверждение 1С по сотруднику за месяц ($2 — id; NULL — все подтверждения месяца). Сортировка — по столбцу
+ * таблицы x.acked_at (микросекунды): голое acked_at в ORDER BY — это выходная строка to_char с точностью до секунды, и
+ * два подтверждения одной секунды решал бы ГУИД.
+ */
+const LAST_EXPORTS_SQL = `
+  SELECT DISTINCT ON (x.employee_id) x.employee_id, x.doc_guid::text AS doc_guid, x.document_ref,
+         x.remainder::text AS remainder, x.net::text AS net, x.paid::text AS paid, x.content_hash,
+         to_char(x.acked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS acked_at
+    FROM payroll_remainder_exports x
+   WHERE x.month = $1::date AND ($2::int[] IS NULL OR x.employee_id = ANY($2::int[]))
+   ORDER BY x.employee_id, x.acked_at DESC, x.doc_guid`;
+
 const UNMATCHED_SQL = `
   SELECT d.doc_guid::text AS doc_guid, d.doc_number, to_char(d.doc_date, 'YYYY-MM-DD') AS doc_date,
          d.payment_method, d.organization_inn, l.full_name_1c, l.person_id_all::text AS person_id_all, l.id_fot_1c,
@@ -291,6 +331,10 @@ export const listPayrollRemainder = async (
       const approvalRows = await query<IRemainderApproval & { employee_id: number }>(APPROVALS_SQL, [monthStart, ids]);
       for (const row of approvalRows) approvals.set(Number(row.employee_id), { net: row.net, paid: row.paid });
     }
+    const lastExports = new Map<number, IExportRow>();
+    if (ids.length > 0) {
+      for (const row of await query<IExportRow>(LAST_EXPORTS_SQL, [monthStart, ids])) lastExports.set(Number(row.employee_id), row);
+    }
     const modes = await resolveExportModes(ids, undefined, { month: monthStart });
     const objectMeta = await loadObjectMeta(
       [...modes.values()].flatMap(mode => (mode.mode === 'object' && mode.pinnedObjectId ? [mode.pinnedObjectId] : [])),
@@ -330,6 +374,12 @@ export const listPayrollRemainder = async (
       });
       const result = options.requireApproval ? approvalGate(computed, approvals.get(employeeId) ?? null) : computed;
       diagnostics.set(employeeId, { net: result.net, paid: result.paid, payouts: byDocument });
+      const counted = payouts.filter(payout => Number(payout.amount) !== 0);
+      const contentHash = remainderContentHash({
+        employeeId, month, ready: result.ready, reasons: result.reasons, remainder: result.remainder, net: result.net, paid: result.paid,
+      });
+      const lastExport = lastExports.get(employeeId) ?? null;
+      const consumed = lastExport !== null && counted.some(payout => payout.doc_guid === lastExport.doc_guid);
       return {
         employee_id: employeeId,
         id_all: person.id_all,
@@ -340,8 +390,17 @@ export const listPayrollRemainder = async (
         ready: result.ready,
         reasons: result.reasons,
         remainder: result.remainder,
-        counted_payouts: payouts
-          .filter(payout => Number(payout.amount) !== 0)
+        content_hash: contentHash,
+        export_state: remainderExportState(
+          result, contentHash, lastExport && { contentHash: lastExport.content_hash }, consumed,
+        ),
+        last_export: lastExport && {
+          doc_guid: lastExport.doc_guid,
+          document_ref: lastExport.document_ref,
+          remainder: lastExport.remainder,
+          acked_at: lastExport.acked_at,
+        },
+        counted_payouts: counted
           .map(payout => ({
             doc_guid: payout.doc_guid,
             doc_version: payout.doc_version === null ? null : Number(payout.doc_version),
@@ -359,5 +418,38 @@ export const listPayrollRemainder = async (
       unmatched: unmatchedRows.map(row => ({ ...row, id_fot_1c: row.id_fot_1c === null ? null : Number(row.id_fot_1c) })),
       nextAfterId: found.length > limit && rows.length > 0 ? rows[rows.length - 1].employee_id : null,
     };
+  });
+};
+
+/** Подтверждение 1С на экране «Расчёты»: что взято, в какую ведомость и пришла ли она. */
+export interface IRemainderExportItem extends IRemainderLastExport {
+  employee_id: number;
+  /** «Сумма» и выплаты месяца при подтверждении — экран сравнивает со своими. */
+  net: string;
+  paid: string;
+  /** Ведомость «Премии» этого подтверждения уже учтена в ФОТ. */
+  consumed: boolean;
+}
+
+/** Последние подтверждения 1С за месяц по всем сотрудникам (пометки «1С взяла» / «выплачено 1С» на «Расчётах»). */
+export const listRemainderExports = async (month: string): Promise<IRemainderExportItem[]> => {
+  const monthStart = `${month}-01`;
+  return runInReadOnlySnapshot(async () => {
+    const exports = await query<IExportRow>(LAST_EXPORTS_SQL, [monthStart, null]);
+    if (exports.length === 0) return [];
+    const payouts = await query<IPayoutRow>(PAYOUTS_SQL, [exports.map(row => Number(row.employee_id)), [monthStart]]);
+    const counted = new Set(payouts
+      .filter(payout => Number(payout.amount) !== 0 && payout.doc_guid !== null)
+      .map(payout => `${Number(payout.employee_id)}|${payout.doc_guid}`));
+    return exports.map(row => ({
+      employee_id: Number(row.employee_id),
+      doc_guid: row.doc_guid,
+      document_ref: row.document_ref,
+      remainder: row.remainder,
+      net: row.net,
+      paid: row.paid,
+      acked_at: row.acked_at,
+      consumed: counted.has(`${Number(row.employee_id)}|${row.doc_guid}`),
+    }));
   });
 };

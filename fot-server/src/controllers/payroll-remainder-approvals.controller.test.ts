@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   approveRemainders: vi.fn(),
   revokeRemainderApprovals: vi.fn(),
   listRemainderApprovals: vi.fn(),
+  listRemainderExports: vi.fn(),
   log: vi.fn(),
   slot: vi.fn(),
 }));
@@ -23,6 +24,10 @@ vi.mock('../services/payroll/payroll-remainder-approvals.service.js', async impo
   approveRemainders: mocks.approveRemainders,
   revokeRemainderApprovals: mocks.revokeRemainderApprovals,
   listRemainderApprovals: mocks.listRemainderApprovals,
+}));
+vi.mock('../services/payroll/payroll-remainder-1c.service.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../services/payroll/payroll-remainder-1c.service.js')>()),
+  listRemainderExports: mocks.listRemainderExports,
 }));
 vi.mock('../services/audit.service.js', () => ({ auditService: { logFromRequest: mocks.log } }));
 vi.mock('../services/payroll/payroll-calc-slot.js', () => ({ runInPayrollCalcSlot: mocks.slot }));
@@ -128,10 +133,14 @@ describe('payroll-remainder-approvals.controller', () => {
       details: { month: NOW_MONTH, employee_ids: [3] },
     }));
     mocks.listRemainderApprovals.mockResolvedValue([]);
+    const taken = { employee_id: 3, doc_guid: 'g', document_ref: 'ПР-15', remainder: '10.00', net: '30.00', paid: '20.00',
+      acked_at: '2026-12-03T10:00:00Z', consumed: false };
+    mocks.listRemainderExports.mockResolvedValue([taken]);
     const list = makeRes();
     await controller.list(makeReq({}, { month: NOW_MONTH }), list);
     expect(mocks.listRemainderApprovals).toHaveBeenCalledWith(NOW_MONTH);
-    expect(list.payload).toEqual({ success: true, data: [] });
+    expect(mocks.listRemainderExports).toHaveBeenCalledWith(NOW_MONTH);
+    expect(list.payload).toEqual({ success: true, data: [], exports: [taken] });
   });
 
   it('ошибка БД — 500 без подробностей', async () => {

@@ -13,7 +13,12 @@
  *
  * Отметка «К выплате» (решение пользователя 02.12.2026, миграция 391): положительный остаток 1С получает, только если
  * бухгалтер отправил сотрудника с «Расчётов» и с тех пор не изменились ни «Сумма», ни выплаты (approvalGate).
+ *
+ * Подтверждение 1С (решение пользователя 03.12.2026, миграция 394): 1С сообщает, что взяла остаток в ведомость «Премии»;
+ * по подтверждению у строки export_state — взят, выплачен или изменился после этого (remainderExportState).
  */
+import { createHash } from 'node:crypto';
+
 import type { CalcColumnsIssue } from './payroll-calc-columns.service.js';
 import type { PayrollCalc } from './payroll-calc.service.js';
 import { ABSENCE_PAYOUT_METHODS, type PayrollCalcLineCode, type PayrollCalcMissing } from './payroll-calc.rules.js';
@@ -147,6 +152,58 @@ export const approvalGate = (row: IRemainderRowResult, approval: IRemainderAppro
     return row;
   }
   return { ...row, ready: false, reasons: ['not_approved'], remainder: null };
+};
+
+/** Состояние строки для 1С по её последнему подтверждению (миграция 394). */
+export const REMAINDER_EXPORT_STATES = ['not_ready', 'ready', 'exported', 'paid', 'changed'] as const;
+export type RemainderExportState = typeof REMAINDER_EXPORT_STATES[number];
+
+/** Что 1С видит в строке после ворот «К выплате» — из этого хеш; «Сумма» и выплаты — из расчёта той же строки. */
+export interface IRemainderHashInput {
+  employeeId: number;
+  month: string;
+  ready: boolean;
+  reasons: readonly string[];
+  remainder: string | null;
+  net: string | null;
+  paid: string;
+}
+
+const centsOrNull = (amount: string | null): number | null => (amount === null ? null : toCents(amount));
+
+/**
+ * Хеш строки остатка (sha256, hex): готовность, причины, остаток и его суммы — «Сумма» ФОТ и все выплаты месяца, в
+ * копейках ("100.5" и "100.50" — одно). Меняется любая из них — меняется хеш: 1С по нему видит, что строка уже не та,
+ * которую она взяла. Объект табелирования и список ведомостей не входят: важны деньги.
+ */
+export const remainderContentHash = (input: IRemainderHashInput): string => createHash('sha256')
+  .update(JSON.stringify([
+    input.employeeId, input.month, input.ready, [...input.reasons],
+    centsOrNull(input.remainder), centsOrNull(input.net), toCents(input.paid),
+  ]))
+  .digest('hex');
+
+/**
+ * Состояние строки для 1С. lastExport — последнее подтверждение сотрудника за месяц; consumed — его ведомость «Премии»
+ * уже пришла в ФОТ (её ГУИД среди учтённых ведомостей месяца).
+ * - подтверждение есть, ведомость не пришла: хеш тот же — exported (ждать ведомость, второй раз не брать), иначе
+ *   changed (в ФОТ что-то изменилось — ведомость в 1С исправить или не проводить);
+ * - остаток к выплате (готов, больше нуля) — ready: не брали или после выплаты бухгалтер отправил доплату;
+ * - ведомость пришла и остаток 0,00 — paid (сошлось);
+ * - ведомость пришла, а остаток не 0,00 и не к выплате (минус — переплата, не готов) — changed;
+ * - без подтверждения — not_ready.
+ */
+export const remainderExportState = (
+  row: { ready: boolean; remainder: string | null },
+  contentHash: string,
+  lastExport: { contentHash: string } | null,
+  consumed: boolean,
+): RemainderExportState => {
+  if (lastExport && !consumed) return lastExport.contentHash === contentHash ? 'exported' : 'changed';
+  const cents = row.ready ? centsOrNull(row.remainder) : null;
+  if (cents !== null && cents > 0) return 'ready';
+  if (!lastExport) return 'not_ready';
+  return cents === 0 ? 'paid' : 'changed';
 };
 
 /** Строка «сотрудник × месяц»: готов ли остаток к оплате и сколько. */

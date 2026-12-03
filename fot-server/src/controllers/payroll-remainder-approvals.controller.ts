@@ -10,7 +10,7 @@ import type { AuthenticatedRequest } from '../types/index.js';
 import { auditService } from '../services/audit.service.js';
 import { canEditPayouts1c, canViewPayouts1cJournal } from '../services/payroll/payroll-1c-payouts.access.js';
 import { runInPayrollCalcSlot } from '../services/payroll/payroll-calc-slot.js';
-import { RemainderApiError } from '../services/payroll/payroll-remainder-1c.service.js';
+import { listRemainderExports, RemainderApiError } from '../services/payroll/payroll-remainder-1c.service.js';
 import {
   APPROVAL_MAX_ROWS,
   approveRemainders,
@@ -53,12 +53,16 @@ const sendError = (res: Response, err: unknown, label: string): void => {
   res.status(500).json({ success: false, error: 'Ошибка «К выплате»' });
 };
 
-/** GET /api/payroll/remainder-approvals?month=YYYY-MM — отметки месяца. */
+/**
+ * GET /api/payroll/remainder-approvals?month=YYYY-MM — отметки месяца (data) и последние подтверждения 1С по сотрудникам
+ * (exports, миграция 394) — пометки «1С взяла» / «выплачено 1С» / «изменился после выгрузки в 1С».
+ */
 const list = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     if (!(await canViewPayouts1cJournal(req))) return forbidden(res);
     const month = parseRemainderMonth(typeof req.query.month === 'string' ? req.query.month : null);
-    res.json({ success: true, data: await listRemainderApprovals(month) });
+    const [approvals, exports] = await Promise.all([listRemainderApprovals(month), listRemainderExports(month)]);
+    res.json({ success: true, data: approvals, exports });
   } catch (err) {
     sendError(res, err, 'list');
   }

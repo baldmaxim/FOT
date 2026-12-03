@@ -1,5 +1,9 @@
 import type { IPayrollTermsRow } from '../services/payrollService';
-import type { IRemainderApproval, IRemainderApprovalRequestRow } from '../services/payrollRemainderApprovalsService';
+import type {
+  IRemainderApproval,
+  IRemainderApprovalRequestRow,
+  IRemainderExport,
+} from '../services/payrollRemainderApprovalsService';
 import { calcRemainderAmount } from './payrollCalcColumns';
 import { formatPaidAmount } from './payrollPaid';
 
@@ -31,6 +35,39 @@ export const remainderApprovalMark = (
   const net = row.calc?.net;
   if (remainder === null || net === null || net === undefined || cents(remainder) <= 0) return null;
   return cents(net) === cents(approval.net) && cents(remainder) === cents(approval.amount) ? 'approved' : 'changed';
+};
+
+/** 1С взяла или выплатила остаток, а он потом изменился. */
+export const REMAINDER_EXPORT_CHANGED_LABEL = 'изменился после выгрузки в 1С';
+
+/**
+ * Пометка под «Остатком» с учётом подтверждения 1С (миграция 394) — те же состояния, что export_state у 1С:
+ * - 1С взяла, ведомость не пришла: «К выплате» на месте и «Сумма» с остатком те же, что при подтверждении — «1С взяла»,
+ *   иначе — «изменился после выгрузки в 1С» (ведомость в 1С надо исправить или не проводить);
+ * - ведомость пришла: остаток 0,00 — «выплачено 1С»; снова к выплате (доплата отправлена) — «к выплате»; иначе
+ *   (минус — переплата, доплата не отправлена) — «изменился после выгрузки в 1С»;
+ * - подтверждения нет — пометка «К выплате» (remainderApprovalMark).
+ */
+export const remainderMarkText = (
+  row: IPayrollTermsRow,
+  approval: IRemainderApproval | undefined,
+  exported: IRemainderExport | undefined,
+): string | null => {
+  const approvalMark = remainderApprovalMark(row, approval);
+  if (!exported) return approvalMark ? REMAINDER_APPROVAL_MARK_LABELS[approvalMark] : null;
+  if (row.calc_status) return null;
+  const ref = exported.document_ref ? ` · № ${exported.document_ref}` : '';
+  const remainder = calcRemainderAmount(row);
+  const net = row.calc?.net ?? null;
+  if (!exported.consumed) {
+    // «К выплате» действует (1С видит остаток) и суммы те же, что при подтверждении.
+    const same = approvalMark === 'approved' && remainder !== null && net !== null
+      && cents(net) === cents(exported.net) && cents(remainder) === cents(exported.remainder);
+    return same ? `1С взяла${ref}` : REMAINDER_EXPORT_CHANGED_LABEL;
+  }
+  if (remainder !== null && cents(remainder) === 0) return `выплачено 1С${ref}`;
+  if (approvalMark === 'approved') return REMAINDER_APPROVAL_MARK_LABELS.approved;
+  return REMAINDER_EXPORT_CHANGED_LABEL;
 };
 
 export interface IApprovalSelectionSummary {

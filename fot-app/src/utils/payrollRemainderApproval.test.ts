@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import type { IPayrollCalcColumns, IPayrollTermsRow } from '../services/payrollService';
-import type { IRemainderApproval } from '../services/payrollRemainderApprovalsService';
+import type { IRemainderApproval, IRemainderExport } from '../services/payrollRemainderApprovalsService';
 import {
   chunkRows,
   remainderApprovalMark,
+  remainderMarkText,
   remainderReasonsText,
   summarizeApprovalSelection,
 } from './payrollRemainderApproval';
@@ -36,6 +37,43 @@ describe('remainderApprovalMark', () => {
     expect(remainderApprovalMark(row(1, '120000.00', ['130000.00']), sent)).toBeNull();
     expect(remainderApprovalMark(row(1, null), sent)).toBeNull();
     expect(remainderApprovalMark(row(1, '120000.00', [], { calc_status: 'pending' }), sent)).toBeNull();
+  });
+});
+
+describe('remainderMarkText — подтверждение 1С', () => {
+  const sent = approval(1, '70000.00', '120000.00', '50000.00');
+  const taken = (over: Partial<IRemainderExport> = {}): IRemainderExport => ({
+    employee_id: 1, doc_guid: 'g', document_ref: 'ПР-15', remainder: '70000.00', net: '120000.00', paid: '50000.00',
+    acked_at: '2026-12-03T10:00:00Z', consumed: false, ...over,
+  });
+
+  it('без подтверждения — пометки «К выплате»', () => {
+    expect(remainderMarkText(row(1, '120000.00', ['50000.00']), sent, undefined)).toBe('к выплате');
+    expect(remainderMarkText(row(1, '121000.00', ['50000.00']), sent, undefined)).toBe('изменился — отправьте заново');
+    expect(remainderMarkText(row(1, '120000.00', ['50000.00']), undefined, undefined)).toBeNull();
+  });
+
+  it('1С взяла, ведомость не пришла: те же суммы — «1С взяла», удержание или снятие — изменился', () => {
+    expect(remainderMarkText(row(1, '120000.00', ['50000.00']), sent, taken())).toBe('1С взяла · № ПР-15');
+    expect(remainderMarkText(row(1, '120000.00', ['50000.00']), sent, taken({ document_ref: null }))).toBe('1С взяла');
+    expect(remainderMarkText(row(1, '115000.00', ['50000.00']), sent, taken())).toBe('изменился после выгрузки в 1С');
+    expect(remainderMarkText(row(1, '120000.00', ['50000.00']), undefined, taken())).toBe('изменился после выгрузки в 1С');
+    // «К выплате» отправлен на другие суммы (после удержания), а «Сумма» вернулась: 1С остаток не видит — изменился.
+    const resent = approval(1, '65000.00', '115000.00', '50000.00');
+    expect(remainderMarkText(row(1, '120000.00', ['50000.00']), resent, taken())).toBe('изменился после выгрузки в 1С');
+  });
+
+  it('ведомость пришла: 0,00 — выплачено; доплата отправлена — к выплате; минус или не отправлена — изменился', () => {
+    const paid = taken({ consumed: true });
+    expect(remainderMarkText(row(1, '120000.00', ['50000.00', '70000.00']), sent, paid)).toBe('выплачено 1С · № ПР-15');
+    expect(remainderMarkText(row(1, '115000.00', ['50000.00', '70000.00']), sent, paid)).toBe('изменился после выгрузки в 1С');
+    expect(remainderMarkText(row(1, '125000.00', ['50000.00', '70000.00']), undefined, paid)).toBe('изменился после выгрузки в 1С');
+    const extra = approval(1, '5000.00', '125000.00', '120000.00');
+    expect(remainderMarkText(row(1, '125000.00', ['50000.00', '70000.00']), extra, paid)).toBe('к выплате');
+  });
+
+  it('расчёт строки ещё не готов — без пометки', () => {
+    expect(remainderMarkText(row(1, '120000.00', ['50000.00'], { calc_status: 'pending' }), sent, taken())).toBeNull();
   });
 });
 
