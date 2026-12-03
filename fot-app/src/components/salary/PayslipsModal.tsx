@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useState, type FC, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { X } from 'lucide-react';
+import { ArrowLeft, X } from 'lucide-react';
 
 import {
   PAYROLL_PAYSLIPS_KEYS,
@@ -43,7 +43,7 @@ const sendExport = payrollPayslipsService.exportRoster;
 type TAccessDialog =
   | { kind: 'employee'; row: IPayslipRosterRow; allowed: boolean }
   | { kind: 'all'; enabled: boolean }
-  | { kind: 'department' };
+  | { kind: 'department'; departmentId: string };
 
 const confirmTexts = (dialog: Exclude<TAccessDialog, { kind: 'department' }>) => {
   if (dialog.kind === 'employee') {
@@ -157,7 +157,11 @@ export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOpti
     >
       {({ requestClose }) => (
         <>
-          <header className={modal.header}>
+          <header className={`${modal.header} ${styles.header}`}>
+            {/* Окно открывается из «Справочника», как «Без переработки»: стрелка возвращает к нему. */}
+            <button type="button" className={modal.closeButton} onClick={requestClose} aria-label="Назад к справочнику">
+              <ArrowLeft size={20} aria-hidden="true" />
+            </button>
             <div className={modal.headerText}>
               <h2 id={titleId} className={modal.title}>{period ? `Расчётные листы · ${period}` : 'Расчётные листы'}</h2>
             </div>
@@ -202,7 +206,8 @@ export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOpti
                   canEdit={canEdit}
                   busy={busy}
                   onRequestAll={enabled => setDialog({ kind: 'all', enabled })}
-                  onOpenDepartment={() => setDialog({ kind: 'department' })}
+                  departmentId={dialog?.kind === 'department' ? dialog.departmentId : ''}
+                  onPickDepartment={departmentId => setDialog({ kind: 'department', departmentId })}
                 />
               </div>
               <RegistryPanel
@@ -240,6 +245,7 @@ export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOpti
           {dialog?.kind === 'department' && month && query.data && (
             <PayslipsAccessDepartmentDialog
               month={month}
+              departmentId={dialog.departmentId}
               rows={query.data.rows}
               busy={busy}
               onSubmit={(departmentId, allowed) => setDepartment(month, departmentId, allowed)}

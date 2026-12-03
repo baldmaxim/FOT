@@ -16,6 +16,9 @@
   font-family: var(--font-primary);
 }
 
+/* Стрелка «Назад к справочнику» слева от заголовка — на одной линии с ним (как у окон «Справочника»). */
+.header { align-items: center; }
+
 /* Список — колонка: таблица занимает остаток высоты и прокручивается внутри (data-registry-fill). */
 .body {
   display: flex;
@@ -55,7 +58,7 @@
 }
 .monthSelect:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-/* «Доступ в ЛК: ☐ Всем сотрудникам [Отделу…]» — высотой с поле месяца: текст, галочка и кнопка по центру поля. */
+/* «Доступ в ЛК: ☐ Всем сотрудникам [Отделу… ⌄]» — высотой с поле месяца: текст, галочка и поле по центру. */
 .accessBar {
   display: flex;
   flex-wrap: wrap;
@@ -69,6 +72,24 @@
   line-height: 1.4;
   color: var(--text-secondary);
 }
+
+/*
+ * «Отделу…» — дерево отделов (DepartmentTreeSelect), как фильтры «Расчётов»; высотой с поля месяцев (44px). Шрифт на
+ * телефоне 16px — без автозума iOS. fieldset — только чтобы выключить поле целиком (у DepartmentTreeSelect нет disabled).
+ */
+.departmentField {
+  flex: 1 1 220px;
+  max-width: 280px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.departmentField:disabled { opacity: 0.6; }
+.departmentField:disabled input { cursor: default; }
+.departmentField > div { width: 100%; min-width: 0; }
+.departmentField > div > div:first-child { height: 44px; }
+.departmentField input { font-size: 16px; }
 
 /* Галочка доступа: в строке таблицы (клик строку не открывает) и «Всем сотрудникам»; тап-цель 44px. */
 .accessCheck {
@@ -150,13 +171,6 @@
 }
 .dialogActions .button { flex: 1 1 auto; min-width: 120px; }
 
-/*
- * Подразделение в окне «Отделу…» — дерево отделов, как фильтр «Расчётов» (DepartmentTreeSelect). В окне поле крупнее
- * компактного фильтра: высота 44px (тап-цель), шрифт 16px — без автозума iOS.
- */
-.dialogField { margin: 4px 0 12px; }
-.dialogField > div > div:first-child { height: 44px; }
-.dialogField input { font-size: 16px; }
 
 /* Листок сотрудника: «← К списку» и тот же листок, что в ЛК. */
 .detail {
@@ -222,6 +236,7 @@
 
 @media (min-width: 768px) {
   .dialogActions .button { flex: 0 1 auto; }
+  .departmentField input { font-size: 14px; }
   .container {
     width: min(90vw, 100%);
     height: min(90dvh, 100%);
