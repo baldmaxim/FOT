@@ -4,7 +4,8 @@ import { fileURLToPath } from 'node:url';
 
 // Окно «Расчётные листы» (миграция 393) на настоящем PostgreSQL: состав месяца как у «Расчётов» (охват, подрядчики,
 // принятый позже, уволенный в месяце и раньше, архив), время первого просмотра, отметка «показать сотрудникам»
-// (новый месяц — 'fot', '1c' не трогается, видимый — последний), листок любого месяца с источником отметки.
+// (новый месяц — 'fot', '1c' не трогается, видимый — последний), листок любого месяца с источником отметки, доступ в ЛК
+// (галочка сотрудника и «Всем сотрудникам») — тем же предикатом, что page-гейт ЛК.
 // Сборка листка подменена (её проверяет employee-payslip.pg.test). Только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД.
 
 const PG_URL = process.env.FOT_TEST_PG_URL;
@@ -41,8 +42,10 @@ vi.mock('./employee-payslip.service.js', async importOriginal => ({
 }));
 
 const {
-  getAdminPayslip, listPayslipRoster, publishPayslipMonth, unpublishPayslipMonth,
+  getAdminPayslip, listPayslipRoster, publishPayslipMonth, setEmployeePayslipAccess, setPayslipAccessAll,
+  unpublishPayslipMonth,
 } = await import('./payroll-payslips-admin.service.js');
+const { hasEmployeePayslipAccess } = await import('../employee-payslip-access.service.js');
 
 const read = (name: string) => readFileSync(fileURLToPath(new URL(`../../../../docs/migrations/${name}`, import.meta.url)), 'utf8');
 const q = async (sql: string, params: unknown[] = []) => (await pg.pool!.query(sql, params)).rows;
@@ -59,7 +62,8 @@ describe.skipIf(!PG_URL)('payroll-payslips-admin — PostgreSQL', () => {
   beforeAll(async () => {
     await q(`DROP TABLE IF EXISTS employee_payslip_views, employee_payslip_access, employee_payslip_months, system_settings,
                access_pages, payroll_1c_payout_lines, payroll_1c_payout_documents, payroll_paid_amounts, skud_daily_summary,
-               attendance_adjustments, employee_assignments, employee_dismissal_events, employees, org_departments CASCADE`);
+               attendance_adjustments, employee_assignments, employee_dismissal_events, user_profiles, employees,
+               org_departments CASCADE`);
     await q(`CREATE TABLE org_departments (id uuid PRIMARY KEY, parent_id uuid, name text NOT NULL)`);
     await q(`CREATE OR REPLACE FUNCTION public.get_descendant_department_ids(p_root_ids uuid[]) RETURNS TABLE(id uuid)
                LANGUAGE sql STABLE AS $$
@@ -78,6 +82,7 @@ describe.skipIf(!PG_URL)('payroll-payslips-admin — PostgreSQL', () => {
     await q('CREATE TABLE payroll_1c_payout_lines (document_id bigint, employee_id int, amount numeric(12,2), period_month date)');
     await q('CREATE TABLE skud_daily_summary (employee_id int, date date, total_minutes int)');
     await q('CREATE TABLE attendance_adjustments (employee_id int, work_date date)');
+    await q('CREATE TABLE user_profiles (id uuid PRIMARY KEY, employee_id int)');
     await q(`CREATE TABLE system_settings (key text PRIMARY KEY, value text, description text, is_secret boolean NOT NULL DEFAULT false,
                updated_at timestamptz NOT NULL DEFAULT now(), updated_by uuid)`);
     await q(`CREATE TABLE access_pages (
@@ -107,6 +112,9 @@ describe.skipIf(!PG_URL)('payroll-payslips-admin — PostgreSQL', () => {
              VALUES (5, $1, '2026-10-26'), (6, $1, '2026-09-20')`, [D1]);
     // Абдуалимов уволен 26.10 — в октябре по проходу до увольнения.
     await q(`INSERT INTO skud_daily_summary VALUES (5, '2026-10-05', 480)`);
+    // Учётки: у Есенова две, у Пашаевой одна, у Абдуалимова нет.
+    await q(`INSERT INTO user_profiles VALUES ('b1000000-0000-4000-8000-000000000000', 2520),
+      ('b2000000-0000-4000-8000-000000000000', 2520), ('b3000000-0000-4000-8000-000000000000', 2394)`);
 
     await q(read('353_employee_payslip.sql'));
     await q(read('393_employee_payslip_views.sql'));
@@ -116,6 +124,10 @@ describe.skipIf(!PG_URL)('payroll-payslips-admin — PostgreSQL', () => {
     built.calls = [];
     await q('TRUNCATE employee_payslip_views');
     await q(`DELETE FROM employee_payslip_months WHERE month >= '2026-09-01'`);
+    // Доступ — как после миграции 353 на проде: Есенов и Пашаева, «всем» выключено.
+    await q('DELETE FROM employee_payslip_access WHERE employee_id NOT IN (2520, 2394)');
+    await q('INSERT INTO employee_payslip_access (employee_id) VALUES (2520), (2394) ON CONFLICT DO NOTHING');
+    await q(`UPDATE system_settings SET value = 'false', updated_by = NULL WHERE key = 'employee_payslip_for_all'`);
   });
 
   afterAll(async () => {
@@ -126,10 +138,20 @@ describe.skipIf(!PG_URL)('payroll-payslips-admin — PostgreSQL', () => {
     await q(`INSERT INTO employee_payslip_views (employee_id, month, viewed_at) VALUES
       (2520, '2026-10-01', '2026-12-03 11:05:07+00'), (2394, '2026-09-01', '2026-11-02 08:00:00+00')`);
     const roster = await listPayslipRoster(ALL, '2026-10');
+    expect(roster.access_all).toBe(false);
     expect(roster.rows).toEqual([
-      { employee_id: 5, full_name: 'Абдуалимов Жамшид Абдугаффарович', department_name: 'ЛИНИЯ-Общестрой', viewed_at: null },
-      { employee_id: 2520, full_name: 'Есенов Максим Николаевич', department_name: 'ЛИНИЯ-Общестрой', viewed_at: '2026-12-03T11:05:07Z' },
-      { employee_id: 2394, full_name: 'Пашаева Луарат Рамазановна', department_name: 'бр.Хайдаров Н.И.', viewed_at: null },
+      {
+        employee_id: 5, full_name: 'Абдуалимов Жамшид Абдугаффарович', department_name: 'ЛИНИЯ-Общестрой', viewed_at: null,
+        in_access_list: false, has_account: false,
+      },
+      {
+        employee_id: 2520, full_name: 'Есенов Максим Николаевич', department_name: 'ЛИНИЯ-Общестрой',
+        viewed_at: '2026-12-03T11:05:07Z', in_access_list: true, has_account: true,
+      },
+      {
+        employee_id: 2394, full_name: 'Пашаева Луарат Рамазановна', department_name: 'бр.Хайдаров Н.И.', viewed_at: null,
+        in_access_list: true, has_account: true,
+      },
     ]);
   });
 
@@ -180,5 +202,48 @@ describe.skipIf(!PG_URL)('payroll-payslips-admin — PostgreSQL', () => {
     // Неотмеченный сентябрь — как fot; Абдуалимова нет в списке ЛК — доступа нет.
     expect(await getAdminPayslip(5, '2026-09', req)).toMatchObject({ viewed_at: null, employee_access: false });
     expect(built.calls[2]?.slice(0, 3)).toEqual([5, '2026-09', 'fot']);
+  });
+
+  it('галочка «Доступ в ЛК»: открыть, повтор без изменений, снять — тем же предикатом, что ЛК', async () => {
+    const inList = async (id: number) => (await listPayslipRoster(ALL, '2026-10')).rows.find(row => row.employee_id === id)?.in_access_list;
+    expect(await hasEmployeePayslipAccess(5)).toBe(false);
+
+    expect(await setEmployeePayslipAccess(5, true)).toBe(true);
+    expect(await setEmployeePayslipAccess(5, true)).toBe(false);
+    expect(await inList(5)).toBe(true);
+    expect(await hasEmployeePayslipAccess(5)).toBe(true);
+    expect(await getAdminPayslip(5, '2026-10', req)).toMatchObject({ employee_access: true });
+
+    expect(await setEmployeePayslipAccess(5, false)).toBe(true);
+    expect(await setEmployeePayslipAccess(5, false)).toBe(false);
+    expect(await inList(5)).toBe(false);
+    expect(await hasEmployeePayslipAccess(5)).toBe(false);
+    // Остальных не задело.
+    expect(await q('SELECT employee_id FROM employee_payslip_access ORDER BY 1')).toEqual([{ employee_id: 2394 }, { employee_id: 2520 }]);
+  });
+
+  it('«Всем сотрудникам»: включить и выключить; список галочек сохраняется; нет строки настройки — создаётся', async () => {
+    const editor = 'e0000000-0000-4000-8000-000000000000';
+    expect(await setPayslipAccessAll(false, editor)).toBe(false);
+    expect(await q(`SELECT updated_by FROM system_settings WHERE key = 'employee_payslip_for_all'`)).toEqual([{ updated_by: null }]);
+
+    expect(await setPayslipAccessAll(true, editor)).toBe(true);
+    expect(await setPayslipAccessAll(true, editor)).toBe(false);
+    expect(await listPayslipRoster(ALL, '2026-10')).toMatchObject({ access_all: true });
+    expect(await hasEmployeePayslipAccess(5)).toBe(true);
+    expect(await q(`SELECT value, updated_by FROM system_settings WHERE key = 'employee_payslip_for_all'`))
+      .toEqual([{ value: 'true', updated_by: editor }]);
+
+    expect(await setPayslipAccessAll(false, editor)).toBe(true);
+    expect(await listPayslipRoster(ALL, '2026-10')).toMatchObject({ access_all: false });
+    expect(await hasEmployeePayslipAccess(5)).toBe(false);
+    expect(await hasEmployeePayslipAccess(2520)).toBe(true);
+    expect(await q('SELECT employee_id FROM employee_payslip_access ORDER BY 1')).toEqual([{ employee_id: 2394 }, { employee_id: 2520 }]);
+
+    await q(`DELETE FROM system_settings WHERE key = 'employee_payslip_for_all'`);
+    expect(await listPayslipRoster(ALL, '2026-10')).toMatchObject({ access_all: false });
+    expect(await setPayslipAccessAll(true, editor)).toBe(true);
+    expect(await hasEmployeePayslipAccess(5)).toBe(true);
+    expect(await setPayslipAccessAll(false, editor)).toBe(true);
   });
 });

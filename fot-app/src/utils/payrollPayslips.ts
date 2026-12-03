@@ -9,7 +9,20 @@ import { buildExportTable, type IRegistryColumn, type ITableExportSnapshot } fro
 
 const viewedText = (row: IPayslipRosterRow): string => (row.viewed_at && formatPayslipViewedAt(row.viewed_at)) || '—';
 
-export const PAYSLIP_ROSTER_COLUMNS: ReadonlyArray<IRegistryColumn<IPayslipRosterRow>> = [
+/** Доступ в ЛК словами — для фильтра столбца и xlsx: «Всем» (включено для всех), «Открыт» (галочка), «Нет». */
+export const payslipAccessLabel = (row: IPayslipRosterRow, accessAll: boolean): string => {
+  if (accessAll) return 'Всем';
+  return row.in_access_list ? 'Открыт' : 'Нет';
+};
+
+/** Без учётки в ЛК не войти — доступ ничего не даст. */
+export const PAYSLIP_NO_ACCOUNT = 'нет учётки';
+
+const accessText = (row: IPayslipRosterRow, accessAll: boolean): string => (
+  row.has_account ? payslipAccessLabel(row, accessAll) : `${payslipAccessLabel(row, accessAll)}, ${PAYSLIP_NO_ACCOUNT}`
+);
+
+const BASE_COLUMNS: ReadonlyArray<IRegistryColumn<IPayslipRosterRow>> = [
   { key: 'full_name', label: 'Сотрудник', type: 'text',
     text: row => row.full_name, sortValue: row => row.full_name },
   { key: 'department_name', label: 'Подразделение', type: 'text', width: 240,
@@ -19,14 +32,31 @@ export const PAYSLIP_ROSTER_COLUMNS: ReadonlyArray<IRegistryColumn<IPayslipRoste
     text: viewedText, sortValue: row => row.viewed_at },
 ];
 
+/**
+ * Столбцы списка: «Доступ в ЛК» зависит от «Всем сотрудникам» и стоит сразу за ФИО — на телефоне таблица прокручивается
+ * вбок, галочка остаётся рядом с фамилией.
+ */
+export const payslipRosterColumns = (accessAll: boolean): ReadonlyArray<IRegistryColumn<IPayslipRosterRow>> => [
+  BASE_COLUMNS[0],
+  { key: 'access', label: 'Доступ в ЛК', type: 'text', width: 190, nowrap: true,
+    title: 'Открыт ли сотруднику расчётный лист в личном кабинете',
+    text: row => accessText(row, accessAll),
+    sortValue: row => payslipAccessLabel(row, accessAll),
+    filterValues: row => (row.has_account
+      ? [payslipAccessLabel(row, accessAll)]
+      : [payslipAccessLabel(row, accessAll), PAYSLIP_NO_ACCOUNT]) },
+  ...BASE_COLUMNS.slice(1),
+];
+
 export const payslipRosterExport = (
   rows: ReadonlyArray<IPayslipRosterRow>,
   period: string,
+  accessAll: boolean,
 ): ITableExportSnapshot => buildExportTable({
   title: 'Расчётные листы',
   subtitle: period,
   fileName: `Расчётные листы ${period}`,
-  columns: PAYSLIP_ROSTER_COLUMNS,
+  columns: payslipRosterColumns(accessAll),
   rows,
 });
 

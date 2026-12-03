@@ -287,6 +287,10 @@ export const AUDIT_ACTIONS = {
   // Расчётный лист в ЛК: месяц показан сотрудникам / скрыт (окно «Расчётные листы», employee_payslip_months).
   PAYROLL_PAYSLIP_MONTH_PUBLISHED: 'PAYROLL_PAYSLIP_MONTH_PUBLISHED',
   PAYROLL_PAYSLIP_MONTH_UNPUBLISHED: 'PAYROLL_PAYSLIP_MONTH_UNPUBLISHED',
+  // Доступ к расчётному листу в ЛК из окна «Расчётные листы»: галочка сотрудника и «Всем сотрудникам».
+  PAYROLL_PAYSLIP_ACCESS_GRANTED: 'PAYROLL_PAYSLIP_ACCESS_GRANTED',
+  PAYROLL_PAYSLIP_ACCESS_REVOKED: 'PAYROLL_PAYSLIP_ACCESS_REVOKED',
+  PAYROLL_PAYSLIP_ACCESS_ALL_CHANGED: 'PAYROLL_PAYSLIP_ACCESS_ALL_CHANGED',
   // Справочник ставок (миграция 306): название и значение, правка — было → стало.
   PAYROLL_RATE_ADDED: 'PAYROLL_RATE_ADDED',
   PAYROLL_RATE_UPDATED: 'PAYROLL_RATE_UPDATED',

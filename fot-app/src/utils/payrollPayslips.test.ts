@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { PAYSLIP_ROSTER_COLUMNS, payslipRosterExport, payslipViewNote } from './payrollPayslips';
+import { payslipRosterColumns, payslipRosterExport, payslipViewNote } from './payrollPayslips';
 
 describe('«Расчётные листы»: строка просмотра и экспорт', () => {
   const viewed = '2026-12-03T11:05:00Z';
@@ -21,17 +21,29 @@ describe('«Расчётные листы»: строка просмотра и 
       .toBe('Просмотрен 03.12.2026 в 14:05 · сейчас сотрудник этот месяц не видит');
   });
 
-  it('экспорт — те же столбцы и текст, что на экране', () => {
-    const rows = [
-      { employee_id: 2520, full_name: 'Есенов А.', department_name: 'ИТ', viewed_at: viewed },
-      { employee_id: 7, full_name: 'Иванов И.', department_name: null, viewed_at: null },
-    ];
-    const snapshot = payslipRosterExport(rows, 'Октябрь 2026');
-    expect(snapshot.columns.map(column => column.label)).toEqual(['№', ...PAYSLIP_ROSTER_COLUMNS.map(column => column.label)]);
+  const rows = [
+    { employee_id: 2520, full_name: 'Есенов А.', department_name: 'ИТ', viewed_at: viewed, in_access_list: true, has_account: true },
+    { employee_id: 7, full_name: 'Иванов И.', department_name: null, viewed_at: null, in_access_list: false, has_account: true },
+    { employee_id: 8, full_name: 'Петров П.', department_name: null, viewed_at: null, in_access_list: true, has_account: false },
+  ];
+
+  it('экспорт — те же столбцы и текст, что на экране, с доступом в ЛК', () => {
+    const snapshot = payslipRosterExport(rows, 'Октябрь 2026', false);
+    expect(snapshot.columns.map(column => column.label))
+      .toEqual(['№', ...payslipRosterColumns(false).map(column => column.label)]);
+    expect(snapshot.columns.map(column => column.label)).toEqual(['№', 'Сотрудник', 'Доступ в ЛК', 'Подразделение', 'Просмотрен']);
     expect(snapshot.rows.map(row => row.cells)).toEqual([
-      [1, 'Есенов А.', 'ИТ', '03.12.2026 в 14:05'],
-      [2, 'Иванов И.', '—', '—'],
+      [1, 'Есенов А.', 'Открыт', 'ИТ', '03.12.2026 в 14:05'],
+      [2, 'Иванов И.', 'Нет', '—', '—'],
+      [3, 'Петров П.', 'Открыт, нет учётки', '—', '—'],
     ]);
     expect(snapshot.file_name).toBe('Расчётные листы Октябрь 2026');
+  });
+
+  it('«Всем сотрудникам»: у всех «Всем»; фильтр — доступ и отдельно «нет учётки»', () => {
+    expect(payslipRosterExport(rows, 'Октябрь 2026', true).rows.map(row => row.cells[2]))
+      .toEqual(['Всем', 'Всем', 'Всем, нет учётки']);
+    const access = payslipRosterColumns(false).find(column => column.key === 'access');
+    expect(rows.map(row => access?.filterValues?.(row))).toEqual([['Открыт'], ['Нет'], ['Открыт', 'нет учётки']]);
   });
 });

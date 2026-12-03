@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type FC } from 'react';
+import { useId, useMemo, useState, type FC, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 
@@ -8,11 +8,13 @@ import {
   type IPayslipRosterRow,
 } from '../../services/payrollPayslipsService';
 import { moscowCurrentMonth } from '../../utils/moscowDate';
-import { PAYSLIP_ROSTER_COLUMNS, payslipRosterExport } from '../../utils/payrollPayslips';
+import { payslipRosterColumns, payslipRosterExport } from '../../utils/payrollPayslips';
 import { formatMonthLabel } from '../../utils/timesheetApprovalPeriod';
 import { ModalShell } from '../ui/ModalShell';
 import { MonthSelect } from '../ui/MonthSelect';
 import { RegistryPanel } from '../ui/registry/RegistryPanel';
+import { PayslipsAccessBar } from './PayslipsAccessBar';
+import { PayslipsAccessCell } from './PayslipsAccessCell';
 import { PayslipsDetail } from './PayslipsDetail';
 import { PayslipsPublishBar } from './PayslipsPublishBar';
 import modal from './PayrollModal.module.css';
@@ -23,8 +25,8 @@ interface IPayslipsModalProps {
   initialMonth: string;
   /** Месяцы, которые можно выбрать (по возрастанию) — как у «Расчётов». */
   monthOptions: string[];
-  /** «Показать сотрудникам» / «Скрыть от сотрудников» — правка «Расчётов». */
-  canPublish: boolean;
+  /** «Показать сотрудникам» / «Скрыть от сотрудников» и доступ в ЛК — правка «Расчётов». */
+  canEdit: boolean;
   onClose: () => void;
 }
 
@@ -36,9 +38,10 @@ const sendExport = payrollPayslipsService.exportRoster;
 /**
  * «Расчёты» → «Расчётные листы»: сотрудники месяца (тот же охват, что у «Расчётов») и когда каждый впервые открыл свой
  * листок в ЛК; клик по строке — листок ровно в том виде, что у сотрудника. С правкой «Расчётов» — «Показать
- * сотрудникам» прошедший месяц (в ЛК виден последний показанный) или «Скрыть от сотрудников».
+ * сотрудникам» прошедший месяц (в ЛК виден последний показанный) или «Скрыть от сотрудников», и доступ к листку в ЛК:
+ * галочка в строке или «Всем сотрудникам».
  */
-export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOptions, canPublish, onClose }) => {
+export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOptions, canEdit, onClose }) => {
   const titleId = useId();
   const monthLabelId = useId();
   const [month, setMonth] = useState(initialMonth);
@@ -53,10 +56,15 @@ export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOpti
     refetchOnMount: 'always',
   });
   const period = formatMonthLabel(month);
+  const accessAll = query.data?.access_all ?? false;
+  const columns = useMemo(() => payslipRosterColumns(accessAll), [accessAll]);
   const buildExport = useMemo(
-    () => (rows: ReadonlyArray<IPayslipRosterRow>) => payslipRosterExport(rows, period),
-    [period],
+    () => (rows: ReadonlyArray<IPayslipRosterRow>) => payslipRosterExport(rows, period, accessAll),
+    [period, accessAll],
   );
+  const cellRenderers = useMemo(() => ({
+    access: (row: IPayslipRosterRow): ReactNode => <PayslipsAccessCell row={row} accessAll={accessAll} canEdit={canEdit} />,
+  }), [accessAll, canEdit]);
 
   return (
     <ModalShell
@@ -94,11 +102,12 @@ export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOpti
                   <span id={monthLabelId} className={styles.monthLabel}>Месяц</span>
                   <MonthSelect value={month} options={monthOptions} onChange={setMonth} labelledBy={monthLabelId} className={styles.monthSelect} />
                 </div>
-                <PayslipsPublishBar month={month} roster={query.data} canPublish={canPublish} currentMonth={currentMonth} />
+                <PayslipsPublishBar month={month} roster={query.data} canPublish={canEdit} currentMonth={currentMonth} />
+                <PayslipsAccessBar roster={query.data} canEdit={canEdit} />
               </div>
               <RegistryPanel
                 label="Расчётные листы"
-                columns={PAYSLIP_ROSTER_COLUMNS}
+                columns={columns}
                 rows={query.data?.rows}
                 isLoading={query.isPending}
                 isError={query.isError}
@@ -109,6 +118,7 @@ export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOpti
                 fioSearch
                 buildExport={buildExport}
                 sendExport={sendExport}
+                cellRenderers={cellRenderers}
                 onRowClick={setOpened}
                 raisedFilters
                 onFilterOpenChange={setFilterOpen}

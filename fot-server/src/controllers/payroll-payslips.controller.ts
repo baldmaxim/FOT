@@ -1,19 +1,24 @@
 /**
  * Окно «Расчётные листы» на «Расчётах» (миграция 393): состав месяца с временем первого просмотра, листок сотрудника за
- * любой месяц в виде ЛК и отметка «показать сотрудникам» (последний отмеченный месяц виден в ЛК).
- * Чтение — право просмотра «Расчётов», отметка — правка (гарды в payroll.routes.ts).
+ * любой месяц в виде ЛК, отметка «показать сотрудникам» (последний отмеченный месяц виден в ЛК) и доступ к листку в ЛК —
+ * галочка сотрудника и «Всем сотрудникам». Чтение — право просмотра «Расчётов», отметка и доступ — правка (гарды в
+ * payroll.routes.ts); «всем» — ещё и весь штат.
  */
 import type { Response } from 'express';
 import { z } from 'zod';
 
 import type { AuthenticatedRequest } from '../types/index.js';
+import { query, queryOne } from '../config/postgres.js';
 import { auditService } from '../services/audit.service.js';
 import {
   getAdminPayslip,
   listPayslipRoster,
   publishPayslipMonth,
+  setEmployeePayslipAccess,
+  setPayslipAccessAll,
   unpublishPayslipMonth,
 } from '../services/payroll/payroll-payslips-admin.service.js';
+import { getIo } from '../socket/io-instance.js';
 import { resolvePayrollStaffScope } from '../services/payroll/payroll-registry-scope.service.js';
 import { canReadPayrollEmployee } from '../services/payroll/payroll-scope.service.js';
 import { moscowTodayIso } from '../utils/date.utils.js';
@@ -21,6 +26,8 @@ import { sendTableSnapshotXlsx } from './table-snapshot-export.js';
 
 const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Ожидается месяц YYYY-MM');
 const monthBodySchema = z.object({ month: monthSchema });
+const accessBodySchema = z.object({ allowed: z.boolean() });
+const accessAllBodySchema = z.object({ enabled: z.boolean() });
 const ROSTER_SHEET = { sheetName: 'Расчётные листы', tableName: 'Payslips' } as const;
 
 const badRequest = (res: Response, err: z.ZodError): void => {
@@ -135,4 +142,83 @@ const exportRoster = async (req: AuthenticatedRequest, res: Response): Promise<v
   }
 };
 
-export const payrollPayslipsController = { list, get, publish, unpublish, exportRoster };
+/**
+ * Пункт «Расчётный лист» в ЛК появляется и пропадает без перезахода: /auth/me перечитывается по 'profile:access_changed'.
+ * Учёток у сотрудника бывает несколько — всем.
+ */
+const emitAccessChangedForEmployee = async (employeeId: number): Promise<void> => {
+  const io = getIo();
+  if (!io) return;
+  const rows = await query<{ id: string }>('SELECT id FROM user_profiles WHERE employee_id = $1', [employeeId]);
+  for (const row of rows) io.to(`user:${row.id}`).emit('profile:access_changed');
+};
+
+/** PUT /api/payroll/payslips/access/:empId { allowed } — галочка «Доступ в ЛК» у сотрудника своего охвата. */
+const setAccess = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  const employeeId = Number(req.params.empId);
+  const parsed = accessBodySchema.safeParse(req.body);
+  if (!parsed.success) {
+    badRequest(res, parsed.error);
+    return;
+  }
+  try {
+    if (!Number.isInteger(employeeId) || !(await canReadPayrollEmployee(req, employeeId))) {
+      res.status(403).json({ success: false, error: 'Нет доступа к сотруднику' });
+      return;
+    }
+    const employee = await queryOne<{ id: number }>('SELECT id FROM employees WHERE id = $1', [employeeId]);
+    if (!employee) {
+      res.status(404).json({ success: false, error: 'Сотрудник не найден' });
+      return;
+    }
+    const { allowed } = parsed.data;
+    const changed = await setEmployeePayslipAccess(employeeId, allowed);
+    if (changed) {
+      await auditService.logFromRequest(
+        req, req.user.id, allowed ? 'PAYROLL_PAYSLIP_ACCESS_GRANTED' : 'PAYROLL_PAYSLIP_ACCESS_REVOKED',
+        { entityType: 'employee', entityId: String(employeeId), details: { employee_id: employeeId } },
+      );
+      try {
+        await emitAccessChangedForEmployee(employeeId);
+      } catch (err) {
+        console.warn('[payroll-payslips] profile:access_changed emit failed:', err instanceof Error ? err.message : err);
+      }
+    }
+    res.json({ success: true, data: { employee_id: employeeId, in_access_list: allowed } });
+  } catch (err) {
+    console.error('payrollPayslips.setAccess error:', err);
+    res.status(500).json({ success: false, error: 'Не удалось изменить доступ' });
+  }
+};
+
+/**
+ * PUT /api/payroll/payslips/access-all { enabled } — «Всем сотрудникам». Меняет доступ всей организации — только с
+ * охватом «весь штат». Рассылки 'profile:access_changed' всем нет (сотни клиентов перечитали бы профиль и данные разом):
+ * пункт в ЛК появится при следующем открытии портала.
+ */
+const setAccessAll = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  const parsed = accessAllBodySchema.safeParse(req.body);
+  if (!parsed.success) {
+    badRequest(res, parsed.error);
+    return;
+  }
+  try {
+    const scope = await resolvePayrollStaffScope(req);
+    if (scope.departmentIds !== null) {
+      res.status(403).json({ success: false, error: 'Открыть листок всем может только тот, кому доступен весь штат' });
+      return;
+    }
+    const { enabled } = parsed.data;
+    if (await setPayslipAccessAll(enabled, req.user.id)) {
+      await auditService.logFromRequest(req, req.user.id, 'PAYROLL_PAYSLIP_ACCESS_ALL_CHANGED', {
+        entityType: 'system_setting', entityId: 'employee_payslip_for_all', details: { enabled },
+      });
+    }
+    res.json({ success: true, data: { access_all: enabled } });
+  } catch (err) {
+    console.error('payrollPayslips.setAccessAll error:', err);
+    res.status(500).json({ success: false, error: 'Не удалось изменить доступ' });
+  }
+};
+
+export const payrollPayslipsController = { list, get, publish, unpublish, exportRoster, setAccess, setAccessAll };

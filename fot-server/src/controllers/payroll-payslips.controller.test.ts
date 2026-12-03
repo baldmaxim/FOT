@@ -3,22 +3,28 @@ import type { Response } from 'express';
 import type { AuthenticatedRequest } from '../types/index.js';
 
 // «Расчётные листы»: месяц — YYYY-MM (400), чужой сотрудник — 403 до сборки листка, «показать сотрудникам» — только
-// прошедший месяц по Москве, аудит — только при настоящем изменении.
+// прошедший месяц по Москве, аудит — только при настоящем изменении. Доступ в ЛК: галочка — свой охват (403), сотрудник
+// есть (404), событие всем учёткам сотрудника; «всем» — только с охватом «весь штат», без рассылки.
 
 const service = vi.hoisted(() => ({
   getAdminPayslip: vi.fn(),
   listPayslipRoster: vi.fn(),
   publishPayslipMonth: vi.fn(),
   unpublishPayslipMonth: vi.fn(),
+  setEmployeePayslipAccess: vi.fn(),
+  setPayslipAccessAll: vi.fn(),
 }));
+const db = vi.hoisted(() => ({ query: vi.fn(), queryOne: vi.fn() }));
+const io = vi.hoisted(() => ({ emitted: [] as string[], get: vi.fn() }));
+const staff = vi.hoisted(() => ({ resolve: vi.fn() }));
 const scope = vi.hoisted(() => ({ canRead: vi.fn() }));
 const audit = vi.hoisted(() => ({ logFromRequest: vi.fn() }));
 
 vi.mock('../services/payroll/payroll-payslips-admin.service.js', () => service);
 vi.mock('../services/payroll/payroll-scope.service.js', () => ({ canReadPayrollEmployee: scope.canRead }));
-vi.mock('../services/payroll/payroll-registry-scope.service.js', () => ({
-  resolvePayrollStaffScope: vi.fn(async () => ({ contractorRootId: null, departmentIds: null })),
-}));
+vi.mock('../services/payroll/payroll-registry-scope.service.js', () => ({ resolvePayrollStaffScope: staff.resolve }));
+vi.mock('../config/postgres.js', () => db);
+vi.mock('../socket/io-instance.js', () => ({ getIo: io.get }));
 vi.mock('../services/audit.service.js', () => ({ auditService: audit }));
 vi.mock('../utils/date.utils.js', () => ({ moscowTodayIso: () => '2026-12-03' }));
 const snapshot = vi.hoisted(() => ({ send: vi.fn() }));
@@ -47,6 +53,15 @@ beforeEach(() => {
   service.publishPayslipMonth.mockResolvedValue(true);
   service.unpublishPayslipMonth.mockResolvedValue('removed');
   scope.canRead.mockResolvedValue(true);
+  staff.resolve.mockResolvedValue({ contractorRootId: null, departmentIds: null });
+  service.setEmployeePayslipAccess.mockResolvedValue(true);
+  service.setPayslipAccessAll.mockResolvedValue(true);
+  db.queryOne.mockResolvedValue({ id: 2394 });
+  db.query.mockResolvedValue([{ id: 'acc-1' }, { id: 'acc-2' }]);
+  io.emitted = [];
+  io.get.mockReturnValue({
+    to: (room: string) => ({ emit: (event: string) => { io.emitted.push(`${room} ${event}`); } }),
+  });
 });
 
 describe('payrollPayslipsController', () => {
@@ -133,5 +148,86 @@ describe('payrollPayslipsController', () => {
     const body = { title: 'Расчётные листы', rows: [] };
     await payrollPayslipsController.exportRoster(makeReq({ body }), makeRes());
     expect(snapshot.send).toHaveBeenLastCalledWith(expect.anything(), body, { sheetName: 'Расчётные листы', tableName: 'Payslips' });
+  });
+
+  it('галочка: плохое тело — 400, чужой или нечисловой — 403, нет сотрудника — 404; ничего не пишется', async () => {
+    const bad = makeRes();
+    await payrollPayslipsController.setAccess(makeReq({ params: { empId: '2394' }, body: { allowed: 'да' } }), bad);
+    expect(bad.statusCode).toBe(400);
+
+    const nan = makeRes();
+    await payrollPayslipsController.setAccess(makeReq({ params: { empId: 'abc' }, body: { allowed: true } }), nan);
+    expect(nan.statusCode).toBe(403);
+
+    scope.canRead.mockResolvedValueOnce(false);
+    const foreign = makeRes();
+    await payrollPayslipsController.setAccess(makeReq({ params: { empId: '2394' }, body: { allowed: true } }), foreign);
+    expect(foreign.statusCode).toBe(403);
+
+    db.queryOne.mockResolvedValueOnce(null);
+    const missing = makeRes();
+    await payrollPayslipsController.setAccess(makeReq({ params: { empId: '2394' }, body: { allowed: true } }), missing);
+    expect(missing.statusCode).toBe(404);
+
+    expect(service.setEmployeePayslipAccess).not.toHaveBeenCalled();
+    expect(audit.logFromRequest).not.toHaveBeenCalled();
+    expect(io.emitted).toEqual([]);
+  });
+
+  it('галочка: открыть и снять — аудит и событие всем учёткам сотрудника', async () => {
+    const res = makeRes();
+    await payrollPayslipsController.setAccess(makeReq({ params: { empId: '2394' }, body: { allowed: true } }), res);
+    expect(service.setEmployeePayslipAccess).toHaveBeenCalledWith(2394, true);
+    expect(audit.logFromRequest).toHaveBeenCalledWith(expect.anything(), 'u1', 'PAYROLL_PAYSLIP_ACCESS_GRANTED',
+      expect.objectContaining({ entityType: 'employee', entityId: '2394' }));
+    expect(db.query).toHaveBeenCalledWith(expect.stringMatching(/FROM user_profiles WHERE employee_id = \$1/), [2394]);
+    expect(io.emitted).toEqual(['user:acc-1 profile:access_changed', 'user:acc-2 profile:access_changed']);
+    expect(res.body).toEqual({ success: true, data: { employee_id: 2394, in_access_list: true } });
+
+    await payrollPayslipsController.setAccess(makeReq({ params: { empId: '2394' }, body: { allowed: false } }), makeRes());
+    expect(service.setEmployeePayslipAccess).toHaveBeenLastCalledWith(2394, false);
+    expect(audit.logFromRequest).toHaveBeenLastCalledWith(expect.anything(), 'u1', 'PAYROLL_PAYSLIP_ACCESS_REVOKED',
+      expect.objectContaining({ entityId: '2394' }));
+  });
+
+  it('галочка: повтор без изменения — без аудита и события; сбой сокета ответ не ломает', async () => {
+    service.setEmployeePayslipAccess.mockResolvedValueOnce(false);
+    const same = makeRes();
+    await payrollPayslipsController.setAccess(makeReq({ params: { empId: '2394' }, body: { allowed: true } }), same);
+    expect(same.body).toMatchObject({ success: true });
+    expect(audit.logFromRequest).not.toHaveBeenCalled();
+    expect(io.emitted).toEqual([]);
+
+    db.query.mockRejectedValueOnce(new Error('сокет'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const res = makeRes();
+    await payrollPayslipsController.setAccess(makeReq({ params: { empId: '2394' }, body: { allowed: true } }), res);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toMatchObject({ success: true });
+    warn.mockRestore();
+  });
+
+  it('«всем»: охват не весь штат — 403; весь штат — настройка, аудит при изменении, без рассылки', async () => {
+    const bad = makeRes();
+    await payrollPayslipsController.setAccessAll(makeReq({ body: {} }), bad);
+    expect(bad.statusCode).toBe(400);
+
+    staff.resolve.mockResolvedValueOnce({ contractorRootId: null, departmentIds: ['d1'] });
+    const partial = makeRes();
+    await payrollPayslipsController.setAccessAll(makeReq({ body: { enabled: true } }), partial);
+    expect(partial.statusCode).toBe(403);
+    expect(service.setPayslipAccessAll).not.toHaveBeenCalled();
+
+    const res = makeRes();
+    await payrollPayslipsController.setAccessAll(makeReq({ body: { enabled: true } }), res);
+    expect(service.setPayslipAccessAll).toHaveBeenCalledWith(true, 'u1');
+    expect(audit.logFromRequest).toHaveBeenCalledWith(expect.anything(), 'u1', 'PAYROLL_PAYSLIP_ACCESS_ALL_CHANGED',
+      expect.objectContaining({ details: { enabled: true } }));
+    expect(res.body).toEqual({ success: true, data: { access_all: true } });
+    expect(io.emitted).toEqual([]);
+
+    service.setPayslipAccessAll.mockResolvedValueOnce(false);
+    await payrollPayslipsController.setAccessAll(makeReq({ body: { enabled: true } }), makeRes());
+    expect(audit.logFromRequest).toHaveBeenCalledTimes(1);
   });
 });

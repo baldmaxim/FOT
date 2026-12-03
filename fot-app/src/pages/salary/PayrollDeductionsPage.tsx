@@ -306,7 +306,7 @@ export const PayrollDeductionsPage: FC<IPayrollDeductionsPageProps> = ({
           <PayslipsModal
             initialMonth={summaryMonths[summaryMonths.length - 1] ?? defaultMonth}
             monthOptions={monthOptions}
-            canPublish={canEditPage('/salary/payments')}
+            canEdit={canEditPage('/salary/payments')}
             onClose={closePayslips}
           />
         </Suspense>
