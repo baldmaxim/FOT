@@ -9,7 +9,7 @@ import {
 } from '../../services/payrollPayslipsService';
 import { usePayslipAccess } from '../../hooks/usePayslipAccess';
 import { moscowCurrentMonth } from '../../utils/moscowDate';
-import { payslipDepartmentOptions, payslipRosterColumns, payslipRosterExport } from '../../utils/payrollPayslips';
+import { payslipRosterColumns, payslipRosterExport } from '../../utils/payrollPayslips';
 import { formatMonthLabel } from '../../utils/timesheetApprovalPeriod';
 import { ModalShell } from '../ui/ModalShell';
 import { MonthSelect } from '../ui/MonthSelect';
@@ -143,10 +143,6 @@ export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOpti
       />
     ),
   }), [accessAll, canEdit, pendingIds, requestEmployee]);
-  const departmentOptions = useMemo(
-    () => (dialog?.kind === 'department' && query.data ? payslipDepartmentOptions(query.data.rows) : []),
-    [dialog, query.data],
-  );
   const closeDialog = useCallback(() => setDialog(null), []);
 
   return (
@@ -239,10 +235,10 @@ export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOpti
               onClose={closeDialog}
             />
           )}
-          {dialog?.kind === 'department' && month && (
+          {dialog?.kind === 'department' && month && query.data && (
             <PayslipsAccessDepartmentDialog
               month={month}
-              options={departmentOptions}
+              rows={query.data.rows}
               busy={busy}
               onSubmit={(departmentId, allowed) => setDepartment(month, departmentId, allowed)}
               onClose={closeDialog}

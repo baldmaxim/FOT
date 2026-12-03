@@ -14,6 +14,7 @@ import {
   getAdminPayslip,
   getPayslipVisibleMonthState,
   listPayslipRoster,
+  loadPayslipDepartmentSubtree,
   setEmployeePayslipAccess,
   setEmployeesPayslipAccess,
   setPayslipAccessAll,
@@ -188,8 +189,8 @@ const setAccess = async (req: AuthenticatedRequest, res: Response): Promise<void
 
 /**
  * PUT /api/payroll/payslips/access-department { month, department_id, allowed } — «Доступ в ЛК — отделу»: сотрудники
- * подразделения в составе расчётного месяца — ровно те, кого видно в окне, в охвате редактора. Отмечаются в списке
- * employee_payslip_access по одному (новые сотрудники отдела потом — галочкой).
+ * подразделения и вложенных (бригады департамента) в составе расчётного месяца — ровно те, кого видно в окне, в охвате
+ * редактора. Отмечаются в списке employee_payslip_access по одному (новые сотрудники отдела потом — галочкой).
  */
 const setAccessDepartment = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const parsed = accessDepartmentBodySchema.safeParse(req.body);
@@ -199,15 +200,21 @@ const setAccessDepartment = async (req: AuthenticatedRequest, res: Response): Pr
   }
   const { month, department_id: departmentId, allowed } = parsed.data;
   try {
+    const subtree = await loadPayslipDepartmentSubtree(departmentId);
+    if (!subtree) {
+      res.status(404).json({ success: false, error: 'Подразделение не найдено' });
+      return;
+    }
+    const subtreeIds = new Set(subtree.ids);
     const roster = await listPayslipRoster(await resolvePayrollStaffScope(req), month);
-    const rows = roster.rows.filter(row => row.department_id === departmentId);
+    const rows = roster.rows.filter(row => row.department_id !== null && subtreeIds.has(row.department_id));
     if (rows.length === 0) {
       res.status(404).json({ success: false, error: 'В подразделении нет сотрудников этого месяца' });
       return;
     }
     const employeeIds = rows.map(row => row.employee_id);
     const changed = await setEmployeesPayslipAccess(employeeIds, allowed);
-    const departmentName = rows[0]?.department_name ?? null;
+    const departmentName = subtree.name;
     if (changed.length > 0) {
       await auditService.logFromRequest(req, req.user.id, 'PAYROLL_PAYSLIP_ACCESS_DEPARTMENT_CHANGED', {
         entityType: 'org_department',

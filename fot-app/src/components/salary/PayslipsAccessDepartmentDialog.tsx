@@ -1,17 +1,22 @@
-import { useId, useState, type FC } from 'react';
+import { useId, useMemo, useState, type FC, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
-import type { IPayslipDepartmentOption } from '../../utils/payrollPayslips';
+import { usePayrollDepartmentsTree } from '../../hooks/usePayrollDepartmentsTree';
+import type { IPayslipRosterRow } from '../../services/payrollPayslipsService';
+import { collectDescendantIds } from '../../utils/departmentUtils';
+import { payslipDepartmentCounts } from '../../utils/payrollPayslips';
 import { formatMonthLabel } from '../../utils/timesheetApprovalPeriod';
+import { DepartmentTreeSelect } from '../staff/DepartmentTreeSelect';
 import { ModalShell } from '../ui/ModalShell';
 import modal from './PayrollModal.module.css';
 import styles from './PayslipsModal.module.css';
 
 interface IPayslipsAccessDepartmentDialogProps {
-  /** Расчётный месяц окна: подразделения и сотрудники — из его состава. */
+  /** Расчётный месяц окна: сотрудники — из его состава. */
   month: string;
-  options: IPayslipDepartmentOption[];
+  /** Состав расчётного месяца (строки окна). */
+  rows: ReadonlyArray<IPayslipRosterRow>;
   /** Идёт запрос. */
   busy: boolean;
   /** true — сохранено, окно закрывается. */
@@ -19,17 +24,28 @@ interface IPayslipsAccessDepartmentDialogProps {
   onClose: () => void;
 }
 
+// Esc в поле отдела закрывает только его список (DepartmentTreeSelect гасит действие по умолчанию), не окно.
+const keepEscapeInField = (event: KeyboardEvent<HTMLDivElement>) => {
+  if (event.key === 'Escape' && event.defaultPrevented) event.stopPropagation();
+};
+
 /**
- * «Доступ в ЛК — отделу»: выбрать подразделение (как в столбце «Подразделение» расчётного месяца) и открыть или
- * закрыть расчётный лист всем его сотрудникам. Кнопка в окне и есть подтверждение. Новые сотрудники отдела — галочкой.
+ * «Доступ в ЛК — отделу»: подразделение выбирается деревом, как фильтр отдела «Расчётов» (поиск, СУ-10 / СМ / бригады);
+ * входят и вложенные — выбрали департамент, входят его бригады. Открыть или закрыть расчётный лист всем его
+ * сотрудникам расчётного месяца; кнопка в окне и есть подтверждение. Новые сотрудники отдела — галочкой.
  */
 export const PayslipsAccessDepartmentDialog: FC<IPayslipsAccessDepartmentDialogProps> = ({
-  month, options, busy, onSubmit, onClose,
+  month, rows, busy, onSubmit, onClose,
 }) => {
   const titleId = useId();
-  const selectId = useId();
-  const [selectedId, setSelectedId] = useState(options[0]?.id ?? '');
-  const selected = options.find(option => option.id === selectedId) ?? null;
+  const labelId = useId();
+  const { structureTree, departments } = usePayrollDepartmentsTree();
+  const [selectedId, setSelectedId] = useState('');
+  const counts = useMemo(
+    () => (selectedId ? payslipDepartmentCounts(rows, collectDescendantIds(departments, new Set([selectedId]))) : null),
+    [departments, rows, selectedId],
+  );
+  const period = formatMonthLabel(month).toLowerCase();
 
   return createPortal(
     <ModalShell
@@ -41,8 +57,8 @@ export const PayslipsAccessDepartmentDialog: FC<IPayslipsAccessDepartmentDialogP
     >
       {({ requestClose }) => {
         const submit = async (allowed: boolean) => {
-          if (!selected) return;
-          if (await onSubmit(selected.id, allowed)) requestClose();
+          if (!selectedId) return;
+          if (await onSubmit(selectedId, allowed)) requestClose();
         };
         return (
           <>
@@ -55,37 +71,35 @@ export const PayslipsAccessDepartmentDialog: FC<IPayslipsAccessDepartmentDialogP
               </button>
             </header>
             <div className={modal.body}>
-              {options.length === 0 ? (
-                <p className={styles.dialogNote}>В {formatMonthLabel(month).toLowerCase()} нет сотрудников с подразделением.</p>
-              ) : (
-                <>
-                  <label htmlFor={selectId} className={styles.monthLabel}>Подразделение</label>
-                  <select
-                    id={selectId}
-                    className={styles.dialogSelect}
-                    value={selectedId}
-                    onChange={event => setSelectedId(event.target.value)}
-                    disabled={busy}
-                  >
-                    {options.map(option => (
-                      <option key={option.id} value={option.id}>{`${option.name} — ${option.total}`}</option>
-                    ))}
-                  </select>
-                  {selected && (
-                    <p className={styles.dialogLead}>
-                      Сотрудников: <strong>{selected.total}</strong>, доступ уже у <strong>{selected.granted}</strong>
-                    </p>
-                  )}
-                  <p className={styles.dialogNote}>
-                    Сотрудники подразделения за {formatMonthLabel(month).toLowerCase()}. Новым сотрудникам доступ — галочкой.
-                  </p>
-                </>
+              <span id={labelId} className={styles.monthLabel}>Подразделение</span>
+              <div className={styles.dialogField} role="group" aria-labelledby={labelId} onKeyDown={keepEscapeInField}>
+                <DepartmentTreeSelect
+                  departments={departments}
+                  value={selectedId}
+                  onChange={setSelectedId}
+                  isLoading={structureTree.isPending}
+                  isError={structureTree.isError}
+                  onRetry={() => { void structureTree.refetch(); }}
+                  showAllOption={false}
+                  emptyLabel="Выберите подразделение"
+                  clearable
+                />
+              </div>
+              {counts && (
+                <p className={styles.dialogLead}>
+                  {counts.total > 0
+                    ? <>Сотрудников: <strong>{counts.total}</strong>, доступ уже у <strong>{counts.granted}</strong></>
+                    : `За ${period} в подразделении нет сотрудников`}
+                </p>
               )}
+              <p className={styles.dialogNote}>
+                Сотрудники подразделения и его бригад за {period}. Новым сотрудникам доступ — галочкой.
+              </p>
               <div className={styles.dialogActions}>
                 <button
                   type="button"
                   className={styles.button}
-                  disabled={busy || !selected || selected.granted === 0}
+                  disabled={busy || !counts || counts.granted === 0}
                   onClick={() => { void submit(false); }}
                 >
                   Закрыть доступ
@@ -93,10 +107,10 @@ export const PayslipsAccessDepartmentDialog: FC<IPayslipsAccessDepartmentDialogP
                 <button
                   type="button"
                   className={`${styles.button} ${styles.primary}`}
-                  disabled={busy || !selected || selected.granted === selected.total}
+                  disabled={busy || !counts || counts.total === 0 || counts.granted === counts.total}
                   onClick={() => { void submit(true); }}
                 >
-                  {selected ? `Открыть доступ (${selected.total})` : 'Открыть доступ'}
+                  {counts && counts.total > 0 ? `Открыть доступ (${counts.total})` : 'Открыть доступ'}
                 </button>
               </div>
             </div>

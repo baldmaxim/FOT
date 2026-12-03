@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  payslipDepartmentOptions, payslipRosterColumns, payslipRosterExport, payslipViewNote, payslipVisibleOptions,
+  payslipDepartmentCounts, payslipRosterColumns, payslipRosterExport, payslipViewNote, payslipVisibleOptions,
 } from './payrollPayslips';
 
 describe('«Расчётные листы»: строка просмотра и экспорт', () => {
@@ -55,16 +55,16 @@ describe('«Расчётные листы»: строка просмотра и 
     expect(payslipVisibleOptions('2026-12', '2026-12', '2026-04')).toEqual([]);
   });
 
-  it('«Отделу…»: подразделения состава по имени, сколько сотрудников и у скольких доступ; без подразделения — нет', () => {
+  it('«Отделу…»: сотрудники поддерева подразделения и у скольких доступ; без подразделения — не считаются', () => {
     const row = (employee_id: number, department_id: string | null, department_name: string | null, in_access_list: boolean) => ({
       employee_id, full_name: `С${employee_id}`, department_id, department_name, viewed_at: null, in_access_list, has_account: true,
     });
-    expect(payslipDepartmentOptions([
-      row(1, 'd-t', 'Тендерный отдел', false), row(2, 'd-a', 'Бухгалтерия', true), row(3, 'd-t', 'Тендерный отдел', true),
+    const rows = [
+      row(1, 'd-t', 'Тендерный отдел', false), row(2, 'd-a', 'Бухгалтерия', true), row(3, 'd-b', 'бр.Тендерная', true),
       row(4, null, null, true), row(5, 'd-t', 'Тендерный отдел', false),
-    ])).toEqual([
-      { id: 'd-a', name: 'Бухгалтерия', total: 1, granted: 1 },
-      { id: 'd-t', name: 'Тендерный отдел', total: 3, granted: 1 },
-    ]);
+    ];
+    expect(payslipDepartmentCounts(rows, new Set(['d-t', 'd-b']))).toEqual({ total: 3, granted: 1 });
+    expect(payslipDepartmentCounts(rows, new Set(['d-a']))).toEqual({ total: 1, granted: 1 });
+    expect(payslipDepartmentCounts(rows, new Set(['d-x']))).toEqual({ total: 0, granted: 0 });
   });
 });

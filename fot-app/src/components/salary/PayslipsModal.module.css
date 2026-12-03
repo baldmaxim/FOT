@@ -120,9 +120,10 @@
 
 /*
  * Окна «Доступ в ЛК»: подтверждение и «Отделу…» — порталом в body поверх «Расчётных листов» (контейнер окна
- * с transform сузил бы fixed-оверлей до себя); по содержимому, не выше экрана.
+ * с transform сузил бы fixed-оверлей до себя); по содержимому, не выше экрана. z-index — выше окна (1000), ниже
+ * списка отделов DepartmentTreeSelect (1090–1092).
  */
-.dialogOverlay.dialogOverlay { z-index: 1100; }
+.dialogOverlay.dialogOverlay { z-index: 1050; }
 .dialog {
   box-sizing: border-box;
   display: flex;
@@ -149,22 +150,13 @@
 }
 .dialogActions .button { flex: 1 1 auto; min-width: 120px; }
 
-/* Подразделение в окне «Отделу…»: на всю ширину, шрифт 16px — без автозума на телефоне. */
-.dialogSelect {
-  box-sizing: border-box;
-  display: block;
-  width: 100%;
-  min-height: 44px;
-  margin: 4px 0 12px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--text-primary);
-  font-family: inherit;
-  font-size: 16px;
-}
-.dialogSelect:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/*
+ * Подразделение в окне «Отделу…» — дерево отделов, как фильтр «Расчётов» (DepartmentTreeSelect). В окне поле крупнее
+ * компактного фильтра: высота 44px (тап-цель), шрифт 16px — без автозума iOS.
+ */
+.dialogField { margin: 4px 0 12px; }
+.dialogField > div > div:first-child { height: 44px; }
+.dialogField input { font-size: 16px; }
 
 /* Листок сотрудника: «← К списку» и тот же листок, что в ЛК. */
 .detail {

@@ -14,6 +14,7 @@ const service = vi.hoisted(() => ({
   setVisiblePayslipMonth: vi.fn(),
   setEmployeePayslipAccess: vi.fn(),
   setEmployeesPayslipAccess: vi.fn(),
+  loadPayslipDepartmentSubtree: vi.fn(),
   setPayslipAccessAll: vi.fn(),
 }));
 const db = vi.hoisted(() => ({ query: vi.fn(), queryOne: vi.fn() }));
@@ -228,6 +229,7 @@ describe('payrollPayslipsController', () => {
 
   describe('«Доступ в ЛК — отделу»', () => {
     const DEPT = 'a2000000-0000-4000-8000-000000000000';
+    const BRIGADE = 'a3000000-0000-4000-8000-000000000000';
     const OTHER = 'a1000000-0000-4000-8000-000000000000';
     const row = (employee_id: number, department_id: string | null, department_name: string | null) => ({
       employee_id, full_name: `С${employee_id}`, department_id, department_name, viewed_at: null, in_access_list: false, has_account: true,
@@ -236,8 +238,16 @@ describe('payrollPayslipsController', () => {
     beforeEach(() => {
       service.listPayslipRoster.mockResolvedValue({
         month: '2026-10', access_all: false,
-        rows: [row(1, DEPT, 'Тендерный отдел'), row(2, OTHER, 'ИТ'), row(3, DEPT, 'Тендерный отдел'), row(4, null, null)],
+        rows: [
+          row(1, DEPT, 'Тендерный отдел'), row(2, OTHER, 'ИТ'), row(3, BRIGADE, 'бр.Тендерная'), row(4, null, null),
+        ],
       });
+      service.loadPayslipDepartmentSubtree.mockImplementation(async (id: string) => (
+        id === DEPT ? { name: 'Тендерный отдел', ids: [DEPT, BRIGADE] }
+          : id === OTHER ? { name: 'ИТ', ids: [OTHER] }
+            : id === 'c0000000-0000-4000-8000-000000000000' ? { name: 'Пустой', ids: ['c0000000-0000-4000-8000-000000000000'] }
+              : null
+      ));
       service.setEmployeesPayslipAccess.mockResolvedValue([3]);
       db.query.mockResolvedValue([{ id: 'acc-3' }]);
     });
@@ -257,11 +267,18 @@ describe('payrollPayslipsController', () => {
         makeReq({ body: { month: '2026-10', department_id: 'c0000000-0000-4000-8000-000000000000', allowed: true } }), empty,
       );
       expect(empty.statusCode).toBe(404);
+      expect(empty.body).toMatchObject({ error: 'В подразделении нет сотрудников этого месяца' });
+      const missing = makeRes();
+      await payrollPayslipsController.setAccessDepartment(
+        makeReq({ body: { month: '2026-10', department_id: 'd0000000-0000-4000-8000-000000000000', allowed: true } }), missing,
+      );
+      expect(missing.statusCode).toBe(404);
+      expect(missing.body).toMatchObject({ error: 'Подразделение не найдено' });
       expect(service.setEmployeesPayslipAccess).not.toHaveBeenCalled();
       expect(audit.logFromRequest).not.toHaveBeenCalled();
     });
 
-    it('открыть: только сотрудники подразделения из состава месяца в охвате; аудит и событие — изменившимся', async () => {
+    it('открыть: сотрудники подразделения и его бригад из состава месяца в охвате; аудит и событие — изменившимся', async () => {
       staff.resolve.mockResolvedValueOnce({ contractorRootId: null, departmentIds: [DEPT] });
       const res = makeRes();
       await payrollPayslipsController.setAccessDepartment(makeReq({ body: { month: '2026-10', department_id: DEPT, allowed: true } }), res);

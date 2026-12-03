@@ -57,7 +57,8 @@ vi.mock('./employee-payslip.service.js', async importOriginal => ({
 }));
 
 const {
-  getAdminPayslip, getPayslipVisibleMonthState, listPayslipRoster, setEmployeePayslipAccess, setEmployeesPayslipAccess,
+  getAdminPayslip, getPayslipVisibleMonthState, listPayslipRoster, loadPayslipDepartmentSubtree, setEmployeePayslipAccess,
+  setEmployeesPayslipAccess,
   setPayslipAccessAll, setVisiblePayslipMonth,
 } = await import('./payroll-payslips-admin.service.js');
 const { getPublishedPayslipMonth } = await import('./employee-payslip.service.js');
@@ -283,5 +284,13 @@ describe.skipIf(!PG_URL)('payroll-payslips-admin — PostgreSQL', () => {
     expect(await setEmployeesPayslipAccess(dept, false)).toEqual([]);
     expect(await list()).toEqual([2394]);
     expect(await setEmployeesPayslipAccess([], true)).toEqual([]);
+  });
+
+  it('«отделу» — поддерево: сам узел и вложенные; нет подразделения — null', async () => {
+    const root = await loadPayslipDepartmentSubtree(ROOT);
+    expect(root?.name).toBe('Объект');
+    expect([...(root?.ids ?? [])].sort()).toEqual([ROOT, D1, D2, CONTR, DC, ARCHIVE].sort());
+    expect(await loadPayslipDepartmentSubtree(D1)).toEqual({ name: 'ЛИНИЯ-Общестрой', ids: [D1] });
+    expect(await loadPayslipDepartmentSubtree('d0000000-0000-4000-8000-000000000000')).toBeNull();
   });
 });

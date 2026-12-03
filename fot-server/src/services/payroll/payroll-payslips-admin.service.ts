@@ -174,6 +174,19 @@ export const setVisiblePayslipMonth = async (month: string): Promise<SetVisibleP
 );
 
 /**
+ * «Доступ в ЛК — отделу»: имя подразделения и id его поддерева (сам узел и все вложенные — как фильтр подразделения
+ * «Расчётов»: выбрали департамент — входят его бригады). null — подразделения нет.
+ */
+export const loadPayslipDepartmentSubtree = async (
+  departmentId: string,
+): Promise<{ name: string; ids: string[] } | null> => queryOne<{ name: string; ids: string[] }>(
+  `SELECT d.name, ARRAY(SELECT t.id::text FROM public.get_descendant_department_ids(ARRAY[d.id]) t) AS ids
+     FROM org_departments d
+    WHERE d.id = $1::uuid`,
+  [departmentId],
+);
+
+/**
  * «Доступ в ЛК» у сотрудников (галочка, «отделу»): список employee_payslip_access. Возвращает id, у кого изменилось
  * (уже открытым повторное открытие ничего не меняет).
  */
