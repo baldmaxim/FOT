@@ -77,8 +77,8 @@ describe('buildPayslipFrom1c', () => {
     expect(slip.deducted_total).toBe('0.00');
     expect(slip.net_total).toBe('182730.00');
     expect(slip.payouts).toEqual([
-      { payment_method: 'Аванс', amount: '54999.50' },
-      { payment_method: 'Зарплата за месяц', amount: '55000.50' },
+      { payment_method: 'Аванс', date: '2026-10-05', amount: '54999.50' },
+      { payment_method: 'Зарплата за месяц', date: '2026-10-16', amount: '55000.50' },
     ]);
     expect(slip.paid_total).toBe('110000.00');
     expect(slip.balance).toBe('72730.00');
@@ -121,26 +121,45 @@ describe('buildPayslipFrom1c', () => {
 });
 
 describe('groupPayouts', () => {
-  it('одна строка на вид: ведомости вида сложены в копейках, без номеров и дат', () => {
+  it('строка на вид и дату: ведомости вида за день сложены в копейках, разные даты — отдельно, без номеров', () => {
     const rows = [
       payout({ document_id: 5, doc_number: '0000-003276', doc_date: '2026-11-27', payment_method: 'Премии', amount: '72729.00' }),
-      payout({ document_id: 6, doc_number: '0000-003300', doc_date: '2026-11-30', payment_method: 'Премии', amount: '0.10' }),
+      payout({ document_id: 8, doc_number: '0000-003277', doc_date: '2026-11-27', payment_method: 'Премии', amount: '0.10' }),
+      payout({ document_id: 6, doc_number: '0000-003300', doc_date: '2026-11-30', payment_method: 'Премии', amount: '0.20' }),
       payout({ document_id: 7, doc_number: '0000-002920', doc_date: '2026-11-03', payment_method: 'Аванс', amount: '30000.25' }),
       payout({ document_id: 7, doc_number: '0000-002920', doc_date: '2026-11-03', payment_method: 'Аванс', amount: '25000.25' }),
     ];
     expect(groupPayouts(rows)).toEqual([
-      { payment_method: 'Аванс', amount: '55000.50' },
-      { payment_method: 'Премии', amount: '72729.10' },
+      { payment_method: 'Аванс', date: '2026-11-03', amount: '55000.50' },
+      { payment_method: 'Премии', date: '2026-11-27', amount: '72729.10' },
+      { payment_method: 'Премии', date: '2026-11-30', amount: '0.20' },
     ]);
   });
 
-  it('порядок — по первой дате вида', () => {
+  it('Абдурахмонов, премии октября двумя ведомостями — две строки со своими датами', () => {
+    const rows = [
+      payout({ document_id: 2, doc_date: '2026-11-16', payment_method: 'Премии', amount: '659916.00' }),
+      payout({ document_id: 1, doc_date: '2026-11-13', payment_method: 'Премии', amount: '241414.00' }),
+    ];
+    expect(groupPayouts(rows)).toEqual([
+      { payment_method: 'Премии', date: '2026-11-13', amount: '241414.00' },
+      { payment_method: 'Премии', date: '2026-11-16', amount: '659916.00' },
+    ]);
+  });
+
+  it('порядок — по дате, в один день — по виду', () => {
     const rows = [
       payout({ document_id: 2, doc_date: '2026-11-18', payment_method: 'Зарплата за месяц' }),
       payout({ document_id: 1, doc_date: '2026-11-03', payment_method: 'Аванс' }),
       payout({ document_id: 3, doc_date: '2026-11-01', payment_method: 'Зарплата за месяц' }),
+      payout({ document_id: 4, doc_date: '2026-11-18', payment_method: 'Премии' }),
     ];
-    expect(groupPayouts(rows).map(item => item.payment_method)).toEqual(['Зарплата за месяц', 'Аванс']);
+    expect(groupPayouts(rows).map(item => [item.date, item.payment_method])).toEqual([
+      ['2026-11-01', 'Зарплата за месяц'],
+      ['2026-11-03', 'Аванс'],
+      ['2026-11-18', 'Зарплата за месяц'],
+      ['2026-11-18', 'Премии'],
+    ]);
   });
 
   it('ведомости бригады — одной подписью, без «сверх 1С»', () => {
@@ -151,7 +170,7 @@ describe('groupPayouts', () => {
       payout({ document_id: 1, payment_method: 'По ведомости бригады: к выдаче', amount: '1000.00' }),
       payout({ document_id: 2, payment_method: 'По ведомости бригады: на Л/С сверх 1С', amount: '500.00' }),
     ];
-    expect(groupPayouts(rows)).toEqual([{ payment_method: 'Ведомость бригады', amount: '1500.00' }]);
+    expect(groupPayouts(rows)).toEqual([{ payment_method: 'Ведомость бригады', date: '2026-10-05', amount: '1500.00' }]);
   });
 });
 
@@ -249,9 +268,9 @@ describe('buildPayslipFromFot', () => {
       payout({ document_id: 3, doc_date: '2026-11-27', payment_method: 'Премии', amount: '72729.00' }),
     ]));
     expect(slip.payouts).toEqual([
-      { payment_method: 'Аванс', amount: '55000.50' },
-      { payment_method: 'Зарплата за месяц', amount: '55000.50' },
-      { payment_method: 'Премии', amount: '72729.00' },
+      { payment_method: 'Аванс', date: '2026-11-03', amount: '55000.50' },
+      { payment_method: 'Зарплата за месяц', date: '2026-11-18', amount: '55000.50' },
+      { payment_method: 'Премии', date: '2026-11-27', amount: '72729.00' },
     ]);
     expect(slip.paid_total).toBe('182730.00');
     expect(slip.balance).toBe('0.00');

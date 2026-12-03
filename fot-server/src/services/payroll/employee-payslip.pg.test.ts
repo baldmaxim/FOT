@@ -235,8 +235,8 @@ describe.skipIf(!PG_URL)('расчётный лист в ЛК (353)', () => {
       viewed_at: null,
     });
     expect(slip && slip.state === 'ready' && slip.payouts).toEqual([
-      { payment_method: 'Аванс', amount: '54999.50' },
-      { payment_method: 'Зарплата за месяц', amount: '55000.50' },
+      { payment_method: 'Аванс', date: '2026-10-05', amount: '54999.50' },
+      { payment_method: 'Зарплата за месяц', date: '2026-10-16', amount: '55000.50' },
     ]);
     expect(fx.calcCalls).toHaveLength(0);
   });
@@ -286,9 +286,9 @@ describe.skipIf(!PG_URL)('расчётный лист в ЛК (353)', () => {
       accrued_total: '182730.00',
       net_total: '182730.00',
       payouts: [
-        { payment_method: 'Аванс', amount: '55000.50' },
-        { payment_method: 'Зарплата за месяц', amount: '55000.50' },
-        { payment_method: 'Премии', amount: '72729.00' },
+        { payment_method: 'Аванс', date: '2026-11-03', amount: '55000.50' },
+        { payment_method: 'Зарплата за месяц', date: '2026-11-18', amount: '55000.50' },
+        { payment_method: 'Премии', date: '2026-11-27', amount: '72729.00' },
       ],
       paid_total: '182730.00',
       balance: '0.00',

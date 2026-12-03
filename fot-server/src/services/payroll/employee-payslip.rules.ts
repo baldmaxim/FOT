@@ -58,9 +58,14 @@ export interface IEmployeePayslipSalaryPart {
   days: number | null;
 }
 
-/** Выплачено за месяц начисления одним видом («Аванс», «Зарплата за месяц»…): ведомости вида сложены. */
+/**
+ * Выплачено за месяц начисления: вид («Аванс», «Зарплата за месяц»…) в один день — ведомости вида за этот день
+ * сложены. Номеров ведомостей нет, дата — под видом.
+ */
 export interface IEmployeePayslipPayout {
   payment_method: string;
+  /** Дата ведомости (YYYY-MM-DD). */
+  date: string;
   amount: string;
 }
 
@@ -115,22 +120,22 @@ export const payslipPayoutKind = (paymentMethod: string): string => (
   /^по ведомости бригады/i.test(paymentMethod.trim()) ? 'Ведомость бригады' : paymentMethod.trim()
 );
 
-/** Выплаты по виду: суммы ведомостей вида в копейках, порядок — по первой дате ведомости вида. */
+/**
+ * Выплаты по виду и дню: ведомости вида за одну дату сложены в копейках (части ведомости бригады — тоже), разные даты
+ * вида — своими строками. Порядок — по дате, в один день — по виду.
+ */
 export const groupPayouts = (rows: readonly IEmployeePayout1c[]): IEmployeePayslipPayout[] => {
-  const byKind = new Map<string, { firstDate: string; cents: number }>();
+  const byKindDate = new Map<string, IEmployeePayslipPayout & { cents: number }>();
   for (const row of rows) {
     const kind = payslipPayoutKind(row.payment_method);
-    const entry = byKind.get(kind);
-    if (entry) {
-      entry.cents += toCents(row.amount);
-      if (row.doc_date < entry.firstDate) entry.firstDate = row.doc_date;
-    } else {
-      byKind.set(kind, { firstDate: row.doc_date, cents: toCents(row.amount) });
-    }
+    const key = `${row.doc_date}\u0000${kind}`;
+    const entry = byKindDate.get(key);
+    if (entry) entry.cents += toCents(row.amount);
+    else byKindDate.set(key, { payment_method: kind, date: row.doc_date, amount: '', cents: toCents(row.amount) });
   }
-  return [...byKind.entries()]
-    .sort(([kindA, a], [kindB, b]) => a.firstDate.localeCompare(b.firstDate) || kindA.localeCompare(kindB))
-    .map(([kind, { cents }]) => ({ payment_method: kind, amount: centsToAmount(cents) }));
+  return [...byKindDate.values()]
+    .sort((a, b) => a.date.localeCompare(b.date) || a.payment_method.localeCompare(b.payment_method))
+    .map(({ payment_method, date, cents }) => ({ payment_method, date, amount: centsToAmount(cents) }));
 };
 
 interface IPayslipTotals {

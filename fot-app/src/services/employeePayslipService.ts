@@ -37,9 +37,11 @@ export interface IEmployeePayslipSalaryPart {
   days: number | null;
 }
 
-/** Выплачено одним видом («Аванс», «Зарплата за месяц»…): ведомости вида сложены, номеров и дат нет. */
+/** Выплачено: вид («Аванс», «Зарплата за месяц»…) в один день — ведомости вида за день сложены, номеров нет. */
 export interface IEmployeePayslipPayout {
   payment_method: string;
+  /** Дата ведомости (YYYY-MM-DD); нет у ответа сервера до 03.12.2026. */
+  date?: string;
   amount: string;
 }
 

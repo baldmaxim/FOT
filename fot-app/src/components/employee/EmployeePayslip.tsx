@@ -49,7 +49,8 @@ const accrualLabel = (line: IEmployeePayslipLine, payslip: IEmployeePayslipReady
 /**
  * Расчётный лист месяца в ЛК: как бумажный листок 1С, но компактно — «Начислено» с расшифровкой строк (как в окне
  * «Расчётов») слева, «Удержано», «Итого» и «Выплачено» по видам справа (на телефоне — друг под другом), внизу сальдо.
- * Источник сумм, номера и даты ведомостей не показываются. Тот же вид — в окне «Расчётные листы».
+ * У выплаты под видом — дата ведомости; источник сумм и номера ведомостей не показываются. Тот же вид — в окне
+ * «Расчётные листы».
  */
 export const EmployeePayslip: FC<IEmployeePayslipProps> = ({ payslip, note = null }) => {
   const worked = payslip.worked_days;
@@ -116,8 +117,13 @@ export const EmployeePayslip: FC<IEmployeePayslipProps> = ({ payslip, note = nul
               <h3 className={styles.blockTitle}>Выплачено</h3>
               <table className={styles.table}>
                 <tbody>
-                  {payslip.payouts.map(payout => (
-                    <Row key={payout.payment_method} label={payout.payment_method} amount={payout.amount} />
+                  {payslip.payouts.map((payout, index) => (
+                    <Row
+                      key={`${index}-${payout.payment_method}-${payout.date ?? ''}`}
+                      label={payout.payment_method}
+                      notes={payout.date ? [formatDate(payout.date)] : []}
+                      amount={payout.amount}
+                    />
                   ))}
                 </tbody>
                 <tfoot>
