@@ -215,6 +215,7 @@ router.put('/payslips/visible-month', paymentsEdit, payrollPayslipsController.se
 router.get('/payslips/:empId/:month', paymentsView, serverTiming('payroll_payslip'), payrollPayslipsController.get);
 router.post('/payslips/export', paymentsView, payrollPayslipsController.exportRoster);
 router.put('/payslips/access-all', paymentsEdit, payrollPayslipsController.setAccessAll);
+router.put('/payslips/access-department', paymentsEdit, payrollPayslipsController.setAccessDepartment);
 router.put('/payslips/access/:empId', paymentsEdit, payrollPayslipsController.setAccess);
 
 // ─── Отпуск в карточке сотрудника (только чтение) ────────────────────────────

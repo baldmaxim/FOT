@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { payslipRosterColumns, payslipRosterExport, payslipViewNote, payslipVisibleOptions } from './payrollPayslips';
+import {
+  payslipDepartmentOptions, payslipRosterColumns, payslipRosterExport, payslipViewNote, payslipVisibleOptions,
+} from './payrollPayslips';
 
 describe('«Расчётные листы»: строка просмотра и экспорт', () => {
   const viewed = '2026-12-03T11:05:00Z';
@@ -22,9 +24,9 @@ describe('«Расчётные листы»: строка просмотра и 
   });
 
   const rows = [
-    { employee_id: 2520, full_name: 'Есенов А.', department_name: 'ИТ', viewed_at: viewed, in_access_list: true, has_account: true },
-    { employee_id: 7, full_name: 'Иванов И.', department_name: null, viewed_at: null, in_access_list: false, has_account: true },
-    { employee_id: 8, full_name: 'Петров П.', department_name: null, viewed_at: null, in_access_list: true, has_account: false },
+    { employee_id: 2520, full_name: 'Есенов А.', department_name: 'ИТ', department_id: 'd-it', viewed_at: viewed, in_access_list: true, has_account: true },
+    { employee_id: 7, full_name: 'Иванов И.', department_name: null, department_id: null, viewed_at: null, in_access_list: false, has_account: true },
+    { employee_id: 8, full_name: 'Петров П.', department_name: null, department_id: null, viewed_at: null, in_access_list: true, has_account: false },
   ];
 
   it('экспорт — те же столбцы и текст, что на экране, с доступом в ЛК', () => {
@@ -51,5 +53,18 @@ describe('«Расчётные листы»: строка просмотра и 
     expect(payslipVisibleOptions('2026-08', '2026-12', '2026-04')).toEqual(['2026-08', '2026-09', '2026-10', '2026-11']);
     expect(payslipVisibleOptions(null, '2027-02', '2026-11')).toEqual(['2026-11', '2026-12', '2027-01']);
     expect(payslipVisibleOptions('2026-12', '2026-12', '2026-04')).toEqual([]);
+  });
+
+  it('«Отделу…»: подразделения состава по имени, сколько сотрудников и у скольких доступ; без подразделения — нет', () => {
+    const row = (employee_id: number, department_id: string | null, department_name: string | null, in_access_list: boolean) => ({
+      employee_id, full_name: `С${employee_id}`, department_id, department_name, viewed_at: null, in_access_list, has_account: true,
+    });
+    expect(payslipDepartmentOptions([
+      row(1, 'd-t', 'Тендерный отдел', false), row(2, 'd-a', 'Бухгалтерия', true), row(3, 'd-t', 'Тендерный отдел', true),
+      row(4, null, null, true), row(5, 'd-t', 'Тендерный отдел', false),
+    ])).toEqual([
+      { id: 'd-a', name: 'Бухгалтерия', total: 1, granted: 1 },
+      { id: 'd-t', name: 'Тендерный отдел', total: 3, granted: 1 },
+    ]);
   });
 });

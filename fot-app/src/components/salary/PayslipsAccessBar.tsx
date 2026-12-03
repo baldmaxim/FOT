@@ -1,47 +1,29 @@
-import { useState, type FC } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import type { FC } from 'react';
 
-import { ApiError } from '../../api/client';
-import { useToast } from '../../contexts/ToastContext';
-import { PAYROLL_PAYSLIPS_KEYS, payrollPayslipsService, type IPayslipRoster } from '../../services/payrollPayslipsService';
+import type { IPayslipRoster } from '../../services/payrollPayslipsService';
 import styles from './PayslipsModal.module.css';
 
 interface IPayslipsAccessBarProps {
   /** undefined — список ещё грузится. */
   roster: IPayslipRoster | undefined;
-  /** Правка «Расчётов»; сервер ещё требует охват «весь штат». */
+  /** Правка «Расчётов»; «Всем сотрудникам» сервер ещё требует охват «весь штат». */
   canEdit: boolean;
+  /** Идёт «Всем сотрудникам» или «Отделу…». */
+  busy: boolean;
+  /** Клик по «Всем сотрудникам»: открыть окно подтверждения. */
+  onRequestAll: (enabled: boolean) => void;
+  onOpenDepartment: () => void;
 }
 
 /**
- * «Доступ в ЛК: ☐ Всем сотрудникам» над списком «Расчётных листов» — сразу, без подтверждения, после — тост. Включено —
- * листок видят все с учёткой (пункт в ЛК — при следующем открытии портала), галочки строк не действуют; выключили —
- * снова по галочкам (они сохраняются).
+ * «Доступ в ЛК: ☐ Всем сотрудникам [Отделу…]» над списком «Расчётных листов». «Всем» — после подтверждения в окне:
+ * листок видят все с учёткой, галочки строк не действуют; выключили — снова по галочкам (они сохраняются).
+ * «Отделу…» — окно выбора подразделения; при «Всем» не нужно и неактивно.
  */
-export const PayslipsAccessBar: FC<IPayslipsAccessBarProps> = ({ roster, canEdit }) => {
-  const queryClient = useQueryClient();
-  const { success: showSuccess, error: showError } = useToast();
-  const [busy, setBusy] = useState(false);
+export const PayslipsAccessBar: FC<IPayslipsAccessBarProps> = ({
+  roster, canEdit, busy, onRequestAll, onOpenDepartment,
+}) => {
   if (!roster) return null;
-
-  const toggle = async (enabled: boolean) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await payrollPayslipsService.setAccessAll(enabled);
-      queryClient.setQueriesData<IPayslipRoster>(
-        { queryKey: PAYROLL_PAYSLIPS_KEYS.rosters },
-        old => (old ? { ...old, access_all: enabled } : old),
-      );
-      void queryClient.invalidateQueries({ queryKey: PAYROLL_PAYSLIPS_KEYS.payslips });
-      showSuccess(enabled ? 'Расчётный лист открыт всем сотрудникам' : 'Расчётный лист открыт только отмеченным');
-    } catch (err) {
-      showError(err instanceof ApiError && err.status < 500 ? err.message : 'Не удалось изменить доступ');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <div className={styles.accessBar}>
       <span className={styles.accessLabel}>Доступ в ЛК:</span>
@@ -50,10 +32,18 @@ export const PayslipsAccessBar: FC<IPayslipsAccessBarProps> = ({ roster, canEdit
           type="checkbox"
           checked={roster.access_all}
           disabled={!canEdit || busy}
-          onChange={event => { void toggle(event.target.checked); }}
+          onChange={event => onRequestAll(event.target.checked)}
         />
         <span>Всем сотрудникам</span>
       </label>
+      <button
+        type="button"
+        className={styles.button}
+        disabled={!canEdit || busy || roster.access_all}
+        onClick={onOpenDepartment}
+      >
+        Отделу…
+      </button>
     </div>
   );
 };

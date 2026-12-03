@@ -57,8 +57,8 @@ vi.mock('./employee-payslip.service.js', async importOriginal => ({
 }));
 
 const {
-  getAdminPayslip, getPayslipVisibleMonthState, listPayslipRoster, setEmployeePayslipAccess, setPayslipAccessAll,
-  setVisiblePayslipMonth,
+  getAdminPayslip, getPayslipVisibleMonthState, listPayslipRoster, setEmployeePayslipAccess, setEmployeesPayslipAccess,
+  setPayslipAccessAll, setVisiblePayslipMonth,
 } = await import('./payroll-payslips-admin.service.js');
 const { getPublishedPayslipMonth } = await import('./employee-payslip.service.js');
 const { hasEmployeePayslipAccess } = await import('../employee-payslip-access.service.js');
@@ -157,16 +157,16 @@ describe.skipIf(!PG_URL)('payroll-payslips-admin — PostgreSQL', () => {
     expect(roster.access_all).toBe(false);
     expect(roster.rows).toEqual([
       {
-        employee_id: 5, full_name: 'Абдуалимов Жамшид Абдугаффарович', department_name: 'ЛИНИЯ-Общестрой', viewed_at: null,
-        in_access_list: false, has_account: false,
+        employee_id: 5, full_name: 'Абдуалимов Жамшид Абдугаффарович', department_name: 'ЛИНИЯ-Общестрой', department_id: D1,
+        viewed_at: null, in_access_list: false, has_account: false,
       },
       {
-        employee_id: 2520, full_name: 'Есенов Максим Николаевич', department_name: 'ЛИНИЯ-Общестрой',
+        employee_id: 2520, full_name: 'Есенов Максим Николаевич', department_name: 'ЛИНИЯ-Общестрой', department_id: D1,
         viewed_at: '2026-12-03T11:05:07Z', in_access_list: true, has_account: true,
       },
       {
-        employee_id: 2394, full_name: 'Пашаева Луарат Рамазановна', department_name: 'бр.Хайдаров Н.И.', viewed_at: null,
-        in_access_list: true, has_account: true,
+        employee_id: 2394, full_name: 'Пашаева Луарат Рамазановна', department_name: 'бр.Хайдаров Н.И.', department_id: D2,
+        viewed_at: null, in_access_list: true, has_account: true,
       },
     ]);
   });
@@ -266,5 +266,22 @@ describe.skipIf(!PG_URL)('payroll-payslips-admin — PostgreSQL', () => {
     expect(await setPayslipAccessAll(true, editor)).toBe(true);
     expect(await hasEmployeePayslipAccess(5)).toBe(true);
     expect(await setPayslipAccessAll(false, editor)).toBe(true);
+  });
+
+  it('«отделу»: открыть и закрыть пачкой — возвращает изменившихся, повтор — пусто, остальных не задевает', async () => {
+    const list = async () => (await q('SELECT employee_id FROM employee_payslip_access ORDER BY 1')).map(row => row.employee_id);
+    // ЛИНИЯ-Общестрой октября: Абдуалимов 5 (без доступа) и Есенов 2520 (уже открыт).
+    const dept = (await listPayslipRoster(ALL, '2026-10')).rows.filter(row => row.department_id === D1).map(row => row.employee_id);
+    expect(dept).toEqual([5, 2520]);
+
+    expect(await setEmployeesPayslipAccess(dept, true)).toEqual([5]);
+    expect(await setEmployeesPayslipAccess(dept, true)).toEqual([]);
+    expect(await list()).toEqual([5, 2394, 2520]);
+    expect(await hasEmployeePayslipAccess(5)).toBe(true);
+
+    expect(await setEmployeesPayslipAccess(dept, false)).toEqual([5, 2520]);
+    expect(await setEmployeesPayslipAccess(dept, false)).toEqual([]);
+    expect(await list()).toEqual([2394]);
+    expect(await setEmployeesPayslipAccess([], true)).toEqual([]);
   });
 });

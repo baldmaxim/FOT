@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type FC, type ReactNode } from 'react';
+import { useCallback, useId, useMemo, useState, type FC, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 
@@ -7,14 +7,17 @@ import {
   payrollPayslipsService,
   type IPayslipRosterRow,
 } from '../../services/payrollPayslipsService';
+import { usePayslipAccess } from '../../hooks/usePayslipAccess';
 import { moscowCurrentMonth } from '../../utils/moscowDate';
-import { payslipRosterColumns, payslipRosterExport } from '../../utils/payrollPayslips';
+import { payslipDepartmentOptions, payslipRosterColumns, payslipRosterExport } from '../../utils/payrollPayslips';
 import { formatMonthLabel } from '../../utils/timesheetApprovalPeriod';
 import { ModalShell } from '../ui/ModalShell';
 import { MonthSelect } from '../ui/MonthSelect';
 import { RegistryPanel } from '../ui/registry/RegistryPanel';
 import { PayslipsAccessBar } from './PayslipsAccessBar';
 import { PayslipsAccessCell } from './PayslipsAccessCell';
+import { PayslipsAccessConfirmDialog } from './PayslipsAccessConfirmDialog';
+import { PayslipsAccessDepartmentDialog } from './PayslipsAccessDepartmentDialog';
 import { PayslipsDetail } from './PayslipsDetail';
 import { PayslipsVisibleMonth } from './PayslipsVisibleMonth';
 import modal from './PayrollModal.module.css';
@@ -35,11 +38,47 @@ const rowLabel = (row: IPayslipRosterRow): string => row.full_name;
 const searchText = (row: IPayslipRosterRow): string => row.full_name;
 const sendExport = payrollPayslipsService.exportRoster;
 
+/** Открытое поверх списка окно доступа: подтверждение галочки, «Всем сотрудникам» или «Отделу…». */
+type TAccessDialog =
+  | { kind: 'employee'; row: IPayslipRosterRow; allowed: boolean }
+  | { kind: 'all'; enabled: boolean }
+  | { kind: 'department' };
+
+const confirmTexts = (dialog: Exclude<TAccessDialog, { kind: 'department' }>) => {
+  if (dialog.kind === 'employee') {
+    const { row, allowed } = dialog;
+    return {
+      title: allowed ? 'Открыть расчётный лист в личном кабинете?' : 'Закрыть расчётный лист в личном кабинете?',
+      lead: row.full_name,
+      note: !row.has_account
+        ? 'У сотрудника нет учётки портала: листок он увидит, когда учётку заведут.'
+        : allowed
+          ? 'Пункт «Расчётный лист» появится в личном кабинете сотрудника сразу.'
+          : 'Пункт «Расчётный лист» пропадёт из личного кабинета сотрудника сразу.',
+      confirmLabel: allowed ? 'Открыть доступ' : 'Закрыть доступ',
+    };
+  }
+  return dialog.enabled
+    ? {
+      title: 'Открыть расчётный лист всем сотрудникам?',
+      lead: 'Все сотрудники с учёткой портала',
+      note: 'Пункт появится при следующем открытии портала. Галочки строк сохранятся, но не действуют, пока открыто всем.',
+      confirmLabel: 'Открыть всем',
+    }
+    : {
+      title: 'Открыть расчётный лист только отмеченным?',
+      lead: 'Только сотрудники с галочкой «Доступ в ЛК»',
+      note: 'У остальных пункт пропадёт при следующем открытии портала.',
+      confirmLabel: 'Только отмеченным',
+    };
+};
+
 /**
  * «Расчёты» → «Расчётные листы»: сотрудники месяца (тот же охват, что у «Расчётов») и когда каждый впервые открыл свой
  * листок в ЛК; клик по строке — листок ровно в том виде, что у сотрудника. Два выбора: «Расчётный месяц» — что смотрим в окне
  * (открывается на месяце из ЛК), «В личном кабинете» — какой месяц видят сотрудники. С правкой «Расчётов» — выбор
- * месяца ЛК и доступ к листку: галочка в строке или «Всем сотрудникам». Всё — сразу, без подтверждений.
+ * месяца ЛК (сразу) и доступ к листку: галочка в строке, «Отделу…» или «Всем сотрудникам» — через окно подтверждения.
+ * Список и месяц ЛК перечитываются при возврате в окно портала — «Просмотрен» свежий.
  */
 export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOptions, canEdit, onClose }) => {
   const titleId = useId();
@@ -47,13 +86,17 @@ export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOpti
   const [picked, setPicked] = useState<string | null>(null);
   const [opened, setOpened] = useState<IPayslipRosterRow | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
+  const [dialog, setDialog] = useState<TAccessDialog | null>(null);
   const [currentMonth] = useState(moscowCurrentMonth);
-  // Общий клиент не перезапрашивает при монтировании (App.tsx): окно — всегда свежие месяц ЛК и просмотры.
+  const access = usePayslipAccess();
+  // Общий клиент не перезапрашивает при монтировании и фокусе (App.tsx): окно — всегда свежие месяц ЛК и просмотры,
+  // в том числе после возврата из ЛК в другой вкладке.
   const visibleQuery = useQuery({
     queryKey: PAYROLL_PAYSLIPS_KEYS.visible,
     queryFn: ({ signal }) => payrollPayslipsService.visibleMonth(signal),
     staleTime: 0,
     refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
   });
   // Окно открывается на месяце ЛК; ни одного или ошибка — на месяце «Расчётов»; null — месяц ЛК ещё грузится.
   const month = picked ?? visibleQuery.data?.month ?? (visibleQuery.isPending ? null : initialMonth);
@@ -63,6 +106,7 @@ export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOpti
     enabled: month !== null,
     staleTime: 0,
     refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
   });
   const period = month ? formatMonthLabel(month) : '';
   const accessAll = query.data?.access_all ?? false;
@@ -71,16 +115,34 @@ export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOpti
     () => (rows: ReadonlyArray<IPayslipRosterRow>) => payslipRosterExport(rows, period, accessAll),
     [period, accessAll],
   );
+  const { pendingIds, busy, setEmployee, setAll, setDepartment } = access;
+  const requestEmployee = useCallback(
+    (row: IPayslipRosterRow, allowed: boolean) => setDialog({ kind: 'employee', row, allowed }),
+    [],
+  );
   const cellRenderers = useMemo(() => ({
-    access: (row: IPayslipRosterRow): ReactNode => <PayslipsAccessCell row={row} accessAll={accessAll} canEdit={canEdit} />,
-  }), [accessAll, canEdit]);
+    access: (row: IPayslipRosterRow): ReactNode => (
+      <PayslipsAccessCell
+        row={row}
+        accessAll={accessAll}
+        canEdit={canEdit}
+        pending={pendingIds.has(row.employee_id)}
+        onRequest={requestEmployee}
+      />
+    ),
+  }), [accessAll, canEdit, pendingIds, requestEmployee]);
+  const departmentOptions = useMemo(
+    () => (dialog?.kind === 'department' && query.data ? payslipDepartmentOptions(query.data.rows) : []),
+    [dialog, query.data],
+  );
+  const closeDialog = useCallback(() => setDialog(null), []);
 
   return (
     <ModalShell
       onClose={onClose}
       overlayClassName={modal.overlay}
       containerClassName={styles.container}
-      closeOnEscape={!filterOpen}
+      closeOnEscape={!filterOpen && dialog === null}
       aria-labelledby={titleId}
     >
       {({ requestClose }) => (
@@ -125,7 +187,13 @@ export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOpti
                   fallbackFrom={monthOptions[0] ?? initialMonth}
                   onChanged={setPicked}
                 />
-                <PayslipsAccessBar roster={query.data} canEdit={canEdit} />
+                <PayslipsAccessBar
+                  roster={query.data}
+                  canEdit={canEdit}
+                  busy={busy}
+                  onRequestAll={enabled => setDialog({ kind: 'all', enabled })}
+                  onOpenDepartment={() => setDialog({ kind: 'department' })}
+                />
               </div>
               <RegistryPanel
                 label="Расчётные листы"
@@ -147,6 +215,26 @@ export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOpti
                 viewKey="payroll-payslips"
               />
             </div>
+          )}
+
+          {dialog && dialog.kind !== 'department' && (
+            <PayslipsAccessConfirmDialog
+              {...confirmTexts(dialog)}
+              onConfirm={() => {
+                if (dialog.kind === 'employee') void setEmployee(dialog.row, dialog.allowed);
+                else void setAll(dialog.enabled);
+              }}
+              onClose={closeDialog}
+            />
+          )}
+          {dialog?.kind === 'department' && month && (
+            <PayslipsAccessDepartmentDialog
+              month={month}
+              options={departmentOptions}
+              busy={busy}
+              onSubmit={(departmentId, allowed) => setDepartment(month, departmentId, allowed)}
+              onClose={closeDialog}
+            />
           )}
         </>
       )}

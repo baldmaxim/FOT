@@ -4,7 +4,8 @@ import type { AuthenticatedRequest } from '../types/index.js';
 
 // «Расчётные листы»: месяц — YYYY-MM (400), чужой сотрудник — 403 до сборки листка, «В личном кабинете» — только
 // прошедший месяц по Москве и не раньше месяцев 1С (409), аудит — только при настоящем изменении. Доступ в ЛК: галочка — свой охват (403), сотрудник
-// есть (404), событие всем учёткам сотрудника; «всем» — только с охватом «весь штат», без рассылки.
+// есть (404), событие всем учёткам сотрудника; «отделу» — сотрудники подразделения из состава месяца охвата, событие
+// только изменившимся; «всем» — только с охватом «весь штат», без рассылки.
 
 const service = vi.hoisted(() => ({
   getAdminPayslip: vi.fn(),
@@ -12,6 +13,7 @@ const service = vi.hoisted(() => ({
   getPayslipVisibleMonthState: vi.fn(),
   setVisiblePayslipMonth: vi.fn(),
   setEmployeePayslipAccess: vi.fn(),
+  setEmployeesPayslipAccess: vi.fn(),
   setPayslipAccessAll: vi.fn(),
 }));
 const db = vi.hoisted(() => ({ query: vi.fn(), queryOne: vi.fn() }));
@@ -173,7 +175,7 @@ describe('payrollPayslipsController', () => {
     expect(service.setEmployeePayslipAccess).toHaveBeenCalledWith(2394, true);
     expect(audit.logFromRequest).toHaveBeenCalledWith(expect.anything(), 'u1', 'PAYROLL_PAYSLIP_ACCESS_GRANTED',
       expect.objectContaining({ entityType: 'employee', entityId: '2394' }));
-    expect(db.query).toHaveBeenCalledWith(expect.stringMatching(/FROM user_profiles WHERE employee_id = \$1/), [2394]);
+    expect(db.query).toHaveBeenCalledWith(expect.stringMatching(/FROM user_profiles WHERE employee_id = ANY/), [[2394]]);
     expect(io.emitted).toEqual(['user:acc-1 profile:access_changed', 'user:acc-2 profile:access_changed']);
     expect(res.body).toEqual({ success: true, data: { employee_id: 2394, in_access_list: true } });
 
@@ -222,5 +224,70 @@ describe('payrollPayslipsController', () => {
     service.setPayslipAccessAll.mockResolvedValueOnce(false);
     await payrollPayslipsController.setAccessAll(makeReq({ body: { enabled: true } }), makeRes());
     expect(audit.logFromRequest).toHaveBeenCalledTimes(1);
+  });
+
+  describe('«Доступ в ЛК — отделу»', () => {
+    const DEPT = 'a2000000-0000-4000-8000-000000000000';
+    const OTHER = 'a1000000-0000-4000-8000-000000000000';
+    const row = (employee_id: number, department_id: string | null, department_name: string | null) => ({
+      employee_id, full_name: `С${employee_id}`, department_id, department_name, viewed_at: null, in_access_list: false, has_account: true,
+    });
+
+    beforeEach(() => {
+      service.listPayslipRoster.mockResolvedValue({
+        month: '2026-10', access_all: false,
+        rows: [row(1, DEPT, 'Тендерный отдел'), row(2, OTHER, 'ИТ'), row(3, DEPT, 'Тендерный отдел'), row(4, null, null)],
+      });
+      service.setEmployeesPayslipAccess.mockResolvedValue([3]);
+      db.query.mockResolvedValue([{ id: 'acc-3' }]);
+    });
+
+    it('плохие месяц, подразделение или флаг — 400; пустое подразделение — 404; ничего не пишется', async () => {
+      for (const body of [
+        { month: '2026-13', department_id: DEPT, allowed: true },
+        { month: '2026-10', department_id: 'тендерный', allowed: true },
+        { month: '2026-10', department_id: DEPT },
+      ]) {
+        const res = makeRes();
+        await payrollPayslipsController.setAccessDepartment(makeReq({ body }), res);
+        expect(res.statusCode).toBe(400);
+      }
+      const empty = makeRes();
+      await payrollPayslipsController.setAccessDepartment(
+        makeReq({ body: { month: '2026-10', department_id: 'c0000000-0000-4000-8000-000000000000', allowed: true } }), empty,
+      );
+      expect(empty.statusCode).toBe(404);
+      expect(service.setEmployeesPayslipAccess).not.toHaveBeenCalled();
+      expect(audit.logFromRequest).not.toHaveBeenCalled();
+    });
+
+    it('открыть: только сотрудники подразделения из состава месяца в охвате; аудит и событие — изменившимся', async () => {
+      staff.resolve.mockResolvedValueOnce({ contractorRootId: null, departmentIds: [DEPT] });
+      const res = makeRes();
+      await payrollPayslipsController.setAccessDepartment(makeReq({ body: { month: '2026-10', department_id: DEPT, allowed: true } }), res);
+      expect(service.listPayslipRoster).toHaveBeenCalledWith({ contractorRootId: null, departmentIds: [DEPT] }, '2026-10');
+      expect(service.setEmployeesPayslipAccess).toHaveBeenCalledWith([1, 3], true);
+      expect(audit.logFromRequest).toHaveBeenCalledWith(expect.anything(), 'u1', 'PAYROLL_PAYSLIP_ACCESS_DEPARTMENT_CHANGED',
+        expect.objectContaining({
+          entityId: DEPT,
+          details: expect.objectContaining({ department_name: 'Тендерный отдел', allowed: true, total: 2, changed: 1, employee_ids: [3] }),
+        }));
+      expect(db.query).toHaveBeenCalledWith(expect.stringMatching(/employee_id = ANY/), [[3]]);
+      expect(io.emitted).toEqual(['user:acc-3 profile:access_changed']);
+      expect(res.body).toEqual({
+        success: true,
+        data: { department_id: DEPT, department_name: 'Тендерный отдел', total: 2, changed: 1, employee_ids: [1, 3] },
+      });
+    });
+
+    it('ничего не изменилось (всем уже открыт) — без аудита и события', async () => {
+      service.setEmployeesPayslipAccess.mockResolvedValueOnce([]);
+      const res = makeRes();
+      await payrollPayslipsController.setAccessDepartment(makeReq({ body: { month: '2026-10', department_id: DEPT, allowed: false } }), res);
+      expect(service.setEmployeesPayslipAccess).toHaveBeenCalledWith([1, 3], false);
+      expect(audit.logFromRequest).not.toHaveBeenCalled();
+      expect(io.emitted).toEqual([]);
+      expect(res.body).toMatchObject({ success: true, data: { total: 2, changed: 0 } });
+    });
   });
 });

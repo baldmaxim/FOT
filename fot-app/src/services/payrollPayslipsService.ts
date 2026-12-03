@@ -5,7 +5,7 @@ import type { EmployeePayslip } from './employeePayslipService';
 /**
  * Окно «Расчётные листы» на «Расчётах» (миграция 393): сотрудники месяца с временем первого просмотра листка, листок
  * любого сотрудника охвата за любой месяц — как в ЛК, выбор «В личном кабинете» (какой месяц видят сотрудники) и
- * доступ к листку в ЛК: галочка сотрудника и «Всем сотрудникам».
+ * доступ к листку в ЛК: галочка сотрудника, «Отделу…» и «Всем сотрудникам».
  */
 
 interface IApiResponse<T> { success: boolean; data: T }
@@ -14,6 +14,8 @@ export interface IPayslipRosterRow {
   employee_id: number;
   full_name: string;
   department_name: string | null;
+  /** Подразделение месяца (как в «Расчётах») — для «Отделу…»; null — без подразделения. */
+  department_id: string | null;
   /** Первый просмотр листка этого месяца в ЛК (ISO, UTC) или null. */
   viewed_at: string | null;
   /** Галочка «Доступ в ЛК»: листок открыт этому сотруднику. */
@@ -27,6 +29,15 @@ export interface IPayslipRoster {
   /** «Всем сотрудникам»: листок в ЛК видят все с учёткой, галочки не действуют. */
   access_all: boolean;
   rows: IPayslipRosterRow[];
+}
+
+/** Итог «Отделу…»: сотрудники подразделения в месяце (всем им теперь доступ allowed) и у скольких изменилось. */
+export interface IPayslipDepartmentAccessResult {
+  department_id: string;
+  department_name: string | null;
+  total: number;
+  changed: number;
+  employee_ids: number[];
 }
 
 /** «В личном кабинете»: какой месяц видят сотрудники и с какого можно выбирать. */
@@ -76,6 +87,12 @@ export const payrollPayslipsService = {
       `/payroll/payslips/access/${employeeId}`, { allowed },
     );
   },
+
+  /** «Отделу…»: сотрудники подразделения в составе расчётного месяца (в охвате). */
+  setAccessDepartment: async (month: string, departmentId: string, allowed: boolean): Promise<IPayslipDepartmentAccessResult> =>
+    (await apiClient.put<IApiResponse<IPayslipDepartmentAccessResult>>(
+      '/payroll/payslips/access-department', { month, department_id: departmentId, allowed },
+    )).data,
 
   /** «Всем сотрудникам» — только с охватом «весь штат» (иначе 403). */
   setAccessAll: async (enabled: boolean): Promise<void> => {

@@ -32,6 +32,8 @@ export interface IPayslipRosterRow {
   employee_id: number;
   full_name: string;
   department_name: string | null;
+  /** Подразделение (как в «Расчётах» на месяц) — для «Доступ в ЛК — отделу»; null — без подразделения. */
+  department_id: string | null;
   /** Первый просмотр листка этого месяца (ISO UTC); null — не открывал. */
   viewed_at: string | null;
   /** Отмечен галочкой «Доступ в ЛК» (список employee_payslip_access). */
@@ -49,7 +51,7 @@ export interface IPayslipRoster {
 
 const ROSTER_SQL = `
   WITH ${payrollContractorDeptsCte('$1')}
-  SELECT e.id AS employee_id, e.full_name, d.name AS department_name,
+  SELECT e.id AS employee_id, e.full_name, d.name AS department_name, d.id AS department_id,
          to_char(v.viewed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS viewed_at,
          EXISTS (SELECT 1 FROM employee_payslip_access a WHERE a.employee_id = e.id) AS in_access_list,
          EXISTS (SELECT 1 FROM user_profiles p WHERE p.employee_id = e.id) AS has_account
@@ -171,15 +173,26 @@ export const setVisiblePayslipMonth = async (month: string): Promise<SetVisibleP
   },
 );
 
-/** Галочка «Доступ в ЛК» у сотрудника: список employee_payslip_access. true — изменилось (повтор — false). */
-export const setEmployeePayslipAccess = async (employeeId: number, allowed: boolean): Promise<boolean> => (
-  await execute(
+/**
+ * «Доступ в ЛК» у сотрудников (галочка, «отделу»): список employee_payslip_access. Возвращает id, у кого изменилось
+ * (уже открытым повторное открытие ничего не меняет).
+ */
+export const setEmployeesPayslipAccess = async (employeeIds: readonly number[], allowed: boolean): Promise<number[]> => {
+  if (employeeIds.length === 0) return [];
+  const rows = await query<{ employee_id: number | string }>(
     allowed
-      ? 'INSERT INTO employee_payslip_access (employee_id) VALUES ($1) ON CONFLICT (employee_id) DO NOTHING'
-      : 'DELETE FROM employee_payslip_access WHERE employee_id = $1',
-    [employeeId],
-  )
-) > 0;
+      ? `INSERT INTO employee_payslip_access (employee_id) SELECT DISTINCT unnest($1::int[])
+           ON CONFLICT (employee_id) DO NOTHING RETURNING employee_id`
+      : 'DELETE FROM employee_payslip_access WHERE employee_id = ANY($1::int[]) RETURNING employee_id',
+    [employeeIds],
+  );
+  return rows.map(row => Number(row.employee_id)).sort((a, b) => a - b);
+};
+
+/** Галочка «Доступ в ЛК» у сотрудника. true — изменилось (повтор — false). */
+export const setEmployeePayslipAccess = async (employeeId: number, allowed: boolean): Promise<boolean> => (
+  await setEmployeesPayslipAccess([employeeId], allowed)
+).length > 0;
 
 /**
  * «Всем сотрудникам»: system_settings.employee_payslip_for_all = 'true' / 'false' (строка — из миграции 353; нет — создаётся).

@@ -55,7 +55,7 @@
 }
 .monthSelect:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-/* «Доступ в ЛК: ☐ Всем сотрудникам» — высотой с поле месяца: текст и галочка по центру поля. */
+/* «Доступ в ЛК: ☐ Всем сотрудникам [Отделу…]» — высотой с поле месяца: текст, галочка и кнопка по центру поля. */
 .accessBar {
   display: flex;
   flex-wrap: wrap;
@@ -115,6 +115,56 @@
 .button:hover:not(:disabled) { border-color: var(--text-tertiary); }
 .button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .button:disabled { opacity: 0.6; cursor: default; }
+.primary { border-color: var(--primary); background: var(--primary); color: #fff; }
+.primary:hover:not(:disabled) { border-color: var(--primary-hover); background: var(--primary-hover); }
+
+/*
+ * Окна «Доступ в ЛК»: подтверждение и «Отделу…» — порталом в body поверх «Расчётных листов» (контейнер окна
+ * с transform сузил бы fixed-оверлей до себя); по содержимому, не выше экрана.
+ */
+.dialogOverlay.dialogOverlay { z-index: 1100; }
+.dialog {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 560px;
+  max-height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-xl);
+  font-family: var(--font-primary);
+}
+.dialogLead { margin: 0 0 8px; font-size: 14px; color: var(--text-primary); overflow-wrap: anywhere; }
+.dialogLead strong { font-variant-numeric: tabular-nums; }
+.dialogNote { margin: 0 0 8px; font-size: 13px; line-height: 1.45; color: var(--text-secondary); }
+.dialogActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+.dialogActions .button { flex: 1 1 auto; min-width: 120px; }
+
+/* Подразделение в окне «Отделу…»: на всю ширину, шрифт 16px — без автозума на телефоне. */
+.dialogSelect {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin: 4px 0 12px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 16px;
+}
+.dialogSelect:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* Листок сотрудника: «← К списку» и тот же листок, что в ЛК. */
 .detail {
@@ -179,6 +229,7 @@
 }
 
 @media (min-width: 768px) {
+  .dialogActions .button { flex: 0 1 auto; }
   .container {
     width: min(90vw, 100%);
     height: min(90dvh, 100%);

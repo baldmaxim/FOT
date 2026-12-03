@@ -61,6 +61,30 @@ export const payslipRosterExport = (
   rows,
 });
 
+/** Подразделение в окне «Доступ в ЛК — отделу»: сотрудников в месяце и у скольких уже открыт листок. */
+export interface IPayslipDepartmentOption {
+  id: string;
+  name: string;
+  total: number;
+  granted: number;
+}
+
+/** Подразделения состава месяца (как в столбце «Подразделение») по имени; строки без подразделения не входят. */
+export const payslipDepartmentOptions = (rows: ReadonlyArray<IPayslipRosterRow>): IPayslipDepartmentOption[] => {
+  const byId = new Map<string, IPayslipDepartmentOption>();
+  for (const row of rows) {
+    if (!row.department_id) continue;
+    const option = byId.get(row.department_id)
+      ?? { id: row.department_id, name: row.department_name ?? '—', total: 0, granted: 0 };
+    byId.set(row.department_id, {
+      ...option,
+      total: option.total + 1,
+      granted: option.granted + (row.in_access_list ? 1 : 0),
+    });
+  }
+  return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, 'ru') || a.id.localeCompare(b.id));
+};
+
 /**
  * Месяцы выбора «В личном кабинете» (по возрастанию): от последнего месяца 1С (раньше нельзя — его отметки не
  * снимаются) до прошлого месяца по Москве. Месяцев 1С нет — от fallbackFrom (первый месяц «Расчётов»).
