@@ -31,7 +31,13 @@ export const usePayslipAccess = (): IPayslipAccess => {
   const [pendingIds, setPendingIds] = useState<ReadonlySet<number>>(() => new Set());
   const [busy, setBusy] = useState(false);
 
-  const patchRosters = useCallback((patch: (roster: IPayslipRoster) => IPayslipRoster) => {
+  // Состав перечитывается при возврате в окно: запрос, начатый до сохранения, иначе вернул бы прежние галочки поверх правки.
+  // Отменяем только перечитывание загруженного месяца: первая загрузка после отмены осталась бы без данных.
+  const patchRosters = useCallback(async (patch: (roster: IPayslipRoster) => IPayslipRoster) => {
+    await queryClient.cancelQueries({
+      queryKey: PAYROLL_PAYSLIPS_KEYS.rosters,
+      predicate: query => query.state.data !== undefined,
+    });
     queryClient.setQueriesData<IPayslipRoster>({ queryKey: PAYROLL_PAYSLIPS_KEYS.rosters }, old => (old ? patch(old) : old));
   }, [queryClient]);
 
@@ -54,7 +60,7 @@ export const usePayslipAccess = (): IPayslipAccess => {
     setPendingIds(prev => new Set(prev).add(row.employee_id));
     try {
       await payrollPayslipsService.setAccess(row.employee_id, allowed);
-      markRows(new Set([row.employee_id]), allowed);
+      await markRows(new Set([row.employee_id]), allowed);
       refreshPayslips();
     } catch (err) {
       fail(err);
@@ -72,7 +78,7 @@ export const usePayslipAccess = (): IPayslipAccess => {
     setBusy(true);
     try {
       await payrollPayslipsService.setAccessAll(enabled);
-      patchRosters(roster => ({ ...roster, access_all: enabled }));
+      await patchRosters(roster => ({ ...roster, access_all: enabled }));
       refreshPayslips();
       showSuccess(enabled ? 'Расчётный лист открыт всем сотрудникам' : 'Расчётный лист открыт только отмеченным');
     } catch (err) {
@@ -87,7 +93,7 @@ export const usePayslipAccess = (): IPayslipAccess => {
     setBusy(true);
     try {
       const result = await payrollPayslipsService.setAccessDepartment(month, departmentId, allowed);
-      markRows(new Set(result.employee_ids), allowed);
+      await markRows(new Set(result.employee_ids), allowed);
       refreshPayslips();
       const name = result.department_name ?? 'подразделение';
       showSuccess(`${allowed ? 'Доступ открыт' : 'Доступ закрыт'}: ${name}, ${result.total} сотр.`);

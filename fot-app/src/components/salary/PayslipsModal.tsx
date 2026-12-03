@@ -1,5 +1,5 @@
-import { useCallback, useId, useMemo, useState, type FC, type ReactNode } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useCallback, useEffect, useId, useMemo, useState, type FC, type ReactNode } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 
 import {
@@ -89,6 +89,7 @@ export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOpti
   const [dialog, setDialog] = useState<TAccessDialog | null>(null);
   const [currentMonth] = useState(moscowCurrentMonth);
   const access = usePayslipAccess();
+  const queryClient = useQueryClient();
   // Общий клиент не перезапрашивает при монтировании и фокусе (App.tsx): окно — всегда свежие месяц ЛК и просмотры,
   // в том числе после возврата из ЛК в другой вкладке.
   const visibleQuery = useQuery({
@@ -108,6 +109,17 @@ export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOpti
     refetchOnMount: 'always',
     refetchOnWindowFocus: true,
   });
+  // refetchOnWindowFocus ловит только возврат на вкладку (visibilitychange); вернулись из другого окна браузера, а вкладка
+  // оставалась видна, — тоже перечитать. cancelRefetch: false — не перезапускать уже идущий запрос.
+  useEffect(() => {
+    const onFocus = () => {
+      for (const queryKey of [PAYROLL_PAYSLIPS_KEYS.visible, PAYROLL_PAYSLIPS_KEYS.rosters]) {
+        void queryClient.refetchQueries({ queryKey, type: 'active' }, { cancelRefetch: false });
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [queryClient]);
   const period = month ? formatMonthLabel(month) : '';
   const accessAll = query.data?.access_all ?? false;
   const columns = useMemo(() => payslipRosterColumns(accessAll), [accessAll]);
