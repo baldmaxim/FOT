@@ -18,6 +18,7 @@ import { payrollDormitoryAllowancesController } from '../controllers/payroll-dor
 import { payrollHousingController } from '../controllers/payroll-housing.controller.js';
 import { payrollOvertimeStopsController } from '../controllers/payroll-overtime-stops.controller.js';
 import { payrollPaidController } from '../controllers/payroll-paid.controller.js';
+import { payrollPayslipsController } from '../controllers/payroll-payslips.controller.js';
 import { payrollPlannedDeductionsController } from '../controllers/payroll-planned-deductions.controller.js';
 import { payrollRatesController } from '../controllers/payroll-rates.controller.js';
 import { payrollRegistryController } from '../controllers/payroll-registry.controller.js';
@@ -201,6 +202,14 @@ router.delete('/1c-payouts/documents/:id/lines/:lineNo', paymentsEdit, payroll1c
 router.get('/remainder-approvals', paymentsView, payrollRemainderApprovalsController.list);
 router.post('/remainder-approvals', paymentsEdit, payrollRemainderApprovalsController.approve);
 router.post('/remainder-approvals/revoke', paymentsEdit, payrollRemainderApprovalsController.revoke);
+
+// «Расчётные листы» (миграция 393): листок любого сотрудника охвата в виде ЛК и его первый просмотр; «Показать
+// сотрудникам» — последний отмеченный месяц виден в ЛК.
+router.get('/payslips', paymentsView, payrollPayslipsController.list);
+router.get('/payslips/:empId/:month', paymentsView, serverTiming('payroll_payslip'), payrollPayslipsController.get);
+router.post('/payslips/publish', paymentsEdit, payrollPayslipsController.publish);
+router.post('/payslips/unpublish', paymentsEdit, payrollPayslipsController.unpublish);
+router.post('/payslips/export', paymentsView, payrollPayslipsController.exportRoster);
 
 // ─── Отпуск в карточке сотрудника (только чтение) ────────────────────────────
 router.get('/vacation/employee/:empId', termsView, payrollVacationController.getByEmployee);

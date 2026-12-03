@@ -8,7 +8,11 @@ import {
   buildPayslipFromFot,
   groupPayouts,
   isFotCalcComplete,
+  payslipLineParts,
+  payslipPayoutKind,
+  type EmployeePayslip,
   type IEmployeePayslipHeader,
+  type IEmployeePayslipReady,
 } from './employee-payslip.rules.js';
 
 const header = (patch: Partial<IEmployeePayslipHeader> = {}): IEmployeePayslipHeader => ({
@@ -32,8 +36,17 @@ const payout = (patch: Partial<IEmployeePayout1c>): IEmployeePayout1c => ({
   doc_date: '2026-10-05',
   payment_method: 'Аванс',
   amount: '0.00',
+  organization_inn: '7736255508',
+  origin: 'api',
+  comment: null,
+  basis: null,
   ...patch,
 });
+
+const ready = (slip: EmployeePayslip): IEmployeePayslipReady => {
+  if (slip.state !== 'ready') throw new Error('листок не готов');
+  return slip;
+};
 
 /** Есенов, сентябрь 2026 — как на проде: оклад, проезд, аванс 05.10 и зарплата 16.10. */
 const yesenovPayouts = [
@@ -62,9 +75,16 @@ describe('buildPayslipFrom1c', () => {
     ]);
     expect(slip.accrued_total).toBe('182730.00');
     expect(slip.deducted_total).toBe('0.00');
+    expect(slip.net_total).toBe('182730.00');
+    expect(slip.payouts).toEqual([
+      { payment_method: 'Аванс', amount: '54999.50' },
+      { payment_method: 'Зарплата за месяц', amount: '55000.50' },
+    ]);
     expect(slip.paid_total).toBe('110000.00');
     expect(slip.balance).toBe('72730.00');
     expect(slip.salary_parts).toEqual([]);
+    expect(slip.schedules).toEqual([]);
+    expect(slip.viewed_at).toBeNull();
   });
 
   it('без ведомостей — ни «Выплачено», ни сальдо', () => {
@@ -101,28 +121,37 @@ describe('buildPayslipFrom1c', () => {
 });
 
 describe('groupPayouts', () => {
-  it('несколько строк одной ведомости — одна строка с суммой в копейках', () => {
+  it('одна строка на вид: ведомости вида сложены в копейках, без номеров и дат', () => {
     const rows = [
-      payout({ document_id: 5, amount: '100.10' }),
-      payout({ document_id: 5, amount: '200.20' }),
+      payout({ document_id: 5, doc_number: '0000-003276', doc_date: '2026-11-27', payment_method: 'Премии', amount: '72729.00' }),
+      payout({ document_id: 6, doc_number: '0000-003300', doc_date: '2026-11-30', payment_method: 'Премии', amount: '0.10' }),
+      payout({ document_id: 7, doc_number: '0000-002920', doc_date: '2026-11-03', payment_method: 'Аванс', amount: '30000.25' }),
+      payout({ document_id: 7, doc_number: '0000-002920', doc_date: '2026-11-03', payment_method: 'Аванс', amount: '25000.25' }),
     ];
-    expect(groupPayouts(rows)).toEqual([expect.objectContaining({ document_id: 5, amount: '300.30' })]);
+    expect(groupPayouts(rows)).toEqual([
+      { payment_method: 'Аванс', amount: '55000.50' },
+      { payment_method: 'Премии', amount: '72729.10' },
+    ]);
   });
 
-  it('две ведомости одного вида в один день — две строки по документам, по номеру', () => {
+  it('порядок — по первой дате вида', () => {
     const rows = [
-      payout({ document_id: 8, doc_number: '0000-000200', amount: '10.00' }),
-      payout({ document_id: 7, doc_number: '0000-000100', amount: '20.00' }),
+      payout({ document_id: 2, doc_date: '2026-11-18', payment_method: 'Зарплата за месяц' }),
+      payout({ document_id: 1, doc_date: '2026-11-03', payment_method: 'Аванс' }),
+      payout({ document_id: 3, doc_date: '2026-11-01', payment_method: 'Зарплата за месяц' }),
     ];
-    expect(groupPayouts(rows).map(item => [item.document_id, item.amount])).toEqual([[7, '20.00'], [8, '10.00']]);
+    expect(groupPayouts(rows).map(item => item.payment_method)).toEqual(['Зарплата за месяц', 'Аванс']);
   });
 
-  it('по дате ведомости', () => {
+  it('ведомости бригады — одной подписью, без «сверх 1С»', () => {
+    expect(payslipPayoutKind('По ведомости бригады: к выдаче')).toBe('Ведомость бригады');
+    expect(payslipPayoutKind('По ведомости бригады: на Л/С сверх 1С')).toBe('Ведомость бригады');
+    expect(payslipPayoutKind(' Аванс ')).toBe('Аванс');
     const rows = [
-      payout({ document_id: 2, doc_date: '2026-10-16' }),
-      payout({ document_id: 1, doc_date: '2026-10-05' }),
+      payout({ document_id: 1, payment_method: 'По ведомости бригады: к выдаче', amount: '1000.00' }),
+      payout({ document_id: 2, payment_method: 'По ведомости бригады: на Л/С сверх 1С', amount: '500.00' }),
     ];
-    expect(groupPayouts(rows).map(item => item.document_id)).toEqual([1, 2]);
+    expect(groupPayouts(rows)).toEqual([{ payment_method: 'Ведомость бригады', amount: '1500.00' }]);
   });
 });
 
@@ -132,6 +161,7 @@ describe('buildPayslipFromFot', () => {
       {
         code: 'contract',
         amount: '180000.00',
+        days: { worked: 22, norm: 22 },
         parts: [
           {
             kind: 'salary', from: '2026-10-01', to: '2026-10-15', salary: '150000.00', bonus: '0.00',
@@ -152,9 +182,10 @@ describe('buildPayslipFromFot', () => {
     deducted: '500.00',
     net: '183230.00',
   });
+  const paidOctober = [payout({ month: '2026-10', amount: '83230.00' })];
 
-  it('строки расчёта и удержания видов «Справочника»; нулевые не показываются', () => {
-    const slip = buildPayslipFromFot(header({ month: '2026-10' }), fotCalc, []);
+  it('строки расчёта и удержания видов «Справочника»; нулевые не показываются; итоги — из расчёта', () => {
+    const slip = ready(buildPayslipFromFot(header({ month: '2026-10' }), fotCalc, paidOctober));
     expect(slip.accruals.map(line => [line.code, line.name, line.amount])).toEqual([
       ['contract', null, '180000.00'],
       ['brigade', null, '1000.00'],
@@ -165,11 +196,25 @@ describe('buildPayslipFromFot', () => {
     ]);
     expect(slip.accrued_total).toBe('183730.00');
     expect(slip.deducted_total).toBe('500.00');
-    expect(slip.balance).toBeNull();
+    expect(slip.net_total).toBe('183230.00');
   });
 
-  it('две части оклада — со своими периодами и днями', () => {
-    const slip = buildPayslipFromFot(header({ month: '2026-10' }), fotCalc, []);
+  it('итоги — из расчёта, а не суммой показанных строк', () => {
+    const slip = ready(buildPayslipFromFot(header({ month: '2026-10' }), { ...fotCalc, accrued: '183730.01', net: '183230.01' }, paidOctober));
+    expect(slip.accrued_total).toBe('183730.01');
+    expect(slip.balance).toBe('100000.01');
+  });
+
+  it('расшифровка строки: дни и части для формулы', () => {
+    const slip = ready(buildPayslipFromFot(header({ month: '2026-10' }), fotCalc, paidOctober));
+    const contract = slip.accruals[0];
+    expect(contract.days).toEqual({ worked: 22, norm: 22 });
+    expect(contract.parts?.map(part => part.kind)).toEqual(['salary', 'salary']);
+    expect(slip.accruals[1].parts).toEqual([]);
+  });
+
+  it('две части оклада — со своими периодами и днями (для фронта до 03.12)', () => {
+    const slip = ready(buildPayslipFromFot(header({ month: '2026-10' }), fotCalc, paidOctober));
     expect(slip.salary_parts).toEqual([
       { calc_type: 'salary', from: '2026-10-01', to: '2026-10-15', amount: '150000.00', days: 11 },
       { calc_type: 'salary', from: '2026-10-16', to: '2026-10-31', amount: '210000.00', days: 11 },
@@ -177,7 +222,7 @@ describe('buildPayslipFromFot', () => {
   });
 
   it('оклад по часам (с ноября 2026) — часть оклада без дней', () => {
-    const slip = buildPayslipFromFot(header({ month: '2026-11' }), {
+    const slip = ready(buildPayslipFromFot(header({ month: '2026-11' }), {
       ...fotCalc,
       lines: [{
         code: 'contract',
@@ -188,15 +233,60 @@ describe('buildPayslipFromFot', () => {
           norm_minutes: 13800, rounding: 'ruble', amount: '158609.00',
         }],
       }],
-    }, []);
+    }, paidOctober));
     expect(slip.salary_parts).toEqual([
       { calc_type: 'salary', from: '2026-11-01', to: '2026-11-30', amount: '160000.00', days: null },
     ]);
   });
 
-  it('ведомости есть — сальдо по строкам листка', () => {
-    const slip = buildPayslipFromFot(header({ month: '2026-10' }), fotCalc, [payout({ amount: '83230.00' })]);
-    expect(slip.balance).toBe('100000.00');
+  it('Есенов, октябрь: 182 730 − (аванс + зарплата + премии) = сальдо 0,00', () => {
+    const slip = ready(buildPayslipFromFot(header({ month: '2026-10' }), calcResult({
+      lines: [{ code: 'contract', amount: '180000.00' }, { code: 'travel', amount: '2730.00' }],
+      accrued: '182730.00', deducted: '0.00', net: '182730.00',
+    }), [
+      payout({ document_id: 1, doc_date: '2026-11-03', payment_method: 'Аванс', amount: '55000.50' }),
+      payout({ document_id: 2, doc_date: '2026-11-18', payment_method: 'Зарплата за месяц', amount: '55000.50' }),
+      payout({ document_id: 3, doc_date: '2026-11-27', payment_method: 'Премии', amount: '72729.00' }),
+    ]));
+    expect(slip.payouts).toEqual([
+      { payment_method: 'Аванс', amount: '55000.50' },
+      { payment_method: 'Зарплата за месяц', amount: '55000.50' },
+      { payment_method: 'Премии', amount: '72729.00' },
+    ]);
+    expect(slip.paid_total).toBe('182730.00');
+    expect(slip.balance).toBe('0.00');
+  });
+
+  it('переплата — сальдо с минусом', () => {
+    const slip = ready(buildPayslipFromFot(header({ month: '2026-10' }), calcResult({ net: '0.00' }), [
+      payout({ amount: '2296.00', payment_method: 'Зарплата за месяц' }),
+    ]));
+    expect(slip.balance).toBe('-2296.00');
+  });
+
+  it('нет ни одной ведомости — месяц не оплачен, листок не готов', () => {
+    expect(buildPayslipFromFot(header({ month: '2026-10' }), fotCalc, [])).toEqual({ state: 'not_ready', month: '2026-10' });
+  });
+});
+
+describe('payslipLineParts', () => {
+  it('без «начислено в 1С» и «ведомость № …»; у доли бригады — без отдела, ключа объекта и веса', () => {
+    expect(payslipLineParts([
+      { kind: 'paid_1c', amount: '100.00' },
+      { kind: 'payout_1c', doc_number: '0000-000001', doc_date: '2026-10-05', amount: '100.00' },
+      { kind: 'travel', rate: '2730.00', days: 22, norm: 22, amount: '2730.00' },
+      {
+        kind: 'brigade', department_id: 'd1', object_key: 'o1', object_name: 'Дом 56', output: '1000000.00', ktu_tenths: 10,
+        counted_minutes: 10560, weight: 105600, total_weight: 2112000, amount: '50000.00',
+      },
+    ])).toEqual([
+      { kind: 'travel', rate: '2730.00', days: 22, norm: 22, amount: '2730.00' },
+      {
+        kind: 'brigade', object_name: 'Дом 56', output: '1000000.00', ktu_tenths: 10, counted_minutes: 10560,
+        total_weight: 2112000, amount: '50000.00',
+      },
+    ]);
+    expect(payslipLineParts(undefined)).toEqual([]);
   });
 });
 

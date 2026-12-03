@@ -2,8 +2,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-// Расчётный лист в ЛК (миграция 353) на настоящем PostgreSQL: миграция и повтор, доступ по списку / «всем», месяцы
-// только отмеченные и только с данными сотрудника, листок 1С (статьи, ведомости по документу, сальдо), ФОТ-месяц.
+// Расчётный лист в ЛК (миграции 353, 393) на настоящем PostgreSQL: миграции и повтор, доступ по списку / «всем», виден
+// только последний отмеченный месяц и только если сотрудник в нём есть, листок 1С (статьи, выплаты по виду, сальдо),
+// ФОТ-месяц (не готов без закрытой основы, полного расчёта или ведомостей), первый просмотр.
 // Табель и расчёт ФОТ подменены (их проверяют свои тесты). Запускается только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД.
 
 const PG_URL = process.env.FOT_TEST_PG_URL;
@@ -14,6 +15,7 @@ const fx = vi.hoisted(() => ({
   live: null as { workday: number; dayoff: number } | null,
   calc: null as unknown,
   calcCalls: [] as unknown[][],
+  gph: false,
 }));
 
 vi.mock('../../config/postgres.js', async () => {
@@ -27,6 +29,7 @@ vi.mock('../../config/postgres.js', async () => {
   return {
     query: async (sql: string, params?: readonly unknown[]) => (await run(sql, params)).rows,
     queryOne: async (sql: string, params?: readonly unknown[]) => (await run(sql, params)).rows[0] ?? null,
+    execute: async (sql: string, params?: readonly unknown[]) => (await run(sql, params)).rowCount ?? 0,
   };
 });
 
@@ -41,24 +44,37 @@ vi.mock('./payroll-month-basis.service.js', () => ({
   }),
 }));
 vi.mock('../timesheet-export.service.js', () => ({ fetchTimesheetDataForEmployees: vi.fn(async () => ({})) }));
-vi.mock('./payroll-payslip.service.js', () => ({ splitWorkedDays: vi.fn(() => fx.live) }));
+vi.mock('./payroll-payslip.service.js', () => ({
+  splitWorkedDays: vi.fn(() => fx.live),
+  loadPayslipSchedules: vi.fn(async () => [{ name: 'ОФИС пятидневка', from: '2026-10-01', to: '2026-10-31' }]),
+}));
 vi.mock('./payroll-calc.service.js', () => ({
   getPayoutForEmployees: vi.fn(async (...args: unknown[]) => {
     fx.calcCalls.push(args);
     return new Map(fx.calc ? [[2520, fx.calc]] : []);
   }),
 }));
+// Условия: только признак договора ГПХ (остальное читает подменённый расчёт).
+vi.mock('./payroll-terms.service.js', () => ({
+  getTermsForPeriod: vi.fn(async (ids: number[]) => new Map(fx.gph
+    ? [[ids[0], [{ contract_type: 'gph', effective_from: '2026-10-01', effective_to: null }]]]
+    : [])),
+}));
 vi.mock('./payroll-vacation.service.js', () => ({
   getVacationBalance: vi.fn(async () => ({ current_days: '16.31', until: '2026-11-06' })),
 }));
 
 const { hasEmployeePayslipAccess } = await import('../employee-payslip-access.service.js');
-const { getEmployeePayslip, getEmployeeVacationLeft, listEmployeePayslipMonths } = await import('./employee-payslip.service.js');
+const {
+  buildEmployeePayslip, getEmployeePayslip, getEmployeeVacationLeft, listEmployeePayslipMonths, markEmployeePayslipViewed,
+} = await import('./employee-payslip.service.js');
 
-const MIGRATION_353 = readFileSync(
-  fileURLToPath(new URL('../../../../docs/migrations/353_employee_payslip.sql', import.meta.url)),
+const readMigration = (name: string): string => readFileSync(
+  fileURLToPath(new URL(`../../../../docs/migrations/${name}`, import.meta.url)),
   'utf8',
 );
+const MIGRATION_353 = readMigration('353_employee_payslip.sql');
+const MIGRATION_393 = readMigration('393_employee_payslip_views.sql');
 
 const YESENOV = 2520;
 const PASHAEVA = 2394;
@@ -79,7 +95,8 @@ const pgCode = async (sql: string): Promise<string | undefined> => {
 describe.skipIf(!PG_URL)('расчётный лист в ЛК (353)', () => {
   beforeAll(async () => {
     await q(`
-      DROP TABLE IF EXISTS public.employee_payslip_access, public.employee_payslip_months, public.payroll_paid_amounts,
+      DROP TABLE IF EXISTS public.employee_payslip_views, public.employee_payslip_access, public.employee_payslip_months,
+        public.payroll_paid_amounts,
         public.payroll_1c_payout_lines, public.payroll_1c_payout_documents, public.system_settings, public.access_pages,
         public.positions CASCADE;
       DROP TABLE IF EXISTS public.employees CASCADE;
@@ -100,10 +117,11 @@ describe.skipIf(!PG_URL)('расчётный лист в ЛК (353)', () => {
       CREATE TABLE public.payroll_paid_amounts (
         employee_id integer, month date, item_code text, amount numeric(12,2), PRIMARY KEY (employee_id, month, item_code));
       CREATE TABLE public.payroll_1c_payout_documents (
-        id bigserial PRIMARY KEY, doc_number text, zup2_number text, doc_date date, period_month date, payment_method text);
+        id bigserial PRIMARY KEY, doc_number text, zup2_number text, doc_date date, period_month date, payment_method text,
+        organization_inn text NOT NULL DEFAULT '7736255508');
       CREATE TABLE public.payroll_1c_payout_lines (
         document_id bigint REFERENCES public.payroll_1c_payout_documents(id), line_no integer, employee_id integer,
-        amount numeric(12,2));
+        amount numeric(12,2), period_month date);
       INSERT INTO public.positions (id, name) VALUES (1, 'Разработчик');
       INSERT INTO public.employees (id, full_name, position_id, hire_date) VALUES
         (${YESENOV}, 'Есенов Максим Николаевич', 1, '2026-05-12'),
@@ -112,16 +130,20 @@ describe.skipIf(!PG_URL)('расчётный лист в ЛК (353)', () => {
     `);
     await q(MIGRATION_353);
     await q(MIGRATION_353);
+    await q(MIGRATION_393);
+    await q(MIGRATION_393);
   });
 
   beforeEach(async () => {
-    await q(`TRUNCATE public.payroll_paid_amounts, public.payroll_1c_payout_lines, public.payroll_1c_payout_documents`);
+    await q(`TRUNCATE public.payroll_paid_amounts, public.payroll_1c_payout_lines, public.payroll_1c_payout_documents,
+      public.employee_payslip_views`);
     await q(`UPDATE public.system_settings SET value = 'false' WHERE key = 'employee_payslip_for_all'`);
     await q(`DELETE FROM public.employee_payslip_months WHERE month >= '2026-09-01'`);
     fx.closed = new Map();
     fx.live = null;
     fx.calc = null;
     fx.calcCalls = [];
+    fx.gph = false;
   });
 
   afterAll(async () => {
@@ -167,20 +189,23 @@ describe.skipIf(!PG_URL)('расчётный лист в ЛК (353)', () => {
     expect(await q(`SELECT 1 FROM employee_payslip_access WHERE employee_id = 9001`)).toHaveLength(0);
   });
 
-  it('месяцы: только отмеченные и с «Оплачено» сотрудника; неотмеченный сентябрь с одной строкой отпускных не виден', async () => {
+  it('месяц: виден только последний отмеченный и только если у сотрудника есть «Оплачено»', async () => {
     await q(`INSERT INTO payroll_paid_amounts (employee_id, month, item_code, amount) VALUES
       (${YESENOV}, '2026-07-01', 'contract', 150000), (${YESENOV}, '2026-08-01', 'contract', 167142.89),
       (${YESENOV}, '2026-09-01', 'vacation', 1000), (${OTHER}, '2026-06-01', 'contract', 1)`);
-    expect(await listEmployeePayslipMonths(YESENOV)).toEqual(['2026-08', '2026-07']);
+    expect(await listEmployeePayslipMonths(YESENOV)).toEqual(['2026-08']);
+    // Прошлые отмеченные месяцы сотруднику больше не отдаются (404).
+    expect(await getEmployeePayslip(YESENOV, '2026-07', req)).toBeNull();
     expect(await getEmployeePayslip(YESENOV, '2026-09', req)).toBeNull();
+    // У Берсенева в августе «Оплачено» нет — листка нет вовсе, июнь не подставляется.
+    expect(await listEmployeePayslipMonths(OTHER)).toEqual([]);
 
     await q(`INSERT INTO employee_payslip_months (month, source) VALUES ('2026-09-01', '1c')`);
-    expect(await listEmployeePayslipMonths(YESENOV)).toEqual(['2026-09', '2026-08', '2026-07']);
-    // Отмечен, но у сотрудника данных нет — не виден.
-    expect(await getEmployeePayslip(YESENOV, '2026-06', req)).toBeNull();
+    expect(await listEmployeePayslipMonths(YESENOV)).toEqual(['2026-09']);
+    expect(await getEmployeePayslip(YESENOV, '2026-08', req)).toBeNull();
   });
 
-  it('листок 1С: статьи, должность, дни по закрытой основе, ведомости по документу, сальдо', async () => {
+  it('листок 1С: статьи, должность, дни по закрытой основе, выплаты по виду, сальдо', async () => {
     await q(`INSERT INTO employee_payslip_months (month, source) VALUES ('2026-09-01', '1c')`);
     await q(`INSERT INTO payroll_paid_amounts (employee_id, month, item_code, amount) VALUES
       (${YESENOV}, '2026-09-01', 'contract', 180000), (${YESENOV}, '2026-09-01', 'travel', 2730)`);
@@ -200,15 +225,18 @@ describe.skipIf(!PG_URL)('расчётный лист в ЛК (353)', () => {
       period_from: '2026-09-01',
       period_to: '2026-09-30',
       worked_days: { workday: 22, dayoff: 0 },
+      schedules: [],
       salary_parts: [],
       accrued_total: '182730.00',
       deducted_total: '0.00',
+      net_total: '182730.00',
       paid_total: '110000.00',
       balance: '72730.00',
+      viewed_at: null,
     });
-    expect(slip && slip.state === 'ready' && slip.payouts.map(item => [item.doc_number, item.amount])).toEqual([
-      ['0000-002526', '54999.50'],
-      ['0000-002721', '55000.50'],
+    expect(slip && slip.state === 'ready' && slip.payouts).toEqual([
+      { payment_method: 'Аванс', amount: '54999.50' },
+      { payment_method: 'Зарплата за месяц', amount: '55000.50' },
     ]);
     expect(fx.calcCalls).toHaveLength(0);
   });
@@ -220,27 +248,98 @@ describe.skipIf(!PG_URL)('расчётный лист в ЛК (353)', () => {
     expect(slip).toMatchObject({ state: 'ready', worked_days: { workday: 21, dayoff: 1 }, paid_total: null, balance: null });
   });
 
-  it('ФОТ-месяц: виден при закрытой основе и без истории 1С; расчёт без фиксации бригад; неполный — not_ready', async () => {
+  it('ФОТ-месяц: виден при периоде работы; не готов без закрытой основы, полного расчёта или ведомостей', async () => {
+    await q(`INSERT INTO payroll_paid_amounts (employee_id, month, item_code, amount) VALUES (${YESENOV}, '2026-08-01', 'contract', 1)`);
     await q(`INSERT INTO employee_payslip_months (month, source) VALUES ('2026-10-01', 'fot')`);
-    expect(await listEmployeePayslipMonths(YESENOV)).not.toContain('2026-10');
-    expect(await getEmployeePayslip(YESENOV, '2026-10', req)).toBeNull();
+    // Отмеченный октябрь закрывает август, даже если октябрь ещё не готов.
+    expect(await listEmployeePayslipMonths(YESENOV)).toEqual(['2026-10']);
+    expect(await getEmployeePayslip(YESENOV, '2026-08', req)).toBeNull();
+    expect(await getEmployeePayslip(YESENOV, '2026-10', req)).toEqual({ state: 'not_ready', month: '2026-10' });
 
     fx.closed.set('2026-10', { workday: 22, dayoff: 0 });
-    expect((await listEmployeePayslipMonths(YESENOV))[0]).toBe('2026-10');
-
     fx.calc = {
       state: 'closed', period_from: '2026-10-01', period_to: '2026-10-31', worked_days: { workday: 22, dayoff: 0 },
-      lines: [{ code: 'contract', amount: '180000.00' }, { code: 'travel', amount: '2730.00' }],
+      lines: [
+        {
+          code: 'contract', amount: '180000.00', days: { worked: 22, norm: 22 },
+          parts: [{
+            kind: 'salary', from: '2026-10-01', to: '2026-10-31', salary: '180000.00', bonus: '0.00', days: 22, norm: 22,
+            rounding: 'whole', amount: '180000.00',
+          }],
+        },
+        { code: 'travel', amount: '2730.00', parts: [{ kind: 'travel', rate: '2730.00', days: 22, norm: 22, amount: '2730.00' }] },
+      ],
       deductions: [], accrued: '182730.00', deducted: '0.00', net: '182730.00', missing: [],
     };
+    // Ведомостей за октябрь нет — месяц не оплачен.
+    expect(await getEmployeePayslip(YESENOV, '2026-10', req)).toEqual({ state: 'not_ready', month: '2026-10' });
+
+    const docs = await q(`INSERT INTO payroll_1c_payout_documents (doc_number, doc_date, period_month, payment_method) VALUES
+      ('0000-002920', '2026-11-03', '2026-10-01', 'Аванс'), ('0000-003102', '2026-11-18', '2026-10-01', 'Зарплата за месяц'),
+      ('0000-003276', '2026-11-27', '2026-10-01', 'Премии') RETURNING id`);
+    await q(`INSERT INTO payroll_1c_payout_lines (document_id, line_no, employee_id, amount) VALUES
+      (${docs[0].id}, 1, ${YESENOV}, 55000.50), (${docs[1].id}, 1, ${YESENOV}, 55000.50), (${docs[2].id}, 1, ${YESENOV}, 72729)`);
     const slip = await getEmployeePayslip(YESENOV, '2026-10', req);
-    expect(slip).toMatchObject({ state: 'ready', accrued_total: '182730.00', balance: null });
+    expect(slip).toMatchObject({
+      state: 'ready',
+      schedules: [{ name: 'ОФИС пятидневка', from: '2026-10-01', to: '2026-10-31' }],
+      accrued_total: '182730.00',
+      net_total: '182730.00',
+      payouts: [
+        { payment_method: 'Аванс', amount: '55000.50' },
+        { payment_method: 'Зарплата за месяц', amount: '55000.50' },
+        { payment_method: 'Премии', amount: '72729.00' },
+      ],
+      paid_total: '182730.00',
+      balance: '0.00',
+    });
+    expect(slip && slip.state === 'ready' && slip.accruals[0]).toMatchObject({
+      code: 'contract', amount: '180000.00', days: { worked: 22, norm: 22 }, parts: [{ kind: 'salary', days: 22, norm: 22 }],
+    });
     expect(fx.calcCalls[0]?.[4]).toEqual({ fixBrigades: false });
+
+    // ГПХ: «Сумма» месяца на «Расчётах» — ведомости 1С, расчёт ФОТ с ними не сходится — листок не показывается.
+    fx.gph = true;
+    expect(await getEmployeePayslip(YESENOV, '2026-10', req)).toEqual({ state: 'not_ready', month: '2026-10' });
+    fx.gph = false;
 
     fx.calc = { ...(fx.calc as object), net: null, missing: ['no_terms'] };
     expect(await getEmployeePayslip(YESENOV, '2026-10', req)).toEqual({ state: 'not_ready', month: '2026-10' });
     fx.calc = { state: 'not_closed', reason: 'brigade_open' };
     expect(await getEmployeePayslip(YESENOV, '2026-10', req)).toEqual({ state: 'not_ready', month: '2026-10' });
+  });
+
+  it('ФОТ-месяц: не работал в месяце (принят позже) — листка нет', async () => {
+    await q(`INSERT INTO employees (id, full_name, hire_date) VALUES (9002, 'Принятый в ноябре', '2026-11-05')`);
+    await q(`INSERT INTO employee_payslip_months (month, source) VALUES ('2026-10-01', 'fot')`);
+    expect(await listEmployeePayslipMonths(9002)).toEqual([]);
+    expect(await buildEmployeePayslip(9002, '2026-10', 'fot', req)).toBeNull();
+    await q(`DELETE FROM employees WHERE id = 9002`);
+  });
+
+  it('первый просмотр: только видимый месяц, повтор время не меняет; листок отдаёт его', async () => {
+    await q(`INSERT INTO payroll_paid_amounts (employee_id, month, item_code, amount) VALUES
+      (${YESENOV}, '2026-07-01', 'contract', 150000), (${YESENOV}, '2026-08-01', 'contract', 167142.89)`);
+    expect(await markEmployeePayslipViewed(YESENOV, '2026-07')).toBeNull();
+    expect(await q(`SELECT 1 FROM employee_payslip_views`)).toHaveLength(0);
+
+    await q(`INSERT INTO employee_payslip_views (employee_id, month, viewed_at) VALUES (${YESENOV}, '2026-08-01', '2026-12-03 11:05:07+00')`);
+    expect(await markEmployeePayslipViewed(YESENOV, '2026-08')).toBe('2026-12-03T11:05:07Z');
+    expect(await q(`SELECT count(*)::int AS n FROM employee_payslip_views`)).toEqual([{ n: 1 }]);
+    expect(await getEmployeePayslip(YESENOV, '2026-08', req)).toMatchObject({ viewed_at: '2026-12-03T11:05:07Z' });
+
+    await q(`DELETE FROM employee_payslip_views`);
+    const first = await markEmployeePayslipViewed(YESENOV, '2026-08');
+    expect(first).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    expect(await markEmployeePayslipViewed(YESENOV, '2026-08')).toBe(first);
+  });
+
+  it('просмотры: месяц — 1-е число; удаление сотрудника снимает его просмотры', async () => {
+    expect(await pgCode(`INSERT INTO employee_payslip_views (employee_id, month) VALUES (${YESENOV}, '2026-08-15')`)).toBe('23514');
+    await q(`INSERT INTO employees (id, full_name) VALUES (9003, 'Удаляемый')`);
+    await q(`INSERT INTO employee_payslip_views (employee_id, month) VALUES (9003, '2026-08-01')`);
+    await q(`DELETE FROM employees WHERE id = 9003`);
+    expect(await q(`SELECT 1 FROM employee_payslip_views WHERE employee_id = 9003`)).toHaveLength(0);
   });
 
   it('неизвестный месяц и неизвестный сотрудник — null (404)', async () => {

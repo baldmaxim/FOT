@@ -1,23 +1,30 @@
 /**
- * Расчётный лист в личном кабинете (миграция 353, правила — employee-payslip.rules.ts). Только чтение: ни расчёт бригад,
- * ни что-либо ещё здесь не фиксируется.
+ * Расчётный лист в личном кабинете (миграция 353, правила — employee-payslip.rules.ts). Сборка листка — только чтение:
+ * ни расчёт бригад, ни что-либо ещё здесь не фиксируется. Пишет только отметка первого просмотра (миграция 393), и то —
+ * отдельным вызовом из ЛК (markEmployeePayslipViewed), не при чтении.
  *
- * Месяц виден, только если он отмечен в employee_payslip_months (после загрузки и сверки) и у сотрудника есть данные:
+ * Сотрудник видит один месяц — последний отмеченный в employee_payslip_months (зарплатный отдел отмечает «оплаченный»
+ * месяц кнопкой в окне «Расчётные листы»; решение 03.12.2026), если сотрудник в нём есть:
  *  - '1c' — строки «Оплачено» месяца; дни — по закрытой основе табеля, иначе по живому табелю;
- *  - 'fot' — закрытая основа месяца; суммы — расчёт ФОТ без фиксации бригад (fixBrigades: false). Неполный расчёт —
- *    not_ready («Расчёт за месяц ещё не готов»).
- * Источник выбирает отметка месяца; в ответе его нет.
+ *  - 'fot' — период работы в месяце; суммы — расчёт ФОТ без фиксации бригад (fixBrigades: false). Не закрыта основа,
+ *    неполный расчёт, нет ни одной ведомости или месяц ГПХ — not_ready («Расчёт за месяц ещё не готов»), более ранние
+ *    месяцы не показываются. У ГПХ «Сумма» месяца на «Расчётах» — ведомости 1С, а не расчёт ФОТ (решение 01.12.2026):
+ *    итог и сальдо листка разошлись бы с «Остатком к выплате» (сверка октября 03.12: 7 человек с минусом до −173 781).
+ * Источник выбирает отметка месяца; в ответе его нет. Окно «Расчётные листы» собирает листок любого месяца тем же
+ * buildEmployeePayslip (неотмеченный месяц — как 'fot').
  */
-import { query, queryOne } from '../../config/postgres.js';
+import { execute, queryOne } from '../../config/postgres.js';
 import type { AuthenticatedRequest } from '../../types/index.js';
 import { fetchTimesheetDataForEmployees } from '../timesheet-export.service.js';
 import { getPayoutForEmployees } from './payroll-calc.service.js';
+import { gphMonths } from './payroll-calc-columns.service.js';
 import { loadEmployeePeriods, type IPayrollPeriod } from './payroll-employee-period.service.js';
 import { assembleMonthBasis, loadMonthBasisSources } from './payroll-month-basis.service.js';
 import { getPaidAmounts } from './payroll-paid.service.js';
 import { listEmployeePayouts1c } from './payroll-1c-payouts.service.js';
-import { splitWorkedDays } from './payroll-payslip.service.js';
-import type { IPayslipWorkedDays } from './payroll-payslip.rules.js';
+import { loadPayslipSchedules, splitWorkedDays } from './payroll-payslip.service.js';
+import { lastDayOfMonth, type IPayslipWorkedDays } from './payroll-payslip.rules.js';
+import { getTermsForPeriod } from './payroll-terms.service.js';
 import { getVacationBalance } from './payroll-vacation.service.js';
 import {
   buildPayslipFrom1c,
@@ -29,13 +36,23 @@ import {
 
 export type EmployeePayslipSource = '1c' | 'fot';
 
-interface IMarkedMonth {
+export interface IPayslipMonthMark {
   month: string;
   source: EmployeePayslipSource;
 }
 
-const loadMarkedMonths = async (): Promise<IMarkedMonth[]> => query<IMarkedMonth>(
-  `SELECT to_char(month, 'YYYY-MM') AS month, source FROM employee_payslip_months ORDER BY month DESC`,
+/** ISO UTC без зависимости от пояса сессии: «2026-12-03T11:05:00Z». */
+const VIEWED_AT_SQL = `to_char(viewed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
+
+/** Последний отмеченный месяц (его видят сотрудники); null — не отмечен ни один. */
+export const getPublishedPayslipMonth = async (): Promise<IPayslipMonthMark | null> => queryOne<IPayslipMonthMark>(
+  `SELECT to_char(month, 'YYYY-MM') AS month, source FROM employee_payslip_months ORDER BY month DESC LIMIT 1`,
+);
+
+/** Отметка месяца YYYY-MM; null — не отмечен. */
+export const getPayslipMonthMark = async (month: string): Promise<IPayslipMonthMark | null> => queryOne<IPayslipMonthMark>(
+  `SELECT to_char(month, 'YYYY-MM') AS month, source FROM employee_payslip_months WHERE month = ($1 || '-01')::date`,
+  [month],
 );
 
 /** Закрыт ли табель сотрудника за месяц целиком (основа закрытых подач покрывает его период). */
@@ -51,27 +68,37 @@ const loadClosedBasis = async (
     : null;
 };
 
-/** Месяцы листка сотрудника, новые первыми: отмеченные, по которым у него есть данные. */
-export const listEmployeePayslipMonths = async (employeeId: number): Promise<string[]> => {
-  const marked = await loadMarkedMonths();
-  if (marked.length === 0) return [];
-  const paidMonths = new Set((await query<{ month: string }>(
-    `SELECT DISTINCT to_char(month, 'YYYY-MM') AS month
-       FROM payroll_paid_amounts
-      WHERE employee_id = $1 AND month = ANY($2::date[])`,
-    [employeeId, marked.filter(item => item.source === '1c').map(item => `${item.month}-01`)],
-  )).map(row => row.month));
+/** Период работы в месяце; принят после месяца — периода нет (payslipPeriod дату приёма позже месяца не режет). */
+const loadPeriod = async (employeeId: number, month: string): Promise<IPayrollPeriod | null> => {
+  const { employees, periods } = await loadEmployeePeriods([employeeId], month);
+  const hireDate = employees.get(employeeId)?.hire_date ?? null;
+  if (hireDate && hireDate > lastDayOfMonth(month)) return null;
+  return periods.get(employeeId) ?? null;
+};
 
-  const result: string[] = [];
-  for (const { month, source } of marked) {
-    if (source === '1c') {
-      if (paidMonths.has(month)) result.push(month);
-      continue;
-    }
-    const period = (await loadEmployeePeriods([employeeId], month)).periods.get(employeeId);
-    if (period && await loadClosedBasis(employeeId, month, period)) result.push(month);
+/** Есть ли сотрудник в отмеченном месяце: у '1c' — строки «Оплачено», у 'fot' — период работы. */
+const hasMonthData = async (employeeId: number, mark: IPayslipMonthMark): Promise<boolean> => {
+  if (mark.source === '1c') {
+    const row = await queryOne<{ ok: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM payroll_paid_amounts WHERE employee_id = $1 AND month = ($2 || '-01')::date) AS ok`,
+      [employeeId, mark.month],
+    );
+    return row?.ok === true;
   }
-  return result;
+  return (await loadPeriod(employeeId, mark.month)) !== null;
+};
+
+/** Месяц листка сотрудника: последний отмеченный, если сотрудник в нём есть; иначе null. */
+export const getVisiblePayslipMonth = async (employeeId: number): Promise<IPayslipMonthMark | null> => {
+  const published = await getPublishedPayslipMonth();
+  if (!published) return null;
+  return (await hasMonthData(employeeId, published)) ? published : null;
+};
+
+/** Месяцы листка сотрудника (форма ответа прежняя — массив): не больше одного, видимого. */
+export const listEmployeePayslipMonths = async (employeeId: number): Promise<string[]> => {
+  const visible = await getVisiblePayslipMonth(employeeId);
+  return visible ? [visible.month] : [];
 };
 
 /** Отработанные дни месяца: закрытая основа табеля, иначе живой табель (уволенный в месяце — тоже, snapshot). */
@@ -99,26 +126,38 @@ const loadEmployeeName = async (
   [employeeId],
 );
 
+/** Первый просмотр листка сотрудником (ISO UTC); null — не открывал. */
+export const loadPayslipViewedAt = async (employeeId: number, month: string): Promise<string | null> => (
+  (await queryOne<{ viewed_at: string }>(
+    `SELECT ${VIEWED_AT_SQL} AS viewed_at
+       FROM employee_payslip_views WHERE employee_id = $1 AND month = ($2 || '-01')::date`,
+    [employeeId, month],
+  ))?.viewed_at ?? null
+);
+
+/** Месяц ГПХ — то же правило, что у «Суммы» «Расчётов» (gphMonths): месяц задевает версия условий с договором ГПХ. */
+const isGphMonth = async (employeeId: number, month: string): Promise<boolean> => {
+  const terms = await getTermsForPeriod([employeeId], `${month}-01`, lastDayOfMonth(month));
+  return gphMonths(terms.get(employeeId) ?? [], [month]).length > 0;
+};
+
 /**
- * Листок сотрудника за месяц YYYY-MM. null — месяца нет в его списке (не отмечен или данных нет).
+ * Листок сотрудника за месяц YYYY-MM без ворот видимости — для ЛК (после проверки месяца) и окна «Расчётные листы».
+ * null — сотрудника нет или в месяце его нет ('1c' — нет «Оплачено», 'fot' — нет периода работы).
  * req — только для сигнатуры расчёта ФОТ: с fixBrigades: false он ничего не пишет.
  */
-export const getEmployeePayslip = async (
+export const buildEmployeePayslip = async (
   employeeId: number,
   month: string,
+  source: EmployeePayslipSource,
   req: AuthenticatedRequest,
 ): Promise<EmployeePayslip | null> => {
-  const [marked, employee] = await Promise.all([
-    queryOne<{ source: EmployeePayslipSource }>(
-      `SELECT source FROM employee_payslip_months WHERE month = ($1 || '-01')::date`,
-      [month],
-    ),
-    loadEmployeeName(employeeId),
-  ]);
-  if (!marked || !employee) return null;
-  const period = (await loadEmployeePeriods([employeeId], month)).periods.get(employeeId) ?? null;
+  const employee = await loadEmployeeName(employeeId);
+  if (!employee) return null;
+  const period = await loadPeriod(employeeId, month);
 
-  if (marked.source === '1c') {
+  let payslip: EmployeePayslip;
+  if (source === '1c') {
     const [paid, payouts, workedDays] = await Promise.all([
       getPaidAmounts(employeeId, month, month),
       listEmployeePayouts1c(employeeId, month, month),
@@ -126,23 +165,55 @@ export const getEmployeePayslip = async (
     ]);
     if (paid.length === 0) return null;
     const header: IEmployeePayslipHeader = { month, ...employee, period, worked_days: workedDays };
-    return buildPayslipFrom1c(header, paid, payouts);
+    payslip = buildPayslipFrom1c(header, paid, payouts);
+  } else {
+    if (!period) return null;
+    const [closed, gph] = await Promise.all([loadClosedBasis(employeeId, month, period), isGphMonth(employeeId, month)]);
+    if (!closed || gph) return { state: 'not_ready', month };
+    const [calcs, payouts, schedules] = await Promise.all([
+      getPayoutForEmployees([employeeId], month, req, undefined, { fixBrigades: false }),
+      listEmployeePayouts1c(employeeId, month, month),
+      loadPayslipSchedules(employeeId, month),
+    ]);
+    const calc = calcs.get(employeeId);
+    if (!calc || calc.state !== 'closed' || !isFotCalcComplete(calc)) return { state: 'not_ready', month };
+    const header: IEmployeePayslipHeader = {
+      month,
+      ...employee,
+      period: { from: calc.period_from, to: calc.period_to },
+      worked_days: calc.worked_days,
+      schedules,
+    };
+    payslip = buildPayslipFromFot(header, calc, payouts);
   }
+  if (payslip.state !== 'ready') return payslip;
+  return { ...payslip, viewed_at: await loadPayslipViewedAt(employeeId, month) };
+};
 
-  if (!period || !(await loadClosedBasis(employeeId, month, period))) return null;
-  const [calcs, payouts] = await Promise.all([
-    getPayoutForEmployees([employeeId], month, req, undefined, { fixBrigades: false }),
-    listEmployeePayouts1c(employeeId, month, month),
-  ]);
-  const calc = calcs.get(employeeId);
-  if (!calc || calc.state !== 'closed' || !isFotCalcComplete(calc)) return { state: 'not_ready', month };
-  const header: IEmployeePayslipHeader = {
-    month,
-    ...employee,
-    period: { from: calc.period_from, to: calc.period_to },
-    worked_days: calc.worked_days,
-  };
-  return buildPayslipFromFot(header, calc, payouts);
+/** Листок в ЛК: только видимый месяц сотрудника, иначе null (404). */
+export const getEmployeePayslip = async (
+  employeeId: number,
+  month: string,
+  req: AuthenticatedRequest,
+): Promise<EmployeePayslip | null> => {
+  const visible = await getVisiblePayslipMonth(employeeId);
+  if (!visible || visible.month !== month) return null;
+  return buildEmployeePayslip(employeeId, month, visible.source, req);
+};
+
+/**
+ * Первый просмотр листка сотрудником — только видимый месяц; повтор время не меняет. null — месяц не его (404).
+ * Зовёт ЛК, когда показал готовый листок; окно «Расчётные листы» не зовёт.
+ */
+export const markEmployeePayslipViewed = async (employeeId: number, month: string): Promise<string | null> => {
+  const visible = await getVisiblePayslipMonth(employeeId);
+  if (!visible || visible.month !== month) return null;
+  await execute(
+    `INSERT INTO employee_payslip_views (employee_id, month) VALUES ($1, ($2 || '-01')::date)
+     ON CONFLICT (employee_id, month) DO NOTHING`,
+    [employeeId, month],
+  );
+  return loadPayslipViewedAt(employeeId, month);
 };
 
 export interface IEmployeeVacationLeft {

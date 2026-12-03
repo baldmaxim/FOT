@@ -58,7 +58,7 @@ const formatBrigadeNote = (brigade: { ktu: string; hours: number; fixed?: true }
  * «22 из 23 дн.», у почасовых — «25 дн. · 250 ч», у переработки — «2 вых. · 6 ч», у доли бригады — «КТУ 1,5 · 176 ч»;
  * дней нет — null.
  */
-export const calcLineDaysNote = (line: IPayrollCalcLine): string | null => {
+export const calcLineDaysNote = (line: Omit<IPayrollCalcLine, 'parts'>): string | null => {
   if (line.brigade) return formatBrigadeNote(line.brigade);
   if (line.code === 'overtime') {
     const parts = [
@@ -171,8 +171,20 @@ const dayMonth = (iso: string): string => `${iso.slice(8, 10)}.${iso.slice(5, 7)
 /** YYYY-MM-DD → ДД.ММ.ГГГГ. */
 const fullDate = (iso: string): string => `${dayMonth(iso)}.${iso.slice(0, 4)}`;
 
+/**
+ * Часть строки для формулы: у доли бригады отдел, ключ объекта и вес формуле не нужны — расчётный лист ЛК их не получает.
+ */
+export type PayrollFormulaPart =
+  | Exclude<PayrollCalcLinePart, { kind: 'brigade' }>
+  | Omit<Extract<PayrollCalcLinePart, { kind: 'brigade' }>, 'department_id' | 'object_key' | 'weight'>;
+
+/** Строка расчёта для формулы — та же IPayrollCalcLine или строка листка ЛК (части без служебных полей). */
+export interface IPayrollFormulaLine extends Omit<IPayrollCalcLine, 'parts'> {
+  parts?: PayrollFormulaPart[];
+}
+
 /** Одна строка формулы части; equals — дописать «= сумма» (частей у строки несколько). */
-const partFormula = (part: PayrollCalcLinePart, equals: boolean): string => {
+const partFormula = (part: PayrollFormulaPart, equals: boolean): string => {
   const tail = (amount: string | null): string => (equals && amount !== null ? ` = ${money(amount)}` : '');
   switch (part.kind) {
     case 'salary': {
@@ -256,7 +268,7 @@ const partFormula = (part: PayrollCalcLinePart, equals: boolean): string => {
  * «с 01.09 по 15.09: … = …»; выходы, добравшие норму, — «22 дн. = 20 раб. + 2 вых. (добор нормы)»; у отпускных и
  * больничных первой строкой — дни («9 дн.»), ниже — откуда сумма. Частей нет (старый бэкенд) — прежняя подпись дней.
  */
-export const calcLineFormula = (line: IPayrollCalcLine): string[] => {
+export const calcLineFormula = (line: IPayrollFormulaLine): string[] => {
   const parts = line.parts ?? [];
   if (parts.length === 0) {
     const note = calcLineDaysNote(line);

@@ -1,6 +1,7 @@
-import type { IEmployeePayslipLine, IEmployeePayslipPayout } from '../services/employeePayslipService';
+import type { IEmployeePayslipLine } from '../services/employeePayslipService';
+import type { PayrollCalcLineCode } from '../services/payrollService';
 import { pluralDays } from './dateCompact';
-import { formatDateShort } from './formatMoney';
+import { calcLineFormula } from './payrollCalc';
 import { PAYROLL_PAID_GROUPS } from './payrollPaid';
 
 /** Подписи статей — те же, что в карточке «Зарплаты»; доля бригады — своя. */
@@ -38,9 +39,42 @@ export const accruedTitle = (worked: { workday: number; dayoff: number } | null)
   return `Начислено за ${total} ${pluralDays(total)}`;
 };
 
-/** «Аванс от 05.10.26»; при двух ведомостях одного вида в один день — с номером документа. */
-export const payoutLabel = (payout: IEmployeePayslipPayout, all: readonly IEmployeePayslipPayout[]): string => {
-  const base = `${payout.payment_method} от ${formatDateShort(payout.doc_date)}`;
-  const twins = all.filter(item => item.payment_method === payout.payment_method && item.doc_date === payout.doc_date);
-  return twins.length > 1 ? `${base}, № ${payout.doc_number}` : base;
+const CALC_LINE_CODES = new Set<string>([
+  'contract', 'brigade', 'bonus', 'supplement', 'overtime', 'travel', 'housing', 'vacation', 'sick_leave',
+  'vacation_compensation', 'severance',
+] satisfies PayrollCalcLineCode[]);
+
+const isCalcLineCode = (code: string | null): code is PayrollCalcLineCode => code !== null && CALC_LINE_CODES.has(code);
+
+/**
+ * Расшифровка строки листка — как в окне «Расчётов»: «оклад 180 000,00 × 22 / 22 дн.», «ставка 2 730,00 × 22 / 22 дн.».
+ * Только у строк расчёта (у них есть части); у статей прошлых месяцев и удержаний — пусто.
+ */
+export const payslipLineFormula = (line: IEmployeePayslipLine): string[] => {
+  if (!line.parts || !isCalcLineCode(line.code)) return [];
+  return calcLineFormula({
+    code: line.code,
+    amount: line.amount,
+    days: line.days,
+    filled_dayoffs: line.filled_dayoffs,
+    parts: line.parts,
+  });
+};
+
+const viewedFormatter = new Intl.DateTimeFormat('ru-RU', {
+  timeZone: 'Europe/Moscow',
+  day: '2-digit',
+  month: '2-digit',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+
+/** Время просмотра по Москве: «2026-12-03T11:05:07Z» → «03.12.2026 в 14:05»; не разобралось — null. */
+export const formatPayslipViewedAt = (iso: string): string | null => {
+  const moment = new Date(iso);
+  if (Number.isNaN(moment.getTime())) return null;
+  const parts = viewedFormatter.formatToParts(moment);
+  const get = (type: Intl.DateTimeFormatPartTypes): string => parts.find(part => part.type === type)?.value ?? '';
+  return `${get('day')}.${get('month')}.${get('year')} в ${get('hour')}:${get('minute')}`;
 };

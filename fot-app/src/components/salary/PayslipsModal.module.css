@@ -1,0 +1,164 @@
+/*
+ * «Расчётные листы» на «Расчётах»: оверлей, шапка и тело — из PayrollModal.module.css, таблица — RegistryPanel,
+ * листок — EmployeePayslip (как в ЛК). Размер — как у «Ведомостей 1С»: на телефоне вся область, с 768px — 90%.
+ */
+.container {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-xl);
+  font-family: var(--font-primary);
+}
+
+/* Список — колонка: таблица занимает остаток высоты и прокручивается внутри (data-registry-fill). */
+.body {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Месяц и «Показать сотрудникам» над поиском таблицы; на узком экране — друг под другом. */
+.toolbar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+}
+
+.monthField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.monthLabel { font-size: 12px; color: var(--text-secondary); }
+
+.monthSelect {
+  box-sizing: border-box;
+  width: 200px;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 14px;
+}
+.monthSelect:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.publishBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.publishText {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color 150ms ease-out, background-color 150ms ease-out;
+}
+.button:hover:not(:disabled) { border-color: var(--text-tertiary); }
+.button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.button:disabled { opacity: 0.6; cursor: default; }
+.primary { border-color: var(--primary); background: var(--primary); color: #fff; }
+.primary:hover:not(:disabled) { border-color: var(--primary-hover); background: var(--primary-hover); }
+
+/* Листок сотрудника: «← К списку» и тот же листок, что в ЛК. */
+.detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 1100px;
+  margin: 0 auto;
+}
+
+.back {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 12px 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.back:hover { background: var(--surface-hover); }
+.back:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.hint,
+.note {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+
+.empty {
+  margin: 0;
+  padding: 28px 16px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-secondary);
+  font-size: 14px;
+  text-align: center;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  font-size: 14px;
+  color: var(--error);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .button { transition: none; }
+}
+
+@media (min-width: 768px) {
+  .container {
+    width: min(90vw, 100%);
+    height: min(90dvh, 100%);
+  }
+}

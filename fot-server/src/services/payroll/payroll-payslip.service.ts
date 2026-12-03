@@ -95,8 +95,11 @@ export interface IPayslipOptions {
   preliminary?: boolean;
 }
 
-/** Графики сотрудника по всем дням месяца — те же, по которым считается норма (назначение или по умолчанию). */
-const loadPayslipSchedules = async (employeeId: number, month: string): Promise<IPayslipSchedule[]> => {
+/**
+ * Графики сотрудника по всем дням месяца — те же, по которым считается норма (назначение или по умолчанию). Общие с
+ * расчётным листом ЛК (employee-payslip.service).
+ */
+export const loadPayslipSchedules = async (employeeId: number, month: string): Promise<IPayslipSchedule[]> => {
   const schedules = await resolveSchedulesForPeriod([{ id: employeeId }], `${month}-01`, lastDayOfMonth(month));
   return groupPayslipSchedules([...(schedules.get(employeeId) ?? new Map()).entries()].sort(([a], [b]) => a.localeCompare(b)));
 };

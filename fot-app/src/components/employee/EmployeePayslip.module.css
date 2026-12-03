@@ -126,6 +126,22 @@
   color: var(--text-primary);
 }
 
+/* «Итого» — отдельной строкой между «Удержано» и «Выплачено», с чертой сверху, как итог листка. */
+.netTable {
+  margin-top: 8px;
+}
+
+.netTable th,
+.netTable td {
+  border-top: 1px solid var(--border);
+}
+
+.viewed {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
 @media (min-width: 768px) {
   .sheet {
     padding: 14px 18px;

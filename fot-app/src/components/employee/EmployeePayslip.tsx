@@ -4,16 +4,18 @@ import type { IEmployeePayslipLine, IEmployeePayslipReady } from '../../services
 import {
   accruedTitle,
   formatPayslipAmount,
-  formatPayslipRate,
-  payoutLabel,
+  payslipLineFormula,
   payslipLineLabel,
 } from '../../utils/employeePayslip';
 import { formatDate } from '../../utils/formatMoney';
+import { formatPayslipSchedules } from '../../utils/payrollPayslip';
 import { formatMonthLabel } from '../../utils/timesheetApprovalPeriod';
 import styles from './EmployeePayslip.module.css';
 
 interface IEmployeePayslipProps {
   payslip: IEmployeePayslipReady;
+  /** Строка под сальдо: «Просмотрен 03.12.2026 в 14:05» (ЛК) или состояние просмотра (окно «Расчётные листы»). */
+  note?: string | null;
 }
 
 interface IRowProps {
@@ -26,7 +28,8 @@ const Row: FC<IRowProps> = ({ label, notes = [], amount }) => (
   <tr>
     <th scope="row">
       <span className={styles.kindName}>{label}</span>
-      {notes.map(note => <span key={note} className={styles.kindNote}>{note}</span>)}
+      {/* Ключ с индексом: у двух частей бывает одинаковый текст (две плановые доплаты с одной суммой и датами). */}
+      {notes.map((note, index) => <span key={`${index}-${note}`} className={styles.kindNote}>{note}</span>)}
     </th>
     <td className={styles.num}>{formatPayslipAmount(amount)}</td>
   </tr>
@@ -39,28 +42,16 @@ const TotalRow: FC<{ label: string; amount: string }> = ({ label, amount }) => (
   </tr>
 );
 
-/** Строка оклада: должность, у расчёта ФОТ — оклад/ставка по частям. */
-const contractNotes = (payslip: IEmployeePayslipReady): string[] => {
-  const multi = payslip.salary_parts.length > 1;
-  return payslip.salary_parts.map(part => {
-    const rate = part.calc_type === 'hourly'
-      ? `Ставка ${formatPayslipRate(part.amount)} ₽/ч`
-      : `Оклад ${formatPayslipRate(part.amount)} ₽`;
-    if (!multi) return rate;
-    const days = part.days === null ? '' : ` · ${part.days}\u00a0дн.`;
-    return `${rate} · ${formatDate(part.from)}–${formatDate(part.to)}${days}`;
-  });
-};
-
 const accrualLabel = (line: IEmployeePayslipLine, payslip: IEmployeePayslipReady): string => (
   line.code === 'contract' && payslip.position_name ? payslip.position_name : payslipLineLabel(line)
 );
 
 /**
- * Расчётный лист месяца в ЛК: как бумажный листок 1С, но компактно — «Начислено» слева, «Удержано/Выплачено» справа
- * (на телефоне — друг под другом). Источник сумм не показывается.
+ * Расчётный лист месяца в ЛК: как бумажный листок 1С, но компактно — «Начислено» с расшифровкой строк (как в окне
+ * «Расчётов») слева, «Удержано», «Итого» и «Выплачено» по видам справа (на телефоне — друг под другом), внизу сальдо.
+ * Источник сумм, номера и даты ведомостей не показываются. Тот же вид — в окне «Расчётные листы».
  */
-export const EmployeePayslip: FC<IEmployeePayslipProps> = ({ payslip }) => {
+export const EmployeePayslip: FC<IEmployeePayslipProps> = ({ payslip, note = null }) => {
   const worked = payslip.worked_days;
   const meta = [
     payslip.period_from && payslip.period_to
@@ -68,6 +59,7 @@ export const EmployeePayslip: FC<IEmployeePayslipProps> = ({ payslip }) => {
       : null,
     worked ? `отработано ${worked.workday}\u00a0раб., ${worked.dayoff}\u00a0вых.` : null,
   ].filter((item): item is string => item !== null);
+  const schedules = formatPayslipSchedules(payslip.schedules);
 
   return (
     <article className={styles.sheet} aria-label={`Расчётный лист за ${formatMonthLabel(payslip.month)}`}>
@@ -75,6 +67,7 @@ export const EmployeePayslip: FC<IEmployeePayslipProps> = ({ payslip }) => {
         <h2 className={styles.name}>{payslip.full_name}</h2>
         <span className={styles.month}>{formatMonthLabel(payslip.month)}</span>
       </header>
+      {schedules && <p className={styles.meta}>{schedules}</p>}
 
       <div className={styles.columns}>
         <section className={styles.block} aria-label="Начислено">
@@ -86,7 +79,7 @@ export const EmployeePayslip: FC<IEmployeePayslipProps> = ({ payslip }) => {
                 <Row
                   key={line.key}
                   label={accrualLabel(line, payslip)}
-                  notes={line.code === 'contract' ? contractNotes(payslip) : []}
+                  notes={payslipLineFormula(line)}
                   amount={line.amount}
                 />
               ))}
@@ -112,13 +105,19 @@ export const EmployeePayslip: FC<IEmployeePayslipProps> = ({ payslip }) => {
             </tfoot>
           </table>
 
+          <table className={`${styles.table} ${styles.netTable}`}>
+            <tfoot>
+              <TotalRow label="Итого" amount={payslip.net_total} />
+            </tfoot>
+          </table>
+
           {payslip.paid_total !== null && (
             <>
               <h3 className={styles.blockTitle}>Выплачено</h3>
               <table className={styles.table}>
                 <tbody>
                   {payslip.payouts.map(payout => (
-                    <Row key={payout.document_id} label={payoutLabel(payout, payslip.payouts)} amount={payout.amount} />
+                    <Row key={payout.payment_method} label={payout.payment_method} amount={payout.amount} />
                   ))}
                 </tbody>
                 <tfoot>
@@ -136,6 +135,7 @@ export const EmployeePayslip: FC<IEmployeePayslipProps> = ({ payslip }) => {
           <span className={styles.num}>{formatPayslipAmount(payslip.balance)}</span>
         </footer>
       )}
+      {note && <p className={styles.viewed}>{note}</p>}
     </article>
   );
 };

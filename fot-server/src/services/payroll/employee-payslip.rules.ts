@@ -1,17 +1,19 @@
 /**
  * Расчётный лист в личном кабинете (миграция 353) — чистые правила сборки листка из двух источников:
  *  - '1c' — статьи «Оплачено» (суммы 1С, payroll-paid.service), строка на статью, суммы как есть;
- *  - 'fot' — расчёт ФОТ по закрытому табелю (payroll-calc.service): строки calc.lines и удержания видов «Справочника».
+ *  - 'fot' — расчёт ФОТ по закрытому табелю (payroll-calc.service): строки calc.lines с расшифровкой (части — те, по
+ *    которым фронт пишет формулу, как в окне «Расчётов») и удержания видов «Справочника».
  * Источник на экране не показывается: оба дают один и тот же листок (код статьи — общий словарь «Оплачено»).
  *
- * Оклад/ставка в строке — только у расчёта ФОТ (сумма из него и посчитана). У месяца 1С оклада нет: 1С его не
- * передаёт, а условия ФОТ с ним расходятся (Есенов, август 2026: 1С 167 142,89 по двум окладам, в ФОТ — один).
+ * Выплаты — ведомости 1С за месяц начисления, в ЛК одной строкой на вид («Аванс — 55 000,50»): номеров и дат ведомостей
+ * сотрудник не видит (решение 03.12.2026), ведомости одного вида сложены.
  *
- * Выплаты — ведомости 1С за месяц начисления, по документу (у сотрудника бывает несколько строк одной ведомости и
- * две ведомости одного вида в один день). Сальдо = начислено − удержано − выплачено, только если ведомости есть:
- * без них сальдо было бы всем начисленным. Деньги — в целых копейках, NUMERIC-строки на выходе.
+ * Сальдо = итог − выплачено, за месяц: у месяца ФОТ итоги берутся из расчёта (calc.accrued/deducted/net) — то же число,
+ * что «Остаток к выплате» на «Расчётах». Месяц ФОТ без единой ведомости не «оплачен» — листок «ещё не готов» (иначе
+ * сальдо было бы всем начисленным). У месяца 1С сальдо — только при ведомостях. Деньги — в целых копейках, NUMERIC-строки
+ * на выходе.
  */
-import type { IPayrollCalcLine, IPayrollCalcResult } from './payroll-calc.rules.js';
+import type { IPayrollCalcLine, IPayrollCalcResult, PayrollCalcLinePart } from './payroll-calc.rules.js';
 import {
   PAYROLL_PAID_ACCRUAL_CODES,
   PAYROLL_PAID_DEDUCTION_CODES,
@@ -20,15 +22,31 @@ import {
   type PayrollPaidItemCode,
 } from './payroll-paid.service.js';
 import type { IEmployeePayout1c } from './payroll-1c-payouts.service.js';
-import type { IPayslipWorkedDays } from './payroll-payslip.rules.js';
+import type { IPayslipSchedule, IPayslipWorkedDays } from './payroll-payslip.rules.js';
 import { centsToAmount, toCents } from './payroll-summary.attribution.js';
 
-/** Строка листка: code — статья «Оплачено» или строки ФОТ (подпись на фронте); name — готовая подпись. */
+type BrigadePart = Extract<PayrollCalcLinePart, { kind: 'brigade' }>;
+
+/**
+ * Часть строки для формулы в ЛК: без служебных полей доли бригады (отдел, ключ объекта, вес) и без частей «начислено
+ * в 1С» / «ведомость № …» — в ЛК нет ни источника, ни номеров ведомостей.
+ */
+export type EmployeePayslipLinePart =
+  | Exclude<PayrollCalcLinePart, { kind: 'brigade' | 'paid_1c' | 'payout_1c' }>
+  | Omit<BrigadePart, 'department_id' | 'object_key' | 'weight'>;
+
+/**
+ * Строка листка: code — статья «Оплачено» или строки ФОТ (подпись на фронте); name — готовая подпись. У месяца ФОТ —
+ * расшифровка: дни, добор нормы и части (по ним фронт пишет «оклад 180 000,00 × 22 / 22 дн.»).
+ */
 export interface IEmployeePayslipLine {
   key: string;
   code: string | null;
   name: string | null;
   amount: string;
+  days?: { worked: number; norm: number | null };
+  filled_dayoffs?: number;
+  parts?: EmployeePayslipLinePart[];
 }
 
 /** Часть оклада ФОТ-месяца: оклад ₽/мес или ставка ₽/ч на своём периоде; days — отработанные дни части. */
@@ -40,11 +58,8 @@ export interface IEmployeePayslipSalaryPart {
   days: number | null;
 }
 
-/** Ведомость выплаты за месяц начисления — строки одного документа сложены. */
+/** Выплачено за месяц начисления одним видом («Аванс», «Зарплата за месяц»…): ведомости вида сложены. */
 export interface IEmployeePayslipPayout {
-  document_id: number;
-  doc_number: string;
-  doc_date: string;
   payment_method: string;
   amount: string;
 }
@@ -59,15 +74,22 @@ export interface IEmployeePayslipReady {
   period_to: string | null;
   /** null — дней по табелю нет: без «за N дней». */
   worked_days: IPayslipWorkedDays | null;
+  /** Графики месяца (справочно); у месяца 1С — пусто. */
+  schedules: IPayslipSchedule[];
+  /** Для фронта до 03.12.2026 (оклад/ставка под строкой); новый фронт пишет формулу по частям строки. */
   salary_parts: IEmployeePayslipSalaryPart[];
   accruals: IEmployeePayslipLine[];
   accrued_total: string;
   deductions: IEmployeePayslipLine[];
   deducted_total: string;
+  /** Итого = начислено − удержано. */
+  net_total: string;
   payouts: IEmployeePayslipPayout[];
-  /** null — ведомостей за месяц нет. */
+  /** null — ведомостей за месяц нет (только у месяца 1С). */
   paid_total: string | null;
   balance: string | null;
+  /** Первый просмотр сотрудником (ISO, UTC); null — ещё не открывал. Заполняет сервис. */
+  viewed_at: string | null;
 }
 
 export interface IEmployeePayslipNotReady {
@@ -83,28 +105,39 @@ export interface IEmployeePayslipHeader {
   position_name: string | null;
   period: { from: string; to: string } | null;
   worked_days: IPayslipWorkedDays | null;
+  schedules?: IPayslipSchedule[];
 }
 
 const sumCents = (amounts: readonly string[]): number => amounts.reduce((sum, amount) => sum + toCents(amount), 0);
 
-/** Ведомости по документу: сумма строк в копейках, по дате и номеру. */
+/** Вид выплаты в ЛК: ведомости бригады — одной подписью, без внутренних «к выдаче» / «на Л/С сверх 1С». */
+export const payslipPayoutKind = (paymentMethod: string): string => (
+  /^по ведомости бригады/i.test(paymentMethod.trim()) ? 'Ведомость бригады' : paymentMethod.trim()
+);
+
+/** Выплаты по виду: суммы ведомостей вида в копейках, порядок — по первой дате ведомости вида. */
 export const groupPayouts = (rows: readonly IEmployeePayout1c[]): IEmployeePayslipPayout[] => {
-  const byDocument = new Map<number, { doc: IEmployeePayout1c; cents: number }>();
+  const byKind = new Map<string, { firstDate: string; cents: number }>();
   for (const row of rows) {
-    const entry = byDocument.get(row.document_id);
-    if (entry) entry.cents += toCents(row.amount);
-    else byDocument.set(row.document_id, { doc: row, cents: toCents(row.amount) });
+    const kind = payslipPayoutKind(row.payment_method);
+    const entry = byKind.get(kind);
+    if (entry) {
+      entry.cents += toCents(row.amount);
+      if (row.doc_date < entry.firstDate) entry.firstDate = row.doc_date;
+    } else {
+      byKind.set(kind, { firstDate: row.doc_date, cents: toCents(row.amount) });
+    }
   }
-  return [...byDocument.values()]
-    .map(({ doc, cents }) => ({
-      document_id: doc.document_id,
-      doc_number: doc.doc_number,
-      doc_date: doc.doc_date,
-      payment_method: doc.payment_method,
-      amount: centsToAmount(cents),
-    }))
-    .sort((a, b) => a.doc_date.localeCompare(b.doc_date) || a.doc_number.localeCompare(b.doc_number));
+  return [...byKind.entries()]
+    .sort(([kindA, a], [kindB, b]) => a.firstDate.localeCompare(b.firstDate) || kindA.localeCompare(kindB))
+    .map(([kind, { cents }]) => ({ payment_method: kind, amount: centsToAmount(cents) }));
 };
+
+interface IPayslipTotals {
+  accruedCents: number;
+  deductedCents: number;
+  netCents: number;
+}
 
 /** Итоги, выплаты и сальдо — общий хвост обоих источников. */
 const finish = (
@@ -113,9 +146,8 @@ const finish = (
   accruals: IEmployeePayslipLine[],
   deductions: IEmployeePayslipLine[],
   payoutRows: readonly IEmployeePayout1c[],
+  totals: IPayslipTotals,
 ): IEmployeePayslipReady => {
-  const accruedCents = sumCents(accruals.map(line => line.amount));
-  const deductedCents = sumCents(deductions.map(line => line.amount));
   const payouts = groupPayouts(payoutRows);
   const paidCents = payouts.length > 0 ? sumCents(payouts.map(payout => payout.amount)) : null;
   return {
@@ -126,14 +158,17 @@ const finish = (
     period_from: header.period?.from ?? null,
     period_to: header.period?.to ?? null,
     worked_days: header.worked_days,
+    schedules: header.schedules ?? [],
     salary_parts: salaryParts,
     accruals,
-    accrued_total: centsToAmount(accruedCents),
+    accrued_total: centsToAmount(totals.accruedCents),
     deductions,
-    deducted_total: centsToAmount(deductedCents),
+    deducted_total: centsToAmount(totals.deductedCents),
+    net_total: centsToAmount(totals.netCents),
     payouts,
     paid_total: paidCents === null ? null : centsToAmount(paidCents),
-    balance: paidCents === null ? null : centsToAmount(accruedCents - deductedCents - paidCents),
+    balance: paidCents === null ? null : centsToAmount(totals.netCents - paidCents),
+    viewed_at: null,
   };
 };
 
@@ -156,13 +191,15 @@ export const buildPayslipFrom1c = (
     name: null,
     amount: centsToAmount(toCents(row.amount)),
   });
-  return finish(
-    header,
-    [],
-    rows.filter(row => ACCRUAL_SET.has(row.item)).map(toLine),
-    rows.filter(row => DEDUCTION_SET.has(row.item)).map(toLine),
-    payoutRows,
-  );
+  const accruals = rows.filter(row => ACCRUAL_SET.has(row.item)).map(toLine);
+  const deductions = rows.filter(row => DEDUCTION_SET.has(row.item)).map(toLine);
+  const accruedCents = sumCents(accruals.map(line => line.amount));
+  const deductedCents = sumCents(deductions.map(line => line.amount));
+  return finish(header, [], accruals, deductions, payoutRows, {
+    accruedCents,
+    deductedCents,
+    netCents: accruedCents - deductedCents,
+  });
 };
 
 /** Пропуски расчёта, при которых листок ФОТ неполон: нет отпускных/больничных/учебных из 1С. */
@@ -196,15 +233,43 @@ export const salaryPartsOf = (lines: readonly IPayrollCalcLine[]): IEmployeePays
   });
 };
 
-/** Листок месяца ФОТ: строки расчёта (нулевые не показываются) и удержания видов «Справочника». */
+/** Части строки для ЛК (белый список, см. EmployeePayslipLinePart). */
+export const payslipLineParts = (parts: readonly PayrollCalcLinePart[] | undefined): EmployeePayslipLinePart[] => (
+  (parts ?? []).flatMap((part): EmployeePayslipLinePart[] => {
+    if (part.kind === 'paid_1c' || part.kind === 'payout_1c') return [];
+    if (part.kind === 'brigade') {
+      const { department_id: _department, object_key: _objectKey, weight: _weight, ...rest } = part;
+      return [rest];
+    }
+    return [part];
+  })
+);
+
+/** Строка расчёта ФОТ → строка листка с расшифровкой. */
+const fotLine = (line: IPayrollCalcLine & { amount: string }): IEmployeePayslipLine => ({
+  key: line.code,
+  code: line.code,
+  name: null,
+  amount: centsToAmount(toCents(line.amount)),
+  ...(line.days ? { days: line.days } : {}),
+  ...(line.filled_dayoffs ? { filled_dayoffs: line.filled_dayoffs } : {}),
+  parts: payslipLineParts(line.parts),
+});
+
+/**
+ * Листок месяца ФОТ: строки расчёта (нулевые не показываются) и удержания видов «Справочника»; итоги — из расчёта.
+ * Ведомостей за месяц нет — not_ready: месяц не оплачен, а сальдо было бы всем начисленным (СМ ведомости в ФОТ не шлёт).
+ * Расчёт должен быть полным (isFotCalcComplete) — это проверяет сервис.
+ */
 export const buildPayslipFromFot = (
   header: IEmployeePayslipHeader,
   calc: IPayrollCalcResult,
   payoutRows: readonly IEmployeePayout1c[],
-): IEmployeePayslipReady => {
+): EmployeePayslip => {
+  if (payoutRows.length === 0 || calc.net === null) return { state: 'not_ready', month: header.month };
   const accruals = calc.lines
-    .filter(line => line.amount !== null && toCents(line.amount) !== 0)
-    .map(line => ({ key: line.code, code: line.code, name: null, amount: centsToAmount(toCents(line.amount!)) }));
+    .filter((line): line is IPayrollCalcLine & { amount: string } => line.amount !== null && toCents(line.amount) !== 0)
+    .map(fotLine);
   const deductions = calc.deductions
     .filter(item => toCents(item.amount) !== 0)
     .map(item => ({
@@ -213,5 +278,9 @@ export const buildPayslipFromFot = (
       name: item.kind,
       amount: centsToAmount(toCents(item.amount)),
     }));
-  return finish(header, salaryPartsOf(calc.lines), accruals, deductions, payoutRows);
+  return finish(header, salaryPartsOf(calc.lines), accruals, deductions, payoutRows, {
+    accruedCents: toCents(calc.accrued),
+    deductedCents: toCents(calc.deducted),
+    netCents: toCents(calc.net),
+  });
 };
