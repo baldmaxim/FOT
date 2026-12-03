@@ -780,6 +780,9 @@ describe.skipIf(!PG_URL)('payroll-1c-payouts.api — PostgreSQL', () => {
       .rejects.toThrow('1С присылала эту ведомость');
     await expect(removePayoutMissingIn1c({ documentId: d.id, expectedRevision: d.revision + 5, month: '2026-08', since: today, userId: null }))
       .rejects.toThrow('Ведомость изменилась');
+    // Без даты полной отправки месяца — нельзя.
+    await expect(removePayoutMissingIn1c({ documentId: d.id, expectedRevision: d.revision, month: '2026-08', since: null, userId: null }))
+      .rejects.toThrow('Укажите «Присланы с»');
     expect(await removePayoutMissingIn1c({ documentId: d.id, expectedRevision: d.revision, month: '2026-08', since: today, userId: null }))
       .toMatchObject({ action: 'removed', revision: d.revision + 1 });
     expect(await removePayoutMissingIn1c({ documentId: d.id, expectedRevision: d.revision, month: '2026-08', since: today, userId: null }))
@@ -804,5 +807,23 @@ describe.skipIf(!PG_URL)('payroll-1c-payouts.api — PostgreSQL', () => {
     expect((await receipts(RA)).at(-1)).toMatchObject({ kind: 'cancel', result: 'cancelled', version: 2, total: null });
     rec = await reconcilePayoutMonth({ month: '2026-08', since: today });
     expect(byGuid(rec.rows, RA)).toMatchObject({ status: 'ok', state_1c: 'cancel', state_fot: 'cancelled' });
+
+    // Ведомость бригады, которую 1С прислала под своим ГУИДом, — «уже загружена»: пара по номеру и дате, совпадает.
+    const RBR = 'c0c0c0c0-0000-4000-8000-0000000000b1';
+    const [brigade] = await sql(`INSERT INTO payroll_1c_payout_documents (doc_guid, doc_number, doc_date, period_month, payment_method,
+                 organization_inn, total_amount, content_hash, revision, origin, source)
+               VALUES ($1::uuid, '0000-012009', '2026-11-20', '2026-08-01', 'Премии', '7736255508', 50, $2, 1, 'brigade_sheet', 'brigade_sheet')
+               RETURNING id::int AS id`, ['c0c0c0c0-0000-4000-8000-0000000000b0', HASH]);
+    const [loaded] = await post(xml(xmlDoc({ guid: RBR, version: 1, number: '0000-012009', month: 8, method: 'Премии',
+      lines: [{ name: 'Иванов Иван', amount: '50.00', idFot: 1 }] })));
+    expect(loaded.action).toBe('already_loaded');
+    rec = await reconcilePayoutMonth({ month: '2026-08', since: today });
+    expect(byGuid(rec.rows, RBR)).toMatchObject({ status: 'ok', document_id: brigade.id, total_1c: '50.00', total_fot: '50.00' });
+    expect(rec.rows.filter(item => item.document_id === brigade.id)).toHaveLength(1);
+
+    // Прежний бэкенд после миграции 395 возвращает снятую, не трогая cancel_source, — CHECK его не роняет.
+    await sql(`UPDATE payroll_1c_payout_api_states SET state = 'active', api_hash = $2 WHERE doc_guid = $1::uuid`, [RA, HASH]);
+    expect((await sql('SELECT state, cancel_source FROM payroll_1c_payout_api_states WHERE doc_guid = $1::uuid', [RA]))[0])
+      .toEqual({ state: 'active', cancel_source: '1c' });
   });
 });

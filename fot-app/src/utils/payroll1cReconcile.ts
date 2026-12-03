@@ -63,39 +63,40 @@ const versionText = (row: IPayoutReconcileRow): string => {
   return `${row.version_1c ?? '—'} / ${row.version_fot ?? '—'}`;
 };
 
-/** Столбцы сверки: что прислала 1С (последняя присылка) против ФОТ. Сумма — строк ведомости. */
+/**
+ * Столбцы сверки: что прислала 1С (последняя присылка) против ФОТ. Сумма — строк ведомости. Ответ ФОТ на присылку — в
+ * пояснении и окне строки. Ширины — чтобы «Пояснение» на 1280 оставалось читаемым.
+ */
 export const RECONCILE_COLUMNS: ReadonlyArray<IRegistryColumn<IPayoutReconcileRow>> = [
-  { key: 'status', label: 'Статус', type: 'text', width: 150, nowrap: true,
+  { key: 'status', label: 'Статус', type: 'text', width: 130, nowrap: true,
     text: row => RECONCILE_STATUS_LABELS[row.status], sortValue: row => RECONCILE_STATUS_LABELS[row.status] },
-  { key: 'doc_date', label: 'Дата', type: 'text', width: 100, nowrap: true,
+  { key: 'doc_date', label: 'Дата', type: 'text', width: 95, nowrap: true,
     text: row => formatDate(row.doc_date), sortValue: row => row.doc_date },
-  { key: 'doc_number', label: 'Номер', type: 'text', width: 120, nowrap: true,
+  { key: 'doc_number', label: 'Номер', type: 'text', width: 115, nowrap: true,
     text: row => row.doc_number || '—', sortValue: row => row.doc_number },
-  { key: 'organization', label: 'Организация', type: 'text', width: 130, nowrap: true,
+  { key: 'organization', label: 'Организация', type: 'text', width: 100, nowrap: true,
     text: row => (row.organization_inn ? payoutOrganizationLabel(row.organization_inn) : '—'),
     sortValue: row => (row.organization_inn ? payoutOrganizationLabel(row.organization_inn) : null) },
-  { key: 'payment_method', label: 'Вид', type: 'text', width: 160,
+  { key: 'payment_method', label: 'Вид', type: 'text', width: 150,
     text: row => row.payment_method ?? '—', sortValue: row => row.payment_method },
-  { key: 'version', label: 'Версия', type: 'text', width: 110, nowrap: true,
+  { key: 'version', label: 'Версия', type: 'text', width: 90, nowrap: true,
     title: 'Версия 1С; разные — «1С / ФОТ»',
     text: versionText, sortValue: versionText },
-  { key: 'amount_1c', label: 'Сумма 1С', type: 'money', width: 140, nowrap: true, numeric: true,
+  { key: 'amount_1c', label: 'Сумма 1С', type: 'money', width: 125, nowrap: true, numeric: true,
     title: 'Сумма строк ведомости в последней присылке 1С',
     text: row => money(row.lines_amount_1c), sortValue: row => (row.lines_amount_1c === null ? null : toCents(row.lines_amount_1c)),
     exportValue: row => row.lines_amount_1c },
-  { key: 'amount_fot', label: 'Сумма ФОТ', type: 'money', width: 140, nowrap: true, numeric: true,
+  { key: 'amount_fot', label: 'Сумма ФОТ', type: 'money', width: 125, nowrap: true, numeric: true,
     title: 'Сумма строк ведомости в ФОТ (у снятой — 0)',
     text: row => money(row.lines_amount_fot), sortValue: row => (row.lines_amount_fot === null ? null : toCents(row.lines_amount_fot)),
     exportValue: row => row.lines_amount_fot },
-  { key: 'lines', label: 'Строк 1С / ФОТ', type: 'text', width: 150, nowrap: true,
+  { key: 'lines', label: 'Строк 1С / ФОТ', type: 'text', width: 110, nowrap: true,
     text: row => `${count(row.lines_1c)} / ${count(row.lines_fot)}`, sortValue: row => row.lines_fot ?? row.lines_1c },
   { key: 'note', label: 'Пояснение', type: 'text',
     text: row => row.note || '—', sortValue: row => row.note },
-  { key: 'received_at', label: 'Прислана', type: 'text', width: 140, nowrap: true,
+  { key: 'received_at', label: 'Прислана', type: 'text', width: 125, nowrap: true,
     title: 'Последняя присылка 1С (не проверка dry_run), МСК',
     text: row => formatMskDateTime(row.received_at), sortValue: row => row.received_at },
-  { key: 'result', label: 'Ответ ФОТ', type: 'text', width: 150, nowrap: true,
-    text: row => reconcileResultLabel(row.result), sortValue: row => reconcileResultLabel(row.result) },
 ];
 
 const TOTAL_LABEL = 'Итого';

@@ -4,12 +4,16 @@
 -- (POST /payroll/payouts, в том числе dry_run, 409 и 400, и POST /payroll/payouts/cancel). Ошибка разбора XML — одна
 -- строка без ведомости (doc_guid NULL). Пишется после транзакции приёма отдельным запросом: отклонённый пакет тоже
 -- оставляет след. По журналу «Сверка с 1С» сравнивает последнюю присылку каждой ведомости с тем, что лежит в ФОТ.
--- ФИО, суммы строк и тело XML не хранятся — только реквизиты, итог, число и сумма строк, отпечаток тела.
+-- ФИО, суммы строк, предупреждения по строкам и тело XML не хранятся — только реквизиты, итог, число и сумма строк,
+-- отпечаток тела; message — отказ или отличия ведомости (версия, итог, вид, месяц, число строк).
 --
 -- payroll_1c_payout_api_states.cancel_source — кто снял ведомость: 1c (отмена, пометка удаления, не проведена) или fot
--- («Снять — нет в 1С» в «Сверке с 1С»). Снятую в ФОТ 1С возвращает той же версией: значит, в 1С она есть.
+-- («Снять — нет в 1С» в «Сверке с 1С»). Снятую в ФОТ 1С возвращает той же версией: значит, в 1С она есть. Значение
+-- читается только у снятой (state = cancelled); CHECK без привязки к state — прежний бэкенд, пока работает после
+-- миграции, возвращает ведомость (restore, откат), не трогая колонку, и не должен падать.
 --
 -- ПРИМЕНЯТЬ ДО ДЕПЛОЯ БЭКЕНДА: новый бэкенд пишет cancel_source при каждом приёме — без колонки приём из 1С падает.
+-- Прежний бэкенд с миграцией работает (колонку не трогает).
 -- Повторный запуск безопасен. Откат — docs/rollbacks/395_payroll_1c_payout_api_receipts_rollback.sql.
 
 BEGIN;
@@ -37,8 +41,7 @@ CREATE TABLE IF NOT EXISTS payroll_1c_payout_api_receipts (
   lines_1c         INTEGER CHECK (lines_1c IS NULL OR lines_1c >= 0),
   lines_sum_1c     NUMERIC(12,2),
   result           TEXT NOT NULL CHECK (btrim(result) <> '' AND length(result) <= 50),
-  message          TEXT CHECK (message IS NULL OR length(message) <= 2000),
-  warnings         TEXT[] CHECK (warnings IS NULL OR cardinality(warnings) BETWEEN 1 AND 500)
+  message          TEXT CHECK (message IS NULL OR length(message) <= 2000)
 );
 
 CREATE INDEX IF NOT EXISTS payroll_1c_payout_api_receipts_guid_idx
@@ -63,10 +66,11 @@ ALTER TABLE payroll_1c_payout_api_states ADD COLUMN IF NOT EXISTS cancel_source 
 UPDATE payroll_1c_payout_api_states SET cancel_source = '1c' WHERE state = 'cancelled' AND cancel_source IS NULL;
 ALTER TABLE payroll_1c_payout_api_states DROP CONSTRAINT IF EXISTS payroll_1c_payout_api_states_cancel_source_check;
 ALTER TABLE payroll_1c_payout_api_states ADD CONSTRAINT payroll_1c_payout_api_states_cancel_source_check
-  CHECK (cancel_source IS NULL OR (cancel_source IN ('1c', 'fot') AND state = 'cancelled'));
+  CHECK (cancel_source IS NULL OR cancel_source IN ('1c', 'fot'));
 
 COMMENT ON COLUMN payroll_1c_payout_api_states.cancel_source IS
   'Кто снял ведомость: 1c — отмена, пометка удаления или не проведена в 1С; fot — «Снять — нет в 1С» в «Сверке с 1С» '
-  '(1С потом присылает её действующей той же версией — ведомость возвращается). NULL — действует.';
+  '(1С потом присылает её действующей той же версией — ведомость возвращается). Читается только у state = cancelled; '
+  'NULL у снятой — снята 1С.';
 
 COMMIT;

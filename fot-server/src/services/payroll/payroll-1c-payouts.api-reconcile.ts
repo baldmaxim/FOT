@@ -44,6 +44,7 @@ interface IReceiptRow {
 
 interface IDocRow {
   id: string; guid: string | null; doc_number: string; doc_date: string; period_month: string; organization_inn: string;
+  source_doc_number: string | null; source_doc_date: string | null; source_organization_inn: string | null;
   payment_method: string; origin: PayoutOrigin; revision: number; total_amount: string;
   st_version: string | null; st_state: 'active' | 'cancelled' | null; st_cancel_source: '1c' | 'fot' | null;
   lines: number; lines_amount: string; lines_1c: number; key_amount: string; key_unknown: number; added: number;
@@ -81,11 +82,15 @@ const loadReceipts = async (month: string, since: string | null): Promise<IRecon
   }));
 };
 
-/** Ведомости ФОТ месяца и присланные под другим месяцем (по ГУИДу); строки 1С — не добавленные в ФОТ. */
-const loadDocs = async (month: string, guids: readonly string[]): Promise<IReconcileFotDoc[]> => {
+/**
+ * Ведомости ФОТ месяца, присланные под другим месяцем (по ГУИДу) и ведомости не из API с номером и датой присланной
+ * (в том числе прежними, до правки 388); строки 1С — не добавленные в ФОТ.
+ */
+const loadDocs = async (month: string, receipts: readonly IReconcileReceipt[]): Promise<IReconcileFotDoc[]> => {
+  const numbered = receipts.filter(receipt => receipt.organizationInn && receipt.docNumber && receipt.docDate);
   const rows = await query<IDocRow>(
     `SELECT d.id, d.doc_guid::text AS guid, d.doc_number, d.doc_date::text AS doc_date, to_char(d.period_month, 'YYYY-MM') AS period_month,
-            d.organization_inn, d.payment_method, d.origin, d.revision, d.total_amount::text AS total_amount,
+            d.organization_inn, d.source_doc_number, d.source_doc_date::text AS source_doc_date, d.source_organization_inn, d.payment_method, d.origin, d.revision, d.total_amount::text AS total_amount,
             st.version::text AS st_version, st.state AS st_state, st.cancel_source AS st_cancel_source,
             agg.lines, agg.lines_amount, agg.lines_1c, agg.key_amount, agg.key_unknown, agg.added, agg.edited,
             (SELECT count(*) FROM payroll_1c_payout_to_pay_superseded s WHERE s.document_id = d.id)::int AS superseded
@@ -104,11 +109,18 @@ const loadDocs = async (month: string, guids: readonly string[]): Promise<IRecon
          CROSS JOIN LATERAL (SELECT (substring(l.line_key FROM $3::text))::bigint AS cents) k
          WHERE l.document_id = d.id
       ) agg
-      WHERE d.period_month = $1::date OR d.doc_guid = ANY($2::uuid[])`,
-    [`${month}-01`, guids, LINE_KEY_CENTS_RE],
+      WHERE d.period_month = $1::date OR d.doc_guid = ANY($2::uuid[])
+         OR (d.origin <> 'api' AND EXISTS (
+               SELECT 1 FROM unnest($4::text[], $5::text[], $6::date[]) AS q(inn, num, dt)
+                WHERE (d.organization_inn = q.inn AND d.doc_number = q.num AND d.doc_date = q.dt)
+                   OR (COALESCE(d.source_organization_inn, d.organization_inn) = q.inn AND d.source_doc_number = q.num
+                       AND d.source_doc_date = q.dt)))`,
+    [`${month}-01`, receipts.map(receipt => receipt.guid), LINE_KEY_CENTS_RE,
+      numbered.map(receipt => receipt.organizationInn), numbered.map(receipt => receipt.docNumber), numbered.map(receipt => receipt.docDate)],
   );
   return rows.map(row => ({
     id: Number(row.id), guid: row.guid, docNumber: row.doc_number, docDate: row.doc_date, periodMonth: row.period_month,
+    sourceDocNumber: row.source_doc_number, sourceDocDate: row.source_doc_date, sourceOrganizationInn: row.source_organization_inn,
     organizationInn: row.organization_inn, paymentMethod: row.payment_method, origin: row.origin, revision: Number(row.revision),
     apiState: stateOf(row.st_version, row.st_state, row.st_cancel_source),
     totalCents: cents(row.total_amount) ?? 0, lines: row.lines, linesCents: cents(row.lines_amount) ?? 0, lines1c: row.lines_1c,
@@ -142,7 +154,7 @@ export const reconcilePayoutMonth = async (input: { month: string; since: string
   const receipts = await loadReceipts(input.month, input.since);
   const guids = receipts.map(receipt => receipt.guid);
   const [docs, states, sentInns, parse] = await Promise.all([
-    loadDocs(input.month, guids),
+    loadDocs(input.month, receipts),
     loadStates(guids),
     loadSentOrganizations(input.month, input.since),
     query<{ count: number; last_at: string | null }>(

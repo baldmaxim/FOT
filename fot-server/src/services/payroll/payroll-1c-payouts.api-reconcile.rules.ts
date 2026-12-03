@@ -51,6 +51,10 @@ export interface IReconcileFotDoc {
   guid: string | null;
   docNumber: string;
   docDate: string;
+  /** Номер, дата и организация до правки в «Ведомостях 1С» (388) — по ним 1С находит ведомость не из API. */
+  sourceDocNumber?: string | null;
+  sourceDocDate?: string | null;
+  sourceOrganizationInn?: string | null;
   periodMonth: string;
   organizationInn: string;
   paymentMethod: string;
@@ -156,8 +160,11 @@ export const receiptDifferences = (
     differences.push(active1c ? 'в ФОТ нет ведомости' : `1С: ${STATE_1C_LABEL[state1c]}, в ФОТ отметки нет`);
     return differences;
   }
+  // Ведомость не из API (бригады, «ЗП к выплате», файл), которую 1С прислала под своим ГУИДом («уже загружена»): у неё
+  // нет версии API и свои строки — сравниваются состояние и итог, как при приёме.
+  const apiOwned = !doc || doc.origin === 'api';
   const versionFot = state?.version ?? null;
-  if (receipt.version !== null && versionFot !== receipt.version) {
+  if (apiOwned && receipt.version !== null && versionFot !== receipt.version) {
     differences.push(`версия: 1С ${receipt.version}, ФОТ ${versionFot ?? '— (не из API)'}`);
   }
   if (active1c !== (stateFot === 'active')) {
@@ -167,6 +174,7 @@ export const receiptDifferences = (
   if (receipt.totalCents !== null && receipt.totalCents !== doc.totalCents) {
     differences.push(`итог: 1С ${rubShow(receipt.totalCents)}, ФОТ ${rubShow(doc.totalCents)}`);
   }
+  if (!apiOwned) return differences;
   if (receipt.lines !== null && receipt.lines !== doc.lines1c) {
     differences.push(`строк: 1С ${receipt.lines}, ФОТ ${doc.lines1c}`);
   }
@@ -205,14 +213,15 @@ const rowOfReceipt = (
   const accepted = ACCEPTED_RESULTS.has(receipt.result);
   let status: PayoutReconcileStatus;
   let note: string;
-  if (differences.length === 0) {
+  // Отказ по ведомости не из API (файл, который 1С не смогла забрать) — не принята, даже если суммы те же: она не под API.
+  if (differences.length === 0 && (accepted || !doc || doc.origin === 'api')) {
     status = 'ok';
     note = accepted
       ? fotEditsNote(doc)
       : `последняя присылка не принята (${receipt.message ?? receipt.result}), но в ФОТ та же версия и суммы`;
   } else if (!accepted) {
     status = 'not_accepted';
-    note = `${receipt.message ?? receipt.result}; ${differences.join('; ')}`;
+    note = [receipt.message ?? receipt.result, ...differences].join('; ');
   } else {
     status = 'differs';
     note = differences.join('; ');
@@ -270,8 +279,13 @@ const rowOfFotOnly = (doc: IReconcileFotDoc, orgSent: boolean, since: string | n
   } else {
     status = 'missing_in_1c';
     note = `1С не присылала ${sinceText(since)}`;
-    removable = doc.origin === 'api' && doc.guid !== null && doc.apiState?.state === 'active';
-    if (!removable) note = `${note}; ведомость ${doc.origin === 'api' ? 'без ГУИДа 1С' : 'не из API'} — снять правкой в «Ведомостях 1С»`;
+    if (doc.origin !== 'api') {
+      note = `${note}; ведомость не из API — исправить в «Ведомостях 1С»`;
+    } else if (since === null) {
+      note = `${note}; снять «нет в 1С» — после полной отправки месяца из 1С, указав её дату в «Присланы с»`;
+    } else {
+      removable = doc.guid !== null && doc.apiState?.state === 'active';
+    }
   }
   return {
     status, note, guid: doc.guid, doc_number: doc.docNumber, doc_date: doc.docDate, period_month: doc.periodMonth, payment_method: doc.paymentMethod,
@@ -281,11 +295,14 @@ const rowOfFotOnly = (doc: IReconcileFotDoc, orgSent: boolean, since: string | n
   };
 };
 
-const numberKey = (inn: string | null, number: string | null, date: string | null): string => `${inn ?? ''}|${number ?? ''}|${date ?? ''}`;
+const numberKey = (inn: string | null | undefined, number: string | null | undefined, date: string | null | undefined): string => (
+  `${inn ?? ''}|${number ?? ''}|${date ?? ''}`
+);
 
 /**
- * Строки сверки. Пара присылки и ведомости — по ГУИДу, без него — по организации, номеру и дате (ведомость из файла,
- * которую 1С не смогла забрать). Состояние API по ГУИДу — у надгробий без ведомости.
+ * Строки сверки. Пара присылки и ведомости — по ГУИДу; нет такой — по организации, номеру и дате (и прежним, до правки
+ * 388) среди ведомостей не из API: бригады и «ЗП к выплате» («уже загружена»), файл, который 1С не смогла забрать.
+ * Состояние API по ГУИДу — у надгробий без ведомости.
  */
 export const buildPayoutReconcile = (input: {
   receipts: readonly IReconcileReceipt[];
@@ -297,14 +314,33 @@ export const buildPayoutReconcile = (input: {
   month: string;
 }): IPayoutReconcileRow[] => {
   const byGuid = new Map(input.docs.filter(doc => doc.guid !== null).map(doc => [doc.guid as string, doc]));
-  const byNumber = new Map(input.docs.filter(doc => doc.guid === null)
-    .map(doc => [numberKey(doc.organizationInn, doc.docNumber, doc.docDate), doc]));
+  const byNumber = new Map<string, IReconcileFotDoc>();
+  for (const doc of input.docs.filter(item => item.origin !== 'api')) {
+    if (doc.sourceDocNumber && doc.sourceDocDate) {
+      byNumber.set(numberKey(doc.sourceOrganizationInn ?? doc.organizationInn, doc.sourceDocNumber, doc.sourceDocDate), doc);
+    }
+    byNumber.set(numberKey(doc.organizationInn, doc.docNumber, doc.docDate), doc);
+  }
   const used = new Set<number>();
+  const paired = new Map<string, IReconcileFotDoc>();
+  for (const receipt of input.receipts) {
+    const doc = byGuid.get(receipt.guid);
+    if (doc && !used.has(doc.id)) {
+      used.add(doc.id);
+      paired.set(receipt.guid, doc);
+    }
+  }
+  for (const receipt of input.receipts) {
+    if (paired.has(receipt.guid) || receipt.kind === 'cancel') continue;
+    const doc = byNumber.get(numberKey(receipt.organizationInn, receipt.docNumber, receipt.docDate));
+    if (doc && !used.has(doc.id)) {
+      used.add(doc.id);
+      paired.set(receipt.guid, doc);
+    }
+  }
   const rows: IPayoutReconcileRow[] = [];
   for (const receipt of input.receipts) {
-    const found = byGuid.get(receipt.guid) ?? byNumber.get(numberKey(receipt.organizationInn, receipt.docNumber, receipt.docDate)) ?? null;
-    const doc = found && !used.has(found.id) ? found : null;
-    if (doc) used.add(doc.id);
+    const doc = paired.get(receipt.guid) ?? null;
     // Присылка про ведомость другого месяца (ведомость в ФОТ — тоже другого) — не в эту сверку.
     if (receipt.periodMonth !== null && receipt.periodMonth !== input.month && (!doc || doc.periodMonth !== input.month)) continue;
     const state = input.states.get(receipt.guid) ?? (doc?.apiState ?? null);

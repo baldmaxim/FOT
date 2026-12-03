@@ -84,12 +84,25 @@ describe('payroll-1c-payouts.api-reconcile.rules', () => {
     expect(byId.get(8)).toMatchObject({ status: 'missing_in_1c', removable: false });
     // Порядок: сначала то, что разобрать.
     expect(rows.map(row => row.status)).toEqual(['missing_in_1c', 'missing_in_1c', 'ok', 'removed', 'replaced', 'not_api', 'not_api']);
+    // Без даты «присланы с» снимать нельзя: неизвестно, отправила ли 1С месяц целиком.
+    const [noSince] = build([receipt({ guid: 'g2', docNumber: '102' })], [doc({ id: 3, guid: 'g3', docNumber: '103' })], null)
+      .filter(row => row.document_id === 3);
+    expect(noSince).toMatchObject({ status: 'missing_in_1c', removable: false, note: expect.stringContaining('«Присланы с»') });
   });
 
-  it('ведомость другого месяца без пары в этом месяце — не в сверку; пара по номеру, если ГУИДа нет', () => {
+  it('ведомость другого месяца без пары — не в сверку; пара по номеру и дате — только с ведомостью не из API', () => {
     expect(build([receipt({ periodMonth: '2026-11' })], [])).toEqual([]);
-    const [row] = build([receipt({ result: 'duplicate_conflict', message: 'номер и дата — у другой' })], [doc({ guid: null, origin: 'file', apiState: null })]);
+    const [row] = build([receipt({ result: 'duplicate_conflict', message: 'номер и дата — у другой' })],
+      [doc({ guid: 'gF', origin: 'file', apiState: null })]);
     expect(row).toMatchObject({ status: 'not_accepted', document_id: 1 });
+    // «Уже загружена»: ведомость бригады под своим ГУИДом — пара по номеру (и прежнему номеру до правки), без версии и строк.
+    const brigade = doc({ guid: 'gB', origin: 'brigade_sheet', apiState: null, lines: 5, lines1c: 5, linesCents: 150000 });
+    expect(build([receipt({ result: 'already_loaded' })], [brigade])).toMatchObject([{ status: 'ok', document_id: 1, version_fot: null }]);
+    const renamed = { ...brigade, docNumber: 'Б-101', sourceDocNumber: '101', sourceDocDate: '2026-11-05', sourceOrganizationInn: '7700000001' };
+    expect(build([receipt({ result: 'already_loaded' })], [renamed])).toMatchObject([{ status: 'ok', document_id: 1 }]);
+    // Тот же номер у ведомости API под другим ГУИДом — не пара: у неё своя строка.
+    const rows = build([receipt({ guid: 'g9', result: 'duplicate_conflict', message: 'под другим ГУИДом' })], [doc()]);
+    expect(rows.map(item => [item.guid, item.document_id, item.status])).toEqual([['g9', null, 'not_accepted'], ['g1', 1, 'missing_in_1c']]);
   });
 
   it('итог: 1С прислала N на сумму — в ФОТ N на сумму; «не по API» и заменённая — отдельно', () => {

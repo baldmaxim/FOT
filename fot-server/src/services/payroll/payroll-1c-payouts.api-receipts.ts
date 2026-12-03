@@ -1,8 +1,9 @@
 /**
  * Журнал приёма ведомостей 1С по API (миграция 395): что прислала 1С и что ответил ФОТ — по строке на ведомость каждого
  * запроса, в том числе dry_run, отклонённого пакета (409, 400) и отмены. Ошибка разбора XML — одна строка без ведомости.
- * Пишется после транзакции приёма отдельным запросом: сбой записи не меняет ответ 1С (лог и Sentry). ФИО, суммы строк и
- * тело XML не хранятся — реквизиты, итог, число и сумма строк, отпечаток тела. По журналу — «Сверка с 1С».
+ * Пишется после транзакции приёма отдельным запросом: сбой записи не меняет ответ 1С (лог и Sentry). ФИО, суммы строк,
+ * предупреждения по строкам (в них ФИО) и тело XML не хранятся — реквизиты, итог, число и сумма строк, отпечаток тела,
+ * отказ или отличия ведомости. По журналу — «Сверка с 1С».
  */
 import * as Sentry from '@sentry/node';
 
@@ -17,8 +18,6 @@ export const PAYOUT_RECEIPT_INVALID = 'invalid';
 export const PAYOUT_RECEIPT_ERROR = 'error';
 
 const MESSAGE_MAX = 2000;
-const WARNING_MAX = 1000;
-const WARNINGS_MAX = 500;
 
 /** Ведомость, как её прислала 1С. */
 export interface IPayoutReceiptDoc {
@@ -40,7 +39,6 @@ export interface IPayoutReceiptDoc {
 export interface IPayoutReceiptRow extends IPayoutReceiptDoc {
   result: string;
   message: string | null;
-  warnings: readonly string[];
 }
 
 export interface IPayoutReceiptRequest {
@@ -104,10 +102,10 @@ export const receiptRowsOfFailure = (docs: readonly IPayoutReceiptDoc[], failure
   const firstText = first?.message ? ` — ${firstDoc?.docNumber ? `№ ${firstDoc.docNumber}: ` : ''}${first.message}` : '';
   return docs.map(doc => {
     const cause = doc.idx === null ? undefined : causeByIndex.get(doc.idx);
-    if (cause) return { ...doc, result: cause.code ?? failure.code, message: clip(cause.message ?? failure.message, MESSAGE_MAX), warnings: [] };
-    if (failure.code === 'busy') return { ...doc, result: 'busy', message: clip(failure.message, MESSAGE_MAX), warnings: [] };
-    if (failure.status >= 500) return { ...doc, result: PAYOUT_RECEIPT_ERROR, message: clip(failure.message, MESSAGE_MAX), warnings: [] };
-    return { ...doc, result: PAYOUT_RECEIPT_REJECTED, message: clip(`пакет не принят: ${failure.message}${firstText}`, MESSAGE_MAX), warnings: [] };
+    if (cause) return { ...doc, result: cause.code ?? failure.code, message: clip(cause.message ?? failure.message, MESSAGE_MAX) };
+    if (failure.code === 'busy') return { ...doc, result: 'busy', message: clip(failure.message, MESSAGE_MAX) };
+    if (failure.status >= 500) return { ...doc, result: PAYOUT_RECEIPT_ERROR, message: clip(failure.message, MESSAGE_MAX) };
+    return { ...doc, result: PAYOUT_RECEIPT_REJECTED, message: clip(`пакет не принят: ${failure.message}${firstText}`, MESSAGE_MAX) };
   });
 };
 
@@ -115,17 +113,16 @@ export const receiptRowsOfFailure = (docs: readonly IPayoutReceiptDoc[], failure
 export const receiptRowOfInvalid = (message: string): IPayoutReceiptRow => ({
   idx: null, guid: null, docNumber: null, docDate: null, periodMonth: null, organizationInn: null, paymentMethod: null,
   version: null, inactiveReason: null, totalCents: null, lines: null, linesCents: null,
-  result: PAYOUT_RECEIPT_INVALID, message: clip(message, MESSAGE_MAX), warnings: [],
+  result: PAYOUT_RECEIPT_INVALID, message: clip(message, MESSAGE_MAX),
 });
 
-/** Принятая ведомость: действие ФОТ, отличия («уже загружена» и т. п.) и предупреждения из ответа 1С. */
+/** Принятая ведомость: действие ФОТ и отличия ведомости («уже загружена»: итог, вид, месяц, число строк). */
 export const receiptRowOfResult = (
-  doc: IPayoutReceiptDoc, result: { action: string; differences?: readonly string[]; warnings?: readonly string[] },
+  doc: IPayoutReceiptDoc, result: { action: string; differences?: readonly string[] },
 ): IPayoutReceiptRow => ({
   ...doc,
   result: result.action,
   message: clip((result.differences ?? []).join('; '), MESSAGE_MAX),
-  warnings: result.warnings ?? [],
 });
 
 /** Запись журнала приёма. Никогда не бросает: приём уже ответил 1С, журнал — вспомогательный. */
@@ -147,19 +144,17 @@ export const recordPayoutReceipts = async (request: IPayoutReceiptRequest): Prom
       lines_sum_1c: centsText(row.linesCents),
       result: clip(row.result, 50) ?? PAYOUT_RECEIPT_ERROR,
       message: row.message,
-      warnings: row.warnings.slice(0, WARNINGS_MAX).map(warning => clip(warning, WARNING_MAX)).filter((warning): warning is string => warning !== null),
     }));
     await query(
       `INSERT INTO payroll_1c_payout_api_receipts (request_id, data_api_key_id, kind, dry_run, http_status, error_code, body_sha256,
          idx, doc_guid, doc_number, doc_date, period_month, organization_inn, payment_method, version, inactive_reason, total_1c,
-         lines_1c, lines_sum_1c, result, message, warnings)
+         lines_1c, lines_sum_1c, result, message)
        SELECT $1::uuid, $2::uuid, $3, $4, $5, $6, $7,
               r.idx, r.doc_guid::uuid, r.doc_number, r.doc_date::date, r.period_month::date, r.organization_inn, r.payment_method,
-              r.version::bigint, r.inactive_reason, r.total_1c::numeric, r.lines_1c, r.lines_sum_1c::numeric, r.result, r.message,
-              CASE WHEN jsonb_array_length(r.warnings) > 0 THEN ARRAY(SELECT jsonb_array_elements_text(r.warnings)) END
+              r.version::bigint, r.inactive_reason, r.total_1c::numeric, r.lines_1c, r.lines_sum_1c::numeric, r.result, r.message
          FROM jsonb_to_recordset($8::jsonb) AS r(idx int, doc_guid text, doc_number text, doc_date text, period_month text,
               organization_inn text, payment_method text, version text, inactive_reason text, total_1c text, lines_1c int,
-              lines_sum_1c text, result text, message text, warnings jsonb)`,
+              lines_sum_1c text, result text, message text)`,
       [request.requestId, request.keyId, request.kind, request.dryRun, request.httpStatus, clip(request.errorCode, 100),
         request.bodySha, JSON.stringify(rows)],
     );
