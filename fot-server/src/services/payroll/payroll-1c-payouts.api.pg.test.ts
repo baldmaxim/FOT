@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 // правки ведомости API в обход API; dry-run и запись без версии; откат выгрузки; «занято»; журнал ведомостей и окно
 // сотрудника (одна ведомость — одна строка); ведомость из файла → под API (решения ФОТ, отмена, возврат, откат);
 // «ЗП к выплате» снимается и возвращается; правка в «Ведомостях 1С» (388) и версии из 1С. Сотрудники строк замоканы
-// (resolvePayoutApiLines — свой тест). Запускается только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД.
+// (resolvePayoutApiLines — свой тест). Журнал приёма и «Сверка с 1С» (395): что прислала 1С и что ответил ФОТ, та же
+// версия с новыми ID_FOT, «Снять — нет в 1С» и возврат. Запускается только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД.
 
 const PG_URL = process.env.FOT_TEST_PG_URL;
 const pg = vi.hoisted(() => ({ pool: null as import('pg').Pool | null }));
@@ -43,6 +44,8 @@ vi.mock('./payroll-1c-payouts.api-lines.js', () => ({
 import { applyPayoutsApi, cancelPayoutsApi, PayoutApiError } from './payroll-1c-payouts.api.service.js';
 import { addPayoutLine, editPayoutHeader, editPayoutLine } from './payroll-1c-payouts.edit.js';
 import { rollbackPayoutApiBatch } from './payroll-1c-payouts.api-rollback.js';
+import { removePayoutMissingIn1c } from './payroll-1c-payouts.api-missing.js';
+import { reconcilePayoutMonth } from './payroll-1c-payouts.api-reconcile.js';
 import { getPayoutJournalDoc, listPayoutJournal } from './payroll-1c-payouts.journal.js';
 import { parsePayout1cApiXml } from './payroll-1c-payouts.month-xml.js';
 import { listEmployeePayouts1c } from './payroll-1c-payouts.service.js';
@@ -94,7 +97,7 @@ const V1 = xmlDoc({ guid: G1, version: 1, comment: 'Аванс за ноябрь
 
 describe.skipIf(!PG_URL)('payroll-1c-payouts.api — PostgreSQL', () => {
   beforeAll(async () => {
-    await sql(`DROP TABLE IF EXISTS payroll_1c_payout_api_states, payroll_1c_payout_api_batches, payroll_1c_payout_imports,
+    await sql(`DROP TABLE IF EXISTS payroll_1c_payout_api_receipts, payroll_1c_payout_api_states, payroll_1c_payout_api_batches, payroll_1c_payout_imports,
                  payroll_1c_payout_lines, payroll_1c_payout_documents, employee_hr_profiles, employees, user_profiles,
                  data_api_keys, schema_migrations CASCADE`);
     await sql('CREATE TABLE employees (id int PRIMARY KEY)');
@@ -104,7 +107,7 @@ describe.skipIf(!PG_URL)('payroll-1c-payouts.api — PostgreSQL', () => {
     await sql('INSERT INTO employees VALUES (1), (2)');
     for (const name of ['328_payroll_1c_payouts.sql', '366_payroll_1c_payouts_sm_inn.sql', '367_payroll_payouts_brigade_sheet.sql',
       '379_payroll_1c_payouts_api.sql', '379_payroll_1c_payouts_api.sql', '388_payroll_1c_payouts_manual_edit.sql',
-      '389_payroll_1c_payout_lines_added.sql']) {
+      '389_payroll_1c_payout_lines_added.sql', '395_payroll_1c_payout_api_receipts.sql', '395_payroll_1c_payout_api_receipts.sql']) {
       await sql(read(name));
     }
   });
@@ -710,5 +713,96 @@ describe.skipIf(!PG_URL)('payroll-1c-payouts.api — PostgreSQL', () => {
     expect(await codeOf(post(xml(docM(6, POSTED), clash)))).toBe('duplicate_conflict');
     expect(await state(GM)).toEqual({ version: 5, state: 'cancelled', has_doc: true });
     expect(await paid(1)).toBe('70.00');
+  });
+
+  it('журнал приёма и «Сверка с 1С»: успех, dry-run, 409, 400, та же версия с ID_FOT, «Снять — нет в 1С», возврат, отмена', async () => {
+    const [RA, RB, RC, RD] = ['c0c0c0c0-0000-4000-8000-00000000000a', 'c0c0c0c0-0000-4000-8000-00000000000b',
+      'c0c0c0c0-0000-4000-8000-00000000000c', 'c0c0c0c0-0000-4000-8000-00000000000d'];
+    const dec = (guid: string, number: string, amount: string, over: { version?: number; idFot?: number; basis?: string } = {}) => xmlDoc({
+      guid, version: over.version ?? 1, number, month: 8, method: 'Зарплата за месяц',
+      lines: [{ name: 'Иванов Иван', amount, idFot: over.idFot, basis: over.basis }, { name: 'Пётр Неизвестный', amount: '1.00' }],
+    });
+    const receipts = async (guid: string | null) => sql(
+      `SELECT kind, dry_run, http_status, error_code, result, message, version::int AS version, total_1c::text AS total,
+              lines_1c, lines_sum_1c::text AS lines_sum, to_char(period_month, 'YYYY-MM') AS month, organization_inn
+         FROM payroll_1c_payout_api_receipts WHERE doc_guid IS NOT DISTINCT FROM $1::uuid ORDER BY id`, [guid]);
+    const docId = async (guid: string) => (await sql(
+      'SELECT id::int AS id, revision FROM payroll_1c_payout_documents WHERE doc_guid = $1::uuid', [guid]))[0] as { id: number; revision: number };
+    const byGuid = (rows: Array<{ guid: string | null }>, guid: string) => rows.find(row => row.guid === guid);
+
+    // Успех: по строке на ведомость — реквизиты, итог, строки и ответ ФОТ.
+    await post(xml(dec(RA, '0000-012001', '100.00'), dec(RB, '0000-012002', '200.00'), dec(RD, '0000-012004', '400.00')));
+    expect(await receipts(RA)).toEqual([{ kind: 'payouts', dry_run: false, http_status: 200, error_code: null, result: 'new', message: null,
+      version: 1, total: '101.00', lines_1c: 2, lines_sum: '101.00', month: '2026-08', organization_inn: '7736255508' }]);
+
+    // dry-run — тоже в журнале, с отметкой.
+    await post(xml(dec(RA, '0000-012001', '100.00')), true);
+    expect((await receipts(RA)).map(row => [row.dry_run, row.result])).toEqual([[false, 'new'], [true, 'unchanged']]);
+
+    // 409: у причины — её код, у остальных ведомостей пакета — «пакет не принят».
+    expect(await codeOf(post(xml(dec(RA, '0000-012001', '150.00'), dec(RC, '0000-012003', '300.00'))))).toBe('revision_conflict');
+    expect((await receipts(RA)).at(-1)).toMatchObject({ http_status: 409, error_code: 'revision_conflict', result: 'revision_conflict' });
+    expect((await receipts(RC)).at(-1)).toMatchObject({ http_status: 409, result: 'rejected', message: expect.stringContaining('пакет не принят') });
+
+    // 400: XML не разобран — одна строка без ведомости.
+    const invalidBefore = (await receipts(null)).length;
+    expect(await codeOf(post('<не xml'))).toMatch(/^other: /);
+    expect((await receipts(null)).slice(invalidBefore)).toMatchObject([{ http_status: 400, error_code: 'invalid_xml', result: 'invalid' }]);
+
+    // Та же версия, те же деньги, но с ID_FOT и основанием — замена, а не 409.
+    const [same] = await post(xml(dec(RA, '0000-012001', '100.00', { idFot: 1, basis: 'зарплата' })));
+    expect(same.action).toBe('replace');
+    expect((await lines(RA))[0]).toMatchObject({ employee_id: 1, basis: 'зарплата', amount: '100.00' });
+
+    // Сверка: A и B совпадают и с журналом, C не принята (в ФОТ её нет), D — тоже совпадает.
+    let rec = await reconcilePayoutMonth({ month: '2026-08', since: null });
+    expect(byGuid(rec.rows, RA)).toMatchObject({ status: 'ok', result: 'replace', version_1c: '1', version_fot: '1' });
+    expect(byGuid(rec.rows, RB)).toMatchObject({ status: 'ok', total_1c: '201.00', total_fot: '201.00', lines_1c: 2, lines_fot: 2 });
+    expect(byGuid(rec.rows, RC)).toMatchObject({ status: 'not_accepted', document_id: null });
+    expect(rec.summary).toMatchObject({ sent: 4, sent_amount: '1004.00', fot: 3, fot_amount: '703.00' });
+
+    // Правка суммы в «Ведомостях 1С» — расходится с 1С.
+    const b = await docId(RB);
+    await editPayoutLine({ documentId: b.id, lineNo: 2, expectedRevision: b.revision,
+      fields: { full_name_1c: 'Пётр Неизвестный', employee_id: null, month: '2026-08', amount: '2.00', basis: null }, userId: null });
+    rec = await reconcilePayoutMonth({ month: '2026-08', since: null });
+    expect(byGuid(rec.rows, RB)).toMatchObject({ status: 'differs', note: expect.stringContaining('исправлена в «Ведомостях 1С»') });
+
+    // D 1С присылала только «позавчера»; с сегодняшнего дня (МСК) прислала A, B — D «1С не прислала», снять можно.
+    await sql(`UPDATE payroll_1c_payout_api_receipts SET received_at = received_at - interval '2 days' WHERE doc_guid = $1::uuid`, [RD]);
+    const [{ today }] = await sql(`SELECT (now() AT TIME ZONE 'Europe/Moscow')::date::text AS today`);
+    rec = await reconcilePayoutMonth({ month: '2026-08', since: today });
+    expect(byGuid(rec.rows, RD)).toMatchObject({ status: 'missing_in_1c', removable: true });
+    const d = await docId(RD);
+    // A 1С присылала с этой даты — не снимается; ревизия не та — 409.
+    const a = await docId(RA);
+    await expect(removePayoutMissingIn1c({ documentId: a.id, expectedRevision: a.revision, month: '2026-08', since: today, userId: null }))
+      .rejects.toThrow('1С присылала эту ведомость');
+    await expect(removePayoutMissingIn1c({ documentId: d.id, expectedRevision: d.revision + 5, month: '2026-08', since: today, userId: null }))
+      .rejects.toThrow('Ведомость изменилась');
+    expect(await removePayoutMissingIn1c({ documentId: d.id, expectedRevision: d.revision, month: '2026-08', since: today, userId: null }))
+      .toMatchObject({ action: 'removed', revision: d.revision + 1 });
+    expect(await removePayoutMissingIn1c({ documentId: d.id, expectedRevision: d.revision, month: '2026-08', since: today, userId: null }))
+      .toMatchObject({ action: 'unchanged' });
+    expect(await lines(RD)).toEqual([]);
+    expect((await sql('SELECT state, cancel_source FROM payroll_1c_payout_api_states WHERE doc_guid = $1::uuid', [RD]))[0])
+      .toEqual({ state: 'cancelled', cancel_source: 'fot' });
+    rec = await reconcilePayoutMonth({ month: '2026-08', since: today });
+    expect(byGuid(rec.rows, RD)).toMatchObject({ status: 'removed', note: expect.stringContaining('снята в ФОТ') });
+    expect((await sql(`SELECT action, source_format FROM payroll_1c_payout_imports WHERE document_id = $1 ORDER BY id DESC LIMIT 1`, [d.id]))[0]).toEqual({ action: 'cancel', source_format: 'manual' });
+
+    // 1С прислала D той же версией — она в 1С есть: возврат, состояние действует, сверка — совпадает.
+    expect((await post(xml(dec(RD, '0000-012004', '400.00'))))[0].action).toBe('restore');
+    expect((await lines(RD)).map(line => line.amount)).toEqual(['400.00', '1.00']);
+    expect((await sql('SELECT state, cancel_source FROM payroll_1c_payout_api_states WHERE doc_guid = $1::uuid', [RD]))[0])
+      .toEqual({ state: 'active', cancel_source: null });
+    rec = await reconcilePayoutMonth({ month: '2026-08', since: today });
+    expect(byGuid(rec.rows, RD)).toMatchObject({ status: 'ok' });
+
+    // Отмена из 1С — в журнале kind cancel; сверка: отменена в 1С и снята в ФОТ — совпадает.
+    await cancel([{ guid: RA, version: 2 }]);
+    expect((await receipts(RA)).at(-1)).toMatchObject({ kind: 'cancel', result: 'cancelled', version: 2, total: null });
+    rec = await reconcilePayoutMonth({ month: '2026-08', since: today });
+    expect(byGuid(rec.rows, RA)).toMatchObject({ status: 'ok', state_1c: 'cancel', state_fot: 'cancelled' });
   });
 });

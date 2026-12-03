@@ -1,6 +1,6 @@
 import { useId, useMemo, useState, type FC } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { X } from 'lucide-react';
+import { ListChecks, X } from 'lucide-react';
 
 import {
   PAYOUTS_1C_KEYS,
@@ -22,6 +22,7 @@ import { RegistryPanel } from '../ui/registry/RegistryPanel';
 import type { IRegistryRowTone } from '../ui/registry/RegistryTable';
 import { Payroll1cDocumentModal } from './Payroll1cDocumentModal';
 import { Payroll1cHeaderForm } from './Payroll1cHeaderForm';
+import { Payroll1cReconcileModal } from './Payroll1cReconcileModal';
 import modal from './PayrollModal.module.css';
 import styles from './Payroll1cJournal.module.css';
 
@@ -53,6 +54,7 @@ const canEditDoc = (doc: IPayoutJournalListDoc): boolean => !isCancelledPayout(d
  * «Расчёты» → «Ведомости 1С»: все ведомости выплаты за выбранные месяцы, как журнал 1С (весь штат — кнопку видит только
  * он). Поиск — по номеру и ФИО строк, фильтры у столбцов (вид, период, организация, состояние), «Экспорт» — видимые
  * строки. Отменённые в 1С — бледнее, в «Итого» не входят. Клик по ведомости — её строки; ✎ (canEdit) — шапка ведомости.
+ * «Сверка с 1С» — что 1С прислала по API за месяц против ведомостей ФОТ (миграция 395).
  */
 export const Payroll1cJournalModal: FC<IPayroll1cJournalModalProps> = ({
   initialMonths, monthOptions, canEdit = false, onClose, onOpenEmployee,
@@ -62,6 +64,7 @@ export const Payroll1cJournalModal: FC<IPayroll1cJournalModalProps> = ({
   const [filterOpen, setFilterOpen] = useState(false);
   const [opened, setOpened] = useState<IPayoutJournalListDoc | null>(null);
   const [editing, setEditing] = useState<IPayoutJournalListDoc | null>(null);
+  const [reconciling, setReconciling] = useState(false);
   const query = useQuery({
     queryKey: PAYOUTS_1C_KEYS.journal(months),
     queryFn: ({ signal }) => payroll1cPayoutsService.journal(months, signal),
@@ -91,7 +94,7 @@ export const Payroll1cJournalModal: FC<IPayroll1cJournalModalProps> = ({
       onClose={onClose}
       overlayClassName={modal.overlay}
       containerClassName={styles.container}
-      closeOnEscape={!filterOpen && opened === null && editing === null}
+      closeOnEscape={!filterOpen && opened === null && editing === null && !reconciling}
       aria-labelledby={titleId}
     >
       {({ requestClose }) => (
@@ -135,6 +138,7 @@ export const Payroll1cJournalModal: FC<IPayroll1cJournalModalProps> = ({
               canEditRow={canEditDoc}
               raisedFilters
               onFilterOpenChange={setFilterOpen}
+              toolbarAction={{ label: 'Сверка с 1С', icon: ListChecks, onClick: () => setReconciling(true) }}
             />
           </div>
 
@@ -148,6 +152,15 @@ export const Payroll1cJournalModal: FC<IPayroll1cJournalModalProps> = ({
             />
           )}
           {editing && <Payroll1cHeaderForm doc={editing} methodOptions={methodOptions} onClose={() => setEditing(null)} />}
+          {reconciling && (
+            <Payroll1cReconcileModal
+              initialMonth={[...months].sort().at(-1) ?? monthOptions.at(-1) ?? ''}
+              monthOptions={monthOptions}
+              methodOptions={methodOptions}
+              onClose={() => setReconciling(false)}
+              onOpenEmployee={onOpenEmployee}
+            />
+          )}
         </>
       )}
     </ModalShell>

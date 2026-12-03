@@ -1,0 +1,132 @@
+/*
+ * «Сверка с 1С» (миграция 395): месяц и «присланы с», вывод по месяцу над таблицей, статус в ячейке и окно строки.
+ * Окно — PayrollRegistryModal, таблица — RegistryPanel.
+ */
+
+/* Месяц и «присланы с» — в строку, на узком экране переносятся. */
+.controls {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 150px;
+  min-width: 0;
+  max-width: 220px;
+}
+
+.label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+/* MonthSelect — как поле: 44px и 16px на телефоне (без автозума Safari). */
+.monthInput.monthInput {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 16px;
+}
+/* DateInput — своя рамка; во всю ширину поля, 44px. */
+.dateInput.dateInput {
+  box-sizing: border-box;
+  width: 100%;
+  height: 44px;
+}
+.dateInput :global(.date-input) { font-size: 16px; }
+.dateInput :global(.date-input-calendar-btn) { width: 44px; height: 44px; }
+
+.linkButton {
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--primary);
+  font-family: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.linkButton:hover { text-decoration: underline; }
+.linkButton:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+
+/* Вывод: сходится ли месяц, сколько прислала 1С и сколько в ФОТ. */
+.summary {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+
+.verdict,
+.summaryLine,
+.summaryWarn {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.verdict { font-size: 14px; font-weight: 600; color: var(--warning); }
+.verdict[data-ok='true'] { color: var(--success); }
+.summaryLine { color: var(--text-secondary); }
+.summaryWarn { color: var(--warning); }
+
+/* Статус в ячейке и в окне строки: совпадает — зелёный, разобрать — предупреждение, прочее — приглушённый. */
+.status,
+.rowStatus {
+  font-weight: 500;
+  color: var(--text-muted);
+}
+.status[data-status='ok'],
+.rowStatus[data-status='ok'] { color: var(--success); }
+.status[data-status='not_accepted'],
+.status[data-status='differs'],
+.status[data-status='missing_in_1c'],
+.rowStatus[data-status='not_accepted'],
+.rowStatus[data-status='differs'],
+.rowStatus[data-status='missing_in_1c'] { color: var(--warning); }
+
+.rowStatus { margin: 0; font-size: 15px; }
+
+/* 1С против ФОТ в окне строки. */
+.compare {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.compare th,
+.compare td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.compare thead th {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.compare tbody th {
+  width: 34%;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.compare td { color: var(--text-primary); font-variant-numeric: tabular-nums; }

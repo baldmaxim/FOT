@@ -133,6 +133,73 @@ export interface IPayoutEmployeeOption {
   eligible: boolean;
 }
 
+/**
+ * «Сверка с 1С» (миграция 395): статус ведомости — совпадает; не принята (последняя присылка отклонена); расходится;
+ * «1С не прислала» с даты «присланы с»; снята (отменой 1С или «нет в 1С»); «ЗП к выплате» заменена API; не по API.
+ */
+export type PayoutReconcileStatus = 'ok' | 'not_accepted' | 'differs' | 'missing_in_1c' | 'removed' | 'replaced' | 'not_api';
+
+/** Строка сверки: последняя присылка 1С против ведомости ФОТ. Деньги — рубли строкой. */
+export interface IPayoutReconcileRow {
+  status: PayoutReconcileStatus;
+  note: string;
+  guid: string | null;
+  doc_number: string;
+  doc_date: string | null;
+  /** Период регистрации YYYY-MM. */
+  period_month: string | null;
+  payment_method: string | null;
+  organization_inn: string | null;
+  version_1c: string | null;
+  version_fot: string | null;
+  /** active, deletion_mark, unposted, cancel; null — 1С не присылала. */
+  state_1c: string | null;
+  state_fot: 'active' | 'cancelled' | null;
+  total_1c: string | null;
+  total_fot: string | null;
+  lines_1c: number | null;
+  lines_fot: number | null;
+  lines_amount_1c: string | null;
+  lines_amount_fot: string | null;
+  received_at: string | null;
+  /** Ответ ФОТ на последнюю присылку: new, replace, unchanged… или отказ. */
+  result: string | null;
+  document_id: number | null;
+  revision: number | null;
+  origin: PayoutOrigin | null;
+  /** «Снять — нет в 1С» доступно (кнопку видит ещё и правка). */
+  removable: boolean;
+}
+
+export interface IPayoutReconcileSummary {
+  sent: number;
+  sent_amount: string;
+  sent_inactive: number;
+  fot: number;
+  fot_amount: string;
+  not_api: number;
+  not_api_amount: string;
+  statuses: Record<PayoutReconcileStatus, number>;
+  parse_errors: number;
+  last_parse_error_at: string | null;
+  last_received_at: string | null;
+}
+
+export interface IPayoutReconcile {
+  month: string;
+  since: string | null;
+  summary: IPayoutReconcileSummary;
+  rows: IPayoutReconcileRow[];
+  /** «Снять — нет в 1С»: правка «Расчётов» и весь штат. */
+  can_edit: boolean;
+}
+
+export interface IPayoutRemoveMissingResult {
+  action: 'removed' | 'unchanged';
+  revision: number;
+  warnings: string[];
+}
+
 interface IApiResponse<T> { success: boolean; data: T }
 
 export const PAYOUTS_1C_KEYS = {
@@ -141,6 +208,7 @@ export const PAYOUTS_1C_KEYS = {
   journal: (months: readonly string[]) => ['payroll-1c-payouts', 'journal', months.join(',')] as const,
   journalDoc: (id: number) => ['payroll-1c-payouts', 'journal-doc', id] as const,
   employee: (employeeId: number, from: string, to: string) => ['payroll-1c-payouts', 'employee', employeeId, from, to] as const,
+  reconcile: (month: string, since: string) => ['payroll-1c-payouts', 'reconcile', month, since] as const,
 };
 
 export const payroll1cPayoutsService = {
@@ -168,6 +236,27 @@ export const payroll1cPayoutsService = {
       body: JSON.stringify(table),
       timeoutMs: 120_000,
     }),
+
+  /** «Сверка с 1С» за месяц (YYYY-MM); since — «присланы с» (YYYY-MM-DD), '' — весь журнал приёма. */
+  reconcile: async (month: string, since: string, signal?: AbortSignal): Promise<IPayoutReconcile> => {
+    const search = new URLSearchParams({ month, ...(since ? { since } : {}) });
+    return (await apiClient.get<IApiResponse<IPayoutReconcile>>(`/payroll/1c-payouts/reconcile?${search.toString()}`, { signal })).data;
+  },
+
+  /** xlsx сверки ровно как на экране. */
+  exportReconcile: async (table: ITableExportSnapshot): Promise<{ blob: Blob; filename: string }> =>
+    apiClient.download('/payroll/1c-payouts/reconcile/export', table.file_name, {
+      method: 'POST',
+      body: JSON.stringify(table),
+      timeoutMs: 120_000,
+    }),
+
+  /** «Снять — нет в 1С»: ревизия, месяц и «присланы с» — как в сверке, которую видел пользователь. */
+  removeMissing: async (id: number, expectedRevision: number, month: string, since: string): Promise<IPayoutRemoveMissingResult> =>
+    (await apiClient.post<IApiResponse<IPayoutRemoveMissingResult>>(
+      `/payroll/1c-payouts/documents/${id}/remove-missing`,
+      { expected_revision: expectedRevision, month, since: since || null },
+    )).data,
 
   /** Месяцы ведомостей в банк у штата в охвате (YYYY-MM, по возрастанию) — для выбора месяцев «Расчётов». */
   months: async (signal?: AbortSignal): Promise<string[]> =>

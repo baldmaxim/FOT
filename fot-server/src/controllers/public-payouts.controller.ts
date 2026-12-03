@@ -37,17 +37,27 @@ const allowed = (req: Request, res: Response): boolean => {
   return true;
 };
 
+/** Текст ошибки для «Лога запросов» админки: причина и первая ведомость-причина. */
+const logText = (message: string, details: ReadonlyArray<{ message?: string }>): string => {
+  const first = details.find(detail => typeof detail.message === 'string')?.message;
+  const text = first ? `${message}: ${first}${details.length > 1 ? ` (и ещё ${details.length - 1})` : ''}` : message;
+  return text.length > 1000 ? `${text.slice(0, 999)}…` : text;
+};
+
 const sendError = (res: Response, err: unknown, where: string): void => {
   if (err instanceof Payout1cParseError) {
+    res.locals.dataApiError = logText(err.message, []);
     fail(res, 400, err.message, 'invalid_xml', { retryable: false, errors: [] });
     return;
   }
   if (err instanceof PayoutApiError) {
+    res.locals.dataApiError = logText(err.message, err.details as ReadonlyArray<{ message?: string }>);
     if (err.code === 'busy') res.setHeader('Retry-After', String(BUSY_RETRY_AFTER_SECONDS));
     fail(res, err.status, err.message, err.code, { retryable: err.retryable, errors: err.details });
     return;
   }
   console.error(`publicPayouts.${where} error:`, err instanceof Error ? err.message : err);
+  res.locals.dataApiError = 'Ошибка сервера';
   fail(res, 500, 'Ошибка сервера', 'internal_error', { retryable: true });
 };
 

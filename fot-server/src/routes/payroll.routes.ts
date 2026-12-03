@@ -10,6 +10,7 @@ import {
   requireTeamSalaryAccess,
 } from '../middleware/brigadeOutputAccess.js';
 import { payroll1cPayoutsController } from '../controllers/payroll-1c-payouts.controller.js';
+import { payroll1cPayoutsReconcileController } from '../controllers/payroll-1c-payouts-reconcile.controller.js';
 import { payrollCardExportController } from '../controllers/payroll-card-export.controller.js';
 import { payrollCompensationStopsController } from '../controllers/payroll-compensation-stops.controller.js';
 import { deductionSubkindsController } from '../controllers/deduction-subkinds.controller.js';
@@ -190,12 +191,15 @@ router.get('/1c-payouts/months', paymentsView, payroll1cPayoutsController.months
 router.get('/1c-payouts/documents', paymentsView, payroll1cPayoutsController.journal);
 router.get('/1c-payouts/documents/:id', paymentsView, payroll1cPayoutsController.journalDoc);
 router.post('/1c-payouts/documents/export', paymentsView, payroll1cPayoutsController.exportJournal);
+router.get('/1c-payouts/reconcile', paymentsView, payroll1cPayoutsReconcileController.reconcile);
+router.post('/1c-payouts/reconcile/export', paymentsView, payroll1cPayoutsReconcileController.exportReconcile);
 // Правка ведомости в журнале (388) — ещё и весь штат (canEditPayouts1c в контроллере).
 router.get('/1c-payouts/employees', paymentsEdit, payroll1cPayoutsController.searchEmployees);
 router.patch('/1c-payouts/documents/:id', paymentsEdit, payroll1cPayoutsController.editHeader);
 router.patch('/1c-payouts/documents/:id/lines/:lineNo', paymentsEdit, payroll1cPayoutsController.editLine);
 router.post('/1c-payouts/documents/:id/lines', paymentsEdit, payroll1cPayoutsController.addLine);
 router.delete('/1c-payouts/documents/:id/lines/:lineNo', paymentsEdit, payroll1cPayoutsController.deleteLine);
+router.post('/1c-payouts/documents/:id/remove-missing', paymentsEdit, payroll1cPayoutsReconcileController.removeMissing);
 
 // «К выплате» (391): 1С получает положительный остаток только отправленных. Отметки видит журнал ведомостей, отправляет и
 // снимает правка ведомостей — весь штат (canViewPayouts1cJournal / canEditPayouts1c в контроллере).

@@ -158,7 +158,7 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
     await sql(`INSERT INTO skud_objects VALUES ($1, 'ЖК Север', 'Север корпус 2')`, [OBJ]);
     for (const name of ['328_payroll_1c_payouts.sql', '366_payroll_1c_payouts_sm_inn.sql', '367_payroll_payouts_brigade_sheet.sql',
       '379_payroll_1c_payouts_api.sql', '388_payroll_1c_payouts_manual_edit.sql', '389_payroll_1c_payout_lines_added.sql',
-      '391_payroll_remainder_approvals.sql']) {
+      '391_payroll_remainder_approvals.sql', '395_payroll_1c_payout_api_receipts.sql']) {
       await sql(read(name));
     }
 

@@ -49,11 +49,14 @@ const restoreState = async (client: PoolClient, guid: string, state: Record<stri
     return;
   }
   await client.query(
-    `INSERT INTO payroll_1c_payout_api_states (doc_guid, version, state, api_hash, document_id, data_api_key_id, updated_at)
-     VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid, now())
+    `INSERT INTO payroll_1c_payout_api_states (doc_guid, version, state, api_hash, document_id, data_api_key_id, cancel_source, updated_at)
+     VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid, $7, now())
      ON CONFLICT (doc_guid) DO UPDATE SET version = EXCLUDED.version, state = EXCLUDED.state, api_hash = EXCLUDED.api_hash,
-       document_id = EXCLUDED.document_id, data_api_key_id = EXCLUDED.data_api_key_id, updated_at = now()`,
-    [guid, state.version, state.state, state.api_hash, state.document_id, state.data_api_key_id ?? null],
+       document_id = EXCLUDED.document_id, data_api_key_id = EXCLUDED.data_api_key_id, cancel_source = EXCLUDED.cancel_source,
+       updated_at = now()`,
+    // Снимок до 395 источника не знает: снятая — 1С.
+    [guid, state.version, state.state, state.api_hash, state.document_id, state.data_api_key_id ?? null,
+      state.state === 'cancelled' ? state.cancel_source ?? '1c' : null],
   );
 };
 

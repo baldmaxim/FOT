@@ -40,6 +40,20 @@ describe('payroll-1c-payouts.api.rules', () => {
     expect(post(active(3), null, 'h2')).toEqual({ kind: 'apply', action: 'replace' });
   });
 
+  it('приём той же версии: деньги те же (новые ID_FOT, основание) — замена; деньги другие — 409; снятая в ФОТ — возврат', () => {
+    const post = (state: Parameters<typeof decidePayoutPost>[0]['state'], apiHash: string, contentHash: string | undefined,
+      byGuid: IStoredPayoutDoc | null = apiDoc({ contentHash: 'c1' })) => decidePayoutPost({ state, version: 3, apiHash, byGuid, byNumber: null, contentHash });
+    expect(post(active(3), 'h2', 'c1')).toEqual({ kind: 'apply', action: 'replace' });
+    expect(post(active(3), 'h2', 'c2')).toMatchObject({ kind: 'conflict', code: 'revision_conflict' });
+    expect(post(active(3), 'h2', undefined)).toMatchObject({ kind: 'conflict', code: 'revision_conflict' });
+    expect(post(active(3), 'h1', 'c2')).toEqual({ kind: 'skip', action: 'unchanged' });
+    // Снята отменой 1С этой версией — не оживает; снята в ФОТ «нет в 1С» — 1С прислала её, значит есть: возврат.
+    expect(post({ ...cancelled(3), cancelSource: '1c' }, 'h1', 'c1', apiDoc({ lines: 0, contentHash: 'c1' }))).toEqual({ kind: 'skip', action: 'stale' });
+    expect(post(cancelled(3), 'h1', 'c1', apiDoc({ lines: 0, contentHash: 'c1' }))).toEqual({ kind: 'skip', action: 'stale' });
+    expect(post({ ...cancelled(3), cancelSource: 'fot' }, 'h1', 'c1', apiDoc({ lines: 0, contentHash: 'c1' }))).toEqual({ kind: 'apply', action: 'restore' });
+    expect(post({ ...cancelled(3), cancelSource: 'fot' }, 'h2', 'c2', apiDoc({ lines: 0, contentHash: 'c1' }))).toEqual({ kind: 'apply', action: 'restore' });
+  });
+
   it('приём: ведомость из файла — под API (adopt) по ГУИДу и по номеру; бригады и «ЗП к выплате» — «чужие»; тот же номер из API — конфликт', () => {
     const file = apiDoc({ origin: 'file' });
     expect(decidePayoutPost({ state: undefined, version: 1, apiHash: 'h', byGuid: file, byNumber: null }))

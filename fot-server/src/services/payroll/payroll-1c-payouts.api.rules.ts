@@ -34,6 +34,8 @@ export interface IPayoutApiState {
   state: 'active' | 'cancelled';
   apiHash: string | null;
   documentId: number | null;
+  /** Кто снял (миграция 395): 1c — отмена, пометка, не проведена; fot — «Снять — нет в 1С». Нет — 1c. */
+  cancelSource?: '1c' | 'fot' | null;
 }
 
 /** Ведомость в ФОТ с тем же ГУИДом или «организация + номер + дата». */
@@ -45,6 +47,8 @@ export interface IStoredPayoutDoc {
   paymentMethod: string;
   periodMonth: string;
   lines: number;
+  /** Денежный хеш (content_hash): ГУИД, №, дата, месяц, вид, итог, ключи строк. */
+  contentHash?: string;
 }
 
 /** Хеш содержимого для версии: деньги (content_hash кнопки), месяц, комментарий, ID_FOT, код физлица и основание строк. */
@@ -67,6 +71,12 @@ export type PayoutPostDecision =
 /**
  * Что сделать с пришедшей ведомостью. version = null — только проверка (dry_run): считается новее сохранённой.
  * byGuid — ведомость с этим ГУИДом; byNumber — с теми же организацией, номером и датой под другим ГУИДом.
+ * contentHash — денежный хеш пришедшей (ГУИД, №, дата, месяц, вид, итог, ключи строк).
+ *
+ * Та же версия (решение пользователя 03.12.2026):
+ *  - деньги те же, другое только ID_FOT, код физлица, основание или комментарий (1С дополнила справочник) — замена,
+ *    не конфликт: иначе повтор месяца с ID_FOT отклонялся бы целиком;
+ *  - ведомость снята в ФОТ («Снять — нет в 1С») — 1С прислала её действующей, значит, в 1С она есть: возврат.
  */
 export const decidePayoutPost = (input: {
   state: IPayoutApiState | undefined;
@@ -74,14 +84,21 @@ export const decidePayoutPost = (input: {
   apiHash: string;
   byGuid: IStoredPayoutDoc | null;
   byNumber: IStoredPayoutDoc | null;
+  contentHash?: string;
 }): PayoutPostDecision => {
-  const { state, version, apiHash, byGuid, byNumber } = input;
+  const { state, version, apiHash, byGuid, byNumber, contentHash } = input;
   if (state && version !== null) {
     if (version < state.version) return { kind: 'skip', action: 'stale' };
     if (version === state.version) {
-      if (state.state === 'cancelled') return { kind: 'skip', action: 'stale' };
-      if (state.apiHash === apiHash) return { kind: 'skip', action: 'unchanged' };
-      return { kind: 'conflict', code: 'revision_conflict', message: `версия ${version} уже принята с другим содержимым` };
+      if (state.state === 'cancelled') {
+        // Снятая в ФОТ — дальше, к возврату (restore); снятая 1С этой версией — не оживает.
+        if (state.cancelSource !== 'fot') return { kind: 'skip', action: 'stale' };
+      } else if (state.apiHash === apiHash) {
+        return { kind: 'skip', action: 'unchanged' };
+      } else if (contentHash === undefined || byGuid?.contentHash !== contentHash) {
+        return { kind: 'conflict', code: 'revision_conflict', message: `версия ${version} уже принята с другим содержимым` };
+      }
+      // Деньги те же — дальше, к замене (replace): обновятся ID_FOT, код физлица, основание, комментарий.
     }
   }
   // ГУИД — у одной ведомости ФОТ, номер и дата — у другой: запись нарушила бы уникальность — конфликт, ничего не пишется.

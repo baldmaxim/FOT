@@ -42,9 +42,12 @@ export const payoutDocLockKeys = (docs: ReadonlyArray<Pick<IPayoutApiDocument, '
 );
 
 export const loadApiStates = async (client: PoolClient, guids: readonly string[]): Promise<Map<string, IPayoutApiState & { raw: Record<string, unknown> }>> => {
-  const found = await rowsOf<{ doc_guid: string; version: string; state: 'active' | 'cancelled'; api_hash: string | null; document_id: string | null }>(
+  const found = await rowsOf<{
+    doc_guid: string; version: string; state: 'active' | 'cancelled'; api_hash: string | null; document_id: string | null;
+    cancel_source: '1c' | 'fot' | null;
+  }>(
     client,
-    `SELECT doc_guid::text AS doc_guid, version, state, api_hash, document_id, data_api_key_id::text AS data_api_key_id
+    `SELECT doc_guid::text AS doc_guid, version, state, api_hash, document_id, data_api_key_id::text AS data_api_key_id, cancel_source
        FROM payroll_1c_payout_api_states WHERE doc_guid = ANY($1::uuid[]) FOR UPDATE`,
     [guids],
   );
@@ -53,31 +56,36 @@ export const loadApiStates = async (client: PoolClient, guids: readonly string[]
     state: row.state,
     apiHash: row.api_hash,
     documentId: row.document_id === null ? null : Number(row.document_id),
+    cancelSource: row.cancel_source,
     raw: row as unknown as Record<string, unknown>,
   }]));
 };
 
+/** Состояние API ведомости. Снятая — с источником (миграция 395): по умолчанию 1С; у действующей источника нет. */
 export const saveApiState = async (client: PoolClient, input: {
   guid: string; version: number; state: 'active' | 'cancelled'; apiHash: string | null; documentId: number | null; keyId: string | null;
+  cancelSource?: '1c' | 'fot';
 }): Promise<void> => {
   await client.query(
-    `INSERT INTO payroll_1c_payout_api_states (doc_guid, version, state, api_hash, document_id, data_api_key_id, updated_at)
-     VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid, now())
+    `INSERT INTO payroll_1c_payout_api_states (doc_guid, version, state, api_hash, document_id, data_api_key_id, cancel_source, updated_at)
+     VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid, $7, now())
      ON CONFLICT (doc_guid) DO UPDATE SET version = EXCLUDED.version, state = EXCLUDED.state, api_hash = EXCLUDED.api_hash,
-       document_id = EXCLUDED.document_id, data_api_key_id = EXCLUDED.data_api_key_id, updated_at = now()`,
-    [input.guid, input.version, input.state, input.apiHash, input.documentId, input.keyId],
+       document_id = EXCLUDED.document_id, data_api_key_id = EXCLUDED.data_api_key_id, cancel_source = EXCLUDED.cancel_source,
+       updated_at = now()`,
+    [input.guid, input.version, input.state, input.apiHash, input.documentId, input.keyId,
+      input.state === 'cancelled' ? input.cancelSource ?? '1c' : null],
   );
 };
 
 const STORED_DOC_SQL = `
   SELECT d.id, d.doc_guid::text AS guid, d.origin, d.total_amount::text AS total_amount, d.payment_method,
-         d.period_month::text AS period_month, d.organization_inn, d.doc_number, d.doc_date::text AS doc_date,
+         d.period_month::text AS period_month, d.organization_inn, d.doc_number, d.doc_date::text AS doc_date, d.content_hash,
          (SELECT count(*)::int FROM payroll_1c_payout_lines l WHERE l.document_id = d.id) AS lines
     FROM payroll_1c_payout_documents d`;
 
 interface IStoredDocRow {
   id: string; guid: string; origin: string; total_amount: string; payment_method: string; period_month: string;
-  organization_inn: string; doc_number: string; doc_date: string; lines: number;
+  organization_inn: string; doc_number: string; doc_date: string; content_hash: string; lines: number;
 }
 
 const toStored = (row: IStoredDocRow): IStoredPayoutDoc => ({
@@ -88,6 +96,7 @@ const toStored = (row: IStoredDocRow): IStoredPayoutDoc => ({
   paymentMethod: row.payment_method,
   periodMonth: row.period_month,
   lines: Number(row.lines),
+  contentHash: row.content_hash,
 });
 
 /** Ведомости по ГУИДу (под блокировкой строк). */

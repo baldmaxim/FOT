@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextFunction, Request, Response } from 'express';
 
-// Контракт ведомостей выплаты по API: право ключа, тип тела, dry_run, ошибки сервиса (busy с Retry-After, конфликт),
+// Контракт ведомостей выплаты по API: право ключа, тип тела, dry_run, ошибки сервиса (busy с Retry-After, конфликт, текст для лога),
 // разбор отмены, 413. Сервис замокан — запись проверяет payroll-1c-payouts.api.pg.test.ts.
 
 const { applyPayoutsApi, cancelPayoutsApi } = vi.hoisted(() => ({ applyPayoutsApi: vi.fn(), cancelPayoutsApi: vi.fn() }));
@@ -25,12 +25,12 @@ const makeReq = (input: { allow?: boolean; withKey?: boolean; type?: string; bod
 }) as unknown as Request;
 const makeRes = () => {
   const response = {
-    statusCode: 200, payload: null as unknown, headers: {} as Record<string, string>,
+    statusCode: 200, payload: null as unknown, headers: {} as Record<string, string>, locals: {} as Record<string, unknown>,
     setHeader(name: string, value: string) { this.headers[name] = value; return this; },
     status(code: number) { this.statusCode = code; return this; },
     json(body: unknown) { this.payload = body; return this; },
   };
-  return response as unknown as Response & { statusCode: number; payload: any; headers: Record<string, string> };
+  return response as unknown as Response & { statusCode: number; payload: any; headers: Record<string, string>; locals: Record<string, unknown> };
 };
 const xmlBody = Buffer.from('<зп_документы_31/>', 'utf8');
 
@@ -85,6 +85,9 @@ describe('public-payouts.controller', () => {
     const conflict = makeRes();
     await publicPayoutsController.post(makeReq({ body: xmlBody }), conflict);
     expect(conflict.payload).toMatchObject({ code: 'duplicate_conflict', retryable: false, errors: [{ guid: G, message: 'итог' }] });
+    // Текст отказа — в «Лог запросов» админки: причина и первая ведомость-причина.
+    expect(invalid.locals.dataApiError).toBe('Документ 1: нет «Док_Номер»');
+    expect(conflict.locals.dataApiError).toBe('не приняты: итог');
   });
 
   it('отмена: разбор тела, повтор ГУИДа, ответ', async () => {

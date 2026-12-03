@@ -25,11 +25,11 @@ import {
   payoutApiHash,
   planFotAmounts,
   type IFotLineDecision,
-  type IPayoutApiState,
   type IStoredPayoutDoc,
   type PayoutApiAction,
   type PayoutApiCancelAction,
 } from './payroll-1c-payouts.api.rules.js';
+import { cancelDoc, finishBatch, insertBatch, stateRow, type IBatchChange } from './payroll-1c-payouts.api-cancel.js';
 import { resolvePayoutApiLines, type IPayoutApiLineTarget } from './payroll-1c-payouts.api-lines.js';
 import {
   applyFotAmounts,
@@ -48,7 +48,18 @@ import {
   tryPayoutLocks,
   writeApiJournal,
 } from './payroll-1c-payouts.api.store.js';
+import {
+  receiptCancelDocOf,
+  receiptDocOf,
+  receiptRowOfInvalid,
+  receiptRowOfResult,
+  receiptRowsOfFailure,
+  recordPayoutReceipts,
+  type IPayoutReceiptDoc,
+  type IPayoutReceiptFailure,
+} from './payroll-1c-payouts.api-receipts.js';
 import { parsePayout1cApiXml, type IPayoutApiDocument, type PayoutInactiveReason } from './payroll-1c-payouts.month-xml.js';
+import { Payout1cParseError } from './payroll-1c-payouts.parser.js';
 import { ADDED_RESOLUTION } from './payroll-1c-payouts.edit.rules.js';
 import { reconcileToPayLines, toPayWarning, type IToPayChange } from './payroll-1c-payouts.to-pay.js';
 
@@ -89,25 +100,12 @@ export interface IPayoutApiDocResult {
   found?: boolean;
 }
 
-/** Снимок одной ведомости в выгрузке: что было до и стало после — для отката. */
-interface IBatchChange {
-  guid: string;
-  document_id: number | null;
-  action: string;
-  before: { state: Record<string, unknown> | null; document: Record<string, unknown> | null; lines: Array<Record<string, unknown>> };
-  after: { version: number; state: 'active' | 'cancelled'; api_hash: string | null; revision: number | null };
-}
-
 const sha256 = (value: string): string => createHash('sha256').update(value, 'utf8').digest('hex');
 
 const begin = async (client: PoolClient): Promise<void> => {
   await client.query('BEGIN');
   await client.query("SET LOCAL fot.payout_writer = 'api'");
 };
-
-const stateRow = (state: (IPayoutApiState & { raw: Record<string, unknown> }) | undefined): Record<string, unknown> | null => (
-  state ? state.raw : null
-);
 
 const resultOf = (doc: IPayoutApiDocument, action: PayoutApiAction, targets: readonly IPayoutApiLineTarget[] | null,
   differences: string[] = [], extraWarnings: readonly string[] = []): IPayoutApiDocResult => {
@@ -145,18 +143,6 @@ const attachToPayWarnings = <T extends { guid: string; warnings: string[] }>(res
     const target = results.find(result => result.guid === change.byGuid) ?? results[0];
     target?.warnings.push(toPayWarning(change));
   }
-};
-
-const insertBatch = async (client: PoolClient, input: { batchId: string; kind: 'payouts' | 'cancel'; keyId: string | null; bodySha: string }) => {
-  await client.query(
-    `INSERT INTO payroll_1c_payout_api_batches (batch_id, kind, data_api_key_id, body_sha256, changes)
-     VALUES ($1::uuid, $2, $3::uuid, $4, '[]'::jsonb)`,
-    [input.batchId, input.kind, input.keyId, input.bodySha],
-  );
-};
-
-const finishBatch = async (client: PoolClient, batchId: string, changes: readonly IBatchChange[]): Promise<void> => {
-  await client.query('UPDATE payroll_1c_payout_api_batches SET changes = $2::jsonb WHERE batch_id = $1::uuid', [batchId, JSON.stringify(changes)]);
 };
 
 /**
@@ -255,68 +241,59 @@ const writeDoc = async (client: PoolClient, doc: IPayoutApiDocument, action: 'ne
   return { documentId, revision: revisionBefore + 1, previous, warnings, finalTargets };
 };
 
-/**
- * Снятие ведомости версией version (отмена из 1С или ведомость с пометкой удаления / непроведённая в XML): строки
- * удаляются — суммы уходят из «Выплат на карту» и «Остатка», шапка и журнал остаются, состояние API — cancelled.
- * Ведомости в ФОТ нет — только состояние (надгробие: поздняя отправка этой версии её не создаст). adopt — ведомость
- * из файла переходит под API (ГУИД из 1С, origin api; прежняя шапка — в журнале и снимке для отката) и снимается.
- */
-const cancelDoc = async (client: PoolClient, input: {
-  guid: string;
-  version: number;
-  state: (IPayoutApiState & { raw: Record<string, unknown> }) | undefined;
-  stored: IStoredPayoutDoc | null;
-  adopt: boolean;
-  keyId: string | null;
-  batchId: string;
-  bodySha: string;
-}): Promise<IBatchChange> => {
-  const { guid, version, state, stored, adopt } = input;
-  let previous: Awaited<ReturnType<typeof snapshotDoc>> = null;
-  let revision: number | null = null;
-  if (stored && (stored.lines > 0 || adopt)) {
-    previous = await snapshotDoc(client, stored.id);
-    const revisionBefore = Number(previous?.header.revision ?? 0);
-    await client.query('DELETE FROM payroll_1c_payout_lines WHERE document_id = $1', [stored.id]);
-    await client.query(
-      adopt
-        ? `UPDATE payroll_1c_payout_documents SET doc_guid = $2::uuid, origin = 'api', revision = revision + 1, updated_at = now(),
-             updated_by = NULL WHERE id = $1`
-        : 'UPDATE payroll_1c_payout_documents SET revision = revision + 1, updated_at = now(), updated_by = NULL WHERE id = $1',
-      adopt ? [stored.id, guid] : [stored.id],
-    );
-    await writeApiJournal(client, {
-      documentId: stored.id, action: 'cancel', revisionBefore,
-      contentHashBefore: String(previous?.header.content_hash), contentHashAfter: String(previous?.header.content_hash),
-      previousHeader: adopt ? previous?.header ?? null : null, previousLines: previous?.lines ?? [], bodySha256: input.bodySha,
-      targets: [], amountsCents: new Map(), keyId: input.keyId, batchId: input.batchId,
-    });
-    revision = revisionBefore + 1;
-  }
-  await saveApiState(client, {
-    guid, version, state: 'cancelled', apiHash: state?.apiHash ?? null, documentId: stored?.id ?? null, keyId: input.keyId,
-  });
-  return {
-    guid, document_id: stored?.id ?? null, action: 'cancel',
-    before: { state: stateRow(state), document: previous?.header ?? null, lines: previous?.lines ?? [] },
-    after: { version, state: 'cancelled', api_hash: state?.apiHash ?? null, revision },
-  };
-};
-
 const INACTIVE_WARNINGS = {
   foreign: 'в 1С не действует, но в ФОТ это ведомость бригады или «ЗП к выплате» — из 1С не снимается',
   notFound: 'в 1С не действует, в ФОТ её нет — записана отметка: эта версия ведомость не создаст',
 };
 
-/** Приём ведомостей из 1С. Ошибка разбора XML — Payout1cParseError (контроллер — 400 invalid_xml). */
+/** Отказ приёма — для журнала приёма: у чужой ошибки текст общий (в тексте pg бывают ФИО и суммы). */
+const failureOf = (error: unknown): IPayoutReceiptFailure => (error instanceof PayoutApiError
+  ? { status: error.status, code: error.code, message: error.message, details: error.details as IPayoutReceiptFailure['details'] }
+  : { status: 500, code: 'internal_error', message: 'Ошибка сервера', details: [] });
+
+/**
+ * Приём ведомостей из 1С. Ошибка разбора XML — Payout1cParseError (контроллер — 400 invalid_xml). Каждая ведомость
+ * запроса и ответ ФОТ по ней — в журнал приёма (миграция 395), в том числе dry_run и отказ всему пакету.
+ */
 export const applyPayoutsApi = async (input: { xml: string; keyId: string | null; dryRun: boolean }): Promise<IPayoutApiDocResult[]> => {
-  const docs = parsePayout1cApiXml(input.xml);
+  const bodySha = sha256(input.xml);
+  const receipt = { requestId: randomUUID(), kind: 'payouts' as const, keyId: input.keyId, dryRun: input.dryRun, bodySha };
+  let docs: IPayoutApiDocument[];
+  try {
+    docs = parsePayout1cApiXml(input.xml);
+  } catch (error) {
+    const parseError = error instanceof Payout1cParseError;
+    await recordPayoutReceipts({
+      ...receipt, httpStatus: parseError ? 400 : 500, errorCode: parseError ? 'invalid_xml' : 'internal_error',
+      rows: [receiptRowOfInvalid(parseError ? error.message : 'Ошибка сервера')],
+    });
+    throw error;
+  }
+  const receiptDocs = new Map(docs.map(doc => [doc.index, receiptDocOf(doc)]));
+  try {
+    const results = await applyParsedPayouts(docs, input, bodySha);
+    await recordPayoutReceipts({
+      ...receipt, httpStatus: 200, errorCode: null,
+      rows: results.map(result => receiptRowOfResult(receiptDocs.get(result.index) as IPayoutReceiptDoc, result)),
+    });
+    return results;
+  } catch (error) {
+    const failure = failureOf(error);
+    await recordPayoutReceipts({
+      ...receipt, httpStatus: failure.status, errorCode: failure.code, rows: receiptRowsOfFailure([...receiptDocs.values()], failure),
+    });
+    throw error;
+  }
+};
+
+const applyParsedPayouts = async (
+  docs: IPayoutApiDocument[], input: { keyId: string | null; dryRun: boolean }, bodySha: string,
+): Promise<IPayoutApiDocResult[]> => {
   const withoutVersion = docs.filter(doc => doc.version === null);
   if (!input.dryRun && withoutVersion.length > 0) {
     throw new PayoutApiError(400, 'version_required', 'Без «Док_Версия» ведомость принимается только на проверку (?dry_run=1)', false,
       withoutVersion.map(doc => ({ index: doc.index, guid: doc.guid, message: `${doc.docNumber}: нет «Док_Версия»` })));
   }
-  const bodySha = sha256(input.xml);
   const client = await getPool().connect();
   try {
     await begin(client);
@@ -328,6 +305,7 @@ export const applyPayoutsApi = async (input: { xml: string; keyId: string | null
       const apiHash = payoutApiHash(doc);
       const decision = decidePayoutPost({
         state: states.get(doc.guid), version: doc.version, apiHash, byGuid: byGuid.get(doc.guid) ?? null, byNumber: byNumber.get(doc.guid) ?? null,
+        contentHash: doc.contentHash,
       });
       const comparison = decision.kind === 'foreign' || (decision.kind === 'apply' && decision.action === 'adopt')
         ? compareForeignPayout(doc, decision.stored) : null;
@@ -449,12 +427,30 @@ export interface IPayoutCancelResult {
   found: boolean;
 }
 
-/** Отмена ведомостей (распроведение или удаление в 1С). Массив атомарен: конфликт в одной — ничего не применено. */
-export const cancelPayoutsApi = async (input: {
-  items: ReadonlyArray<{ guid: string; version: number }>;
-  keyId: string | null;
-  bodySha: string;
-}): Promise<IPayoutCancelResult[]> => {
+type CancelInput = { items: ReadonlyArray<{ guid: string; version: number }>; keyId: string | null; bodySha: string };
+
+/**
+ * Отмена ведомостей (распроведение или удаление в 1С). Массив атомарен: конфликт в одной — ничего не применено. Каждая
+ * отмена и ответ ФОТ — в журнал приёма (миграция 395).
+ */
+export const cancelPayoutsApi = async (input: CancelInput): Promise<IPayoutCancelResult[]> => {
+  const receipt = { requestId: randomUUID(), kind: 'cancel' as const, keyId: input.keyId, dryRun: false, bodySha: input.bodySha };
+  const receiptDocs = input.items.map(receiptCancelDocOf);
+  try {
+    const results = await cancelInTransaction(input);
+    await recordPayoutReceipts({
+      ...receipt, httpStatus: 200, errorCode: null,
+      rows: results.map(result => receiptRowOfResult(receiptDocs[result.index], result)),
+    });
+    return results;
+  } catch (error) {
+    const failure = failureOf(error);
+    await recordPayoutReceipts({ ...receipt, httpStatus: failure.status, errorCode: failure.code, rows: receiptRowsOfFailure(receiptDocs, failure) });
+    throw error;
+  }
+};
+
+const cancelInTransaction = async (input: CancelInput): Promise<IPayoutCancelResult[]> => {
   const client = await getPool().connect();
   try {
     await begin(client);

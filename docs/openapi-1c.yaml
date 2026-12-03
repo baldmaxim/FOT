@@ -1114,7 +1114,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: '`busy` (повторить через `Retry-After`), `revision_conflict`, `duplicate_conflict`; `errors[]` — index, guid, code, message.'
+          description: '`busy` (повторить через `Retry-After`), `revision_conflict` (та же версия с другими деньгами; другие только ID_FOT, код физлица, основание или комментарий — `replace`, не 409), `duplicate_conflict`; `errors[]` — index, guid, code, message.'
         '413':
           description: '`payload_too_large` — тело больше 25 МБ.'
         '415':
