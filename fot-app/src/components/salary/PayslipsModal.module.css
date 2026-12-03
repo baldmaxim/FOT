@@ -25,28 +25,49 @@
   flex-direction: column;
 }
 
-/* «Расчётный месяц», «В личном кабинете» и «Доступ в ЛК» над поиском таблицы — по нижнему краю полей; на узком экране — переносом. */
-.toolbar {
-  flex: none;
+/*
+ * Строка справа от поиска (PayslipsToolbar): «Расчётный месяц», «В личном кабинете», «Подразделение», «Доступ в ЛК».
+ * Подпись — мелко на верхней рамке поля, строка не выше поиска. Mobile-first: поля переносятся, 44px; отступ сверху
+ * и между строками — под подписи на рамке.
+ */
+.aside {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 8px 16px;
-  margin-bottom: 12px;
-}
-
-.monthField {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: center;
+  gap: 14px 8px;
+  padding-top: 6px;
   min-width: 0;
 }
-.monthLabel { font-size: 12px; color: var(--text-secondary); }
+
+.field {
+  position: relative;
+  min-width: 0;
+}
+
+/* Над полем отдела (z-index 51 у его рамки). Фон — как у поля: «вырез» в рамке. */
+.fieldCaption {
+  position: absolute;
+  top: 0;
+  left: 8px;
+  z-index: 52;
+  max-width: calc(100% - 16px);
+  overflow: hidden;
+  padding: 0 4px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.fieldMonth { flex: 1 1 130px; }
 
 .monthSelect {
   box-sizing: border-box;
-  width: 200px;
-  max-width: 100%;
+  width: 100%;
   min-height: 44px;
   padding: 0 10px;
   border: 1px solid var(--border);
@@ -58,38 +79,54 @@
 }
 .monthSelect:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-/* «Доступ в ЛК: ☐ Всем сотрудникам [Отделу… ⌄]» — высотой с поле месяца: текст, галочка и поле по центру. */
-.accessBar {
-  display: flex;
-  flex-wrap: wrap;
+/* «Подразделение» — DepartmentTreeSelect, как фильтр «Расчётов»; на телефоне строкой целиком, шрифт 16px (без автозума iOS). */
+.fieldDepartment { flex: 1 1 100%; }
+.departmentSelect > div { width: 100%; min-width: 0; }
+.departmentSelect > div > div:first-child { height: 44px; }
+.departmentSelect input { font-size: 16px; }
+
+/* «Доступ в ЛК: ☐ Всем сотрудникам» — в рамке, высотой с поля. */
+.fieldAccess { flex: 0 0 auto; }
+.accessAllBox {
+  box-sizing: border-box;
+  display: inline-flex;
   align-items: center;
-  gap: 4px 8px;
-  min-width: 0;
+  gap: 8px;
   min-height: 44px;
-}
-.accessLabel {
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-primary);
   font-size: 13px;
-  line-height: 1.4;
-  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
+.accessAllBox:has(input:disabled) { cursor: default; color: var(--text-secondary); }
+.accessAllBox input { flex-shrink: 0; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); cursor: inherit; }
+.accessAllBox input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /*
- * «Отделу…» — дерево отделов (DepartmentTreeSelect), как фильтры «Расчётов»; высотой с поля месяцев (44px). Шрифт на
- * телефоне 16px — без автозума iOS. fieldset — только чтобы выключить поле целиком (у DepartmentTreeSelect нет disabled).
+ * Галочка «весь отдел» в заголовке «Доступ в ЛК» — перед подписью; клик открывает подтверждение. На таче тап-цель
+ * 44px (отрицательные поля — заголовок не выше), с мышью — по галочке.
  */
-.departmentField {
-  flex: 1 1 220px;
-  max-width: 280px;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
+.headCheck {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 44px;
+  min-height: 44px;
+  margin: -14px 0 -14px -14px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
-.departmentField:disabled { opacity: 0.6; }
-.departmentField:disabled input { cursor: default; }
-.departmentField > div { width: 100%; min-width: 0; }
-.departmentField > div > div:first-child { height: 44px; }
-.departmentField input { font-size: 16px; }
+.headCheck:has(input:disabled) { cursor: default; }
+.headCheck input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: inherit; }
+.headCheck input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Галочка доступа: в строке таблицы (клик строку не открывает) и «Всем сотрудникам»; тап-цель 44px. */
 .accessCheck {
@@ -112,6 +149,7 @@
 /* Галочка в строке таблицы: с мышью — ниже (строка как у других реестров, 40px), на таче — тап-цель 44px. */
 @media (hover: hover) and (pointer: fine) {
   .accessCheckRow { min-height: 32px; }
+  .headCheck { min-width: 0; min-height: 0; margin: 0; padding: 0 6px 0 0; }
 }
 
 .button {
@@ -234,9 +272,19 @@
   .button { transition: none; }
 }
 
+/* С 769px (как панель реестра) — одной строкой с поиском и «Экспортом», 36px. */
+@media (min-width: 769px) {
+  .aside { flex-wrap: nowrap; padding-top: 0; }
+  .fieldMonth { flex: 0 0 136px; }
+  .monthSelect { min-height: 36px; }
+  .fieldDepartment { flex: 0 1 230px; }
+  .departmentSelect > div > div:first-child { height: 36px; }
+  .departmentSelect input { font-size: 14px; }
+  .accessAllBox { min-height: 36px; }
+}
+
 @media (min-width: 768px) {
   .dialogActions .button { flex: 0 1 auto; }
-  .departmentField input { font-size: 14px; }
   .container {
     width: min(90vw, 100%);
     height: min(90dvh, 100%);

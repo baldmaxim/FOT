@@ -11,6 +11,7 @@ import {
 import { payslipVisibleOptions } from '../../utils/payrollPayslips';
 import { formatMonthLabel } from '../../utils/timesheetApprovalPeriod';
 import { MonthSelect } from '../ui/MonthSelect';
+import { PayslipsToolbarField } from './PayslipsToolbarField';
 import styles from './PayslipsModal.module.css';
 
 interface IPayslipsVisibleMonthProps {
@@ -57,8 +58,7 @@ export const PayslipsVisibleMonth: FC<IPayslipsVisibleMonthProps> = ({
   };
 
   return (
-    <div className={styles.monthField}>
-      <span id={labelId} className={styles.monthLabel}>В личном кабинете</span>
+    <PayslipsToolbarField label="В личном кабинете" labelId={labelId} className={styles.fieldMonth}>
       <MonthSelect
         value={state?.month ?? ''}
         options={options}
@@ -67,6 +67,6 @@ export const PayslipsVisibleMonth: FC<IPayslipsVisibleMonthProps> = ({
         labelledBy={labelId}
         className={styles.monthSelect}
       />
-    </div>
+    </PayslipsToolbarField>
   );
 };

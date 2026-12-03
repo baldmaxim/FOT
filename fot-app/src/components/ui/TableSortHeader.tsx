@@ -18,6 +18,8 @@ interface ITableSortHeaderProps<K extends string> {
   title?: string;
   /** Сортировка и фильтр недоступны (данные столбца ещё считаются). */
   disabled?: boolean;
+  /** Перед подписью, в её строке (галочка «весь отдел»). */
+  lead?: ReactNode;
   /** Рядом с воронкой, в строке подписи («+» раскрытия столбца). */
   extra?: ReactNode;
   /** Под подписью (период сумм). */
@@ -34,7 +36,7 @@ interface ITableSortHeaderProps<K extends string> {
  * направление, другой столбец — по возрастанию) и воронка фильтра столбца.
  */
 export const TableSortHeader = <K extends string>({
-  sortKey, label, activeKey, dir, onSort, onOpenFilter, filterActive, className, title, disabled = false, extra, children,
+  sortKey, label, activeKey, dir, onSort, onOpenFilter, filterActive, className, title, disabled = false, lead, extra, children,
   resize,
 }: ITableSortHeaderProps<K>): ReactElement => {
   const active = sortKey === activeKey;
@@ -50,6 +52,7 @@ export const TableSortHeader = <K extends string>({
   return (
     <th className={className} aria-sort={ariaSort} title={title}>
       <span className={styles.inner}>
+        {lead}
         <button
           type="button"
           className={`${styles.sortButton}${active ? ` ${styles.sortActive}` : ''}`}

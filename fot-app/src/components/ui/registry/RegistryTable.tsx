@@ -97,6 +97,8 @@ export interface IRegistryTableProps<Row> {
    * аренды не начисляется, мягкий жёлтый), hint — подсказка при наведении («Уволен 02.11.2026»). null — обычная строка.
    */
   rowTone?: (row: Row) => IRegistryRowTone | null;
+  /** Своё в заголовке столбца перед подписью (по ключу столбца): галочка «весь отдел» у «Расчётных листов». */
+  headerLeads?: Readonly<Partial<Record<string, ReactNode>>>;
   /** Ширины столбцов, заданные пользователем (px по ключу) — важнее подгонки под экран. */
   columnWidths?: ColumnWidths;
   /**
@@ -119,7 +121,7 @@ export interface IRegistryTableProps<Row> {
 export const RegistryTable = <Row,>({
   columns, rows, sizeRows = rows, visibleRows, view, onViewChange, loading, label, rowKey, rowLabel,
   onEdit, onDelete, deleteLabel = 'Удалить', canEditRow, canDeleteRow, busyKey = null, raisedFilters = false, onFilterOpenChange,
-  onRowClick, footer = null, groupRows, cellRenderers, rowTone, columnWidths = NO_WIDTHS, onColumnWidth, employeeToggle,
+  onRowClick, footer = null, groupRows, cellRenderers, rowTone, headerLeads, columnWidths = NO_WIDTHS, onColumnWidth, employeeToggle,
   emptyFilterFirst = false,
 }: IRegistryTableProps<Row>): ReactElement => {
   const [filterFor, setFilterFor] = useState<{ key: string; anchor: HTMLElement } | null>(null);
@@ -280,6 +282,7 @@ export const RegistryTable = <Row,>({
                 sortKey={column.key}
                 label={column.label}
                 title={column.title}
+                lead={headerLeads?.[column.key]}
                 // Подпись числового столбца — над числами, по правому краю.
                 className={column.numeric ? styles.headNumeric : undefined}
                 activeKey={view.sort}
