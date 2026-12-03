@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Response } from 'express';
 import type { AuthenticatedRequest } from '../types/index.js';
 
@@ -767,5 +767,50 @@ describe('паритет статистики: «По сотруднику» п�
 
     // Норма месячных выходных попадает ровно в одну строку, а не в обе.
     expect([normOf(rowA) > 0, normOf(rowB) > 0].filter(Boolean)).toHaveLength(1);
+  });
+});
+
+// ─── Назначенное увольнение в табеле портала ───
+// Решение 03.12.2026: у работающего с назначенной датой увольнения клетки портала — факт, будущие дни
+// пусты; «по графику» до даты увольнения (fillPlannedDismissal) — только выгрузки табелей и Data API.
+describe('getAll — назначенное увольнение: факт, норма до сегодня', () => {
+  const SCHEDULE = {
+    work_hours: 8,
+    expected_saturdays_per_month: 0,
+    expected_sundays_per_month: 0,
+    respects_holidays: true,
+    schedule_type: '5+2',
+  };
+  const DAYS = Array.from({ length: 31 }, (_, index) => `${MONTH}-${String(index + 1).padStart(2, '0')}`);
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-08-12T09:00:00Z')); // 12.08 12:00 МСК
+    const scheduleModule = await import('../services/schedule.service.js');
+    vi.mocked(scheduleModule.resolveSchedulesForPeriod).mockResolvedValue(
+      new Map([[EMP, new Map(DAYS.map(date => [date, SCHEDULE]))]]),
+    );
+    vi.mocked(scheduleModule.isWorkingDay).mockImplementation(() => true);
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    const scheduleModule = await import('../services/schedule.service.js');
+    vi.mocked(scheduleModule.isWorkingDay).mockImplementation(() => false);
+  });
+
+  it('сборщик без fillPlannedDismissal, норма — по сегодня, не до даты увольнения', async () => {
+    h.pgQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM employees')) return [{ ...employeeRow(), dismissal_date: `${MONTH}-20` }];
+      return [];
+    });
+    const res = makeRes();
+    await timesheetController.getAll(makeReq({ month: MONTH, department_id: DEPT_A }), res);
+
+    expect(res._status).toBe(200);
+    expect(h.buildAttendance).toHaveBeenCalledTimes(1);
+    expect(h.buildAttendance.mock.calls[0][0]).not.toHaveProperty('fillPlannedDismissal');
+    // 01–12.08 по 8 ч (getDayNormHours замокан), а не 01–20.08.
+    expect(res._json.data.employee_stats[0].norm_hours).toBe(12 * 8);
   });
 });

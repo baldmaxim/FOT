@@ -119,7 +119,7 @@ function isOverlappingAssignmentError(error: unknown): boolean {
   return getErrorMessage(error, '').includes('Overlapping employee_assignments period');
 }
 
-/** Кэши ответов табеля: назначение и отмена увольнения меняют дни «по графику» до даты увольнения. */
+/** Кэши ответов табеля: назначение и отмена увольнения меняют дату выхода сотрудника из табеля. */
 const invalidateTimesheetCaches = (): void => {
   invalidateCaches('timesheet', 'timesheet:today', 'timesheet:overview', 'timesheet:overview:today');
 };
@@ -468,7 +468,7 @@ export async function fire(req: AuthenticatedRequest, res: Response): Promise<vo
       }
       const data = outcome.row;
       employeeCache.invalidate(employeeId);
-      // Табель: дни с сегодня по дату увольнения теперь по графику (fillPlannedDismissal).
+      // Табель: строка сотрудника теперь заканчивается датой увольнения.
       invalidateTimesheetCaches();
 
       await auditService.logFromRequest(req, req.user.id, 'FIRE_EMPLOYEE_SCHEDULED', {
@@ -607,7 +607,7 @@ export async function cancelDismissal(req: AuthenticatedRequest, res: Response):
       return;
     }
     employeeCache.invalidate(employeeId);
-    // Табель: плановые дни назначенного увольнения снова считаются по факту.
+    // Табель: дата увольнения больше не режет строку сотрудника.
     invalidateTimesheetCaches();
 
     await insertDismissalHistory(employeeId, prevDate, {
