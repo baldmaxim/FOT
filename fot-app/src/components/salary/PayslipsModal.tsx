@@ -37,7 +37,7 @@ const sendExport = payrollPayslipsService.exportRoster;
 
 /**
  * «Расчёты» → «Расчётные листы»: сотрудники месяца (тот же охват, что у «Расчётов») и когда каждый впервые открыл свой
- * листок в ЛК; клик по строке — листок ровно в том виде, что у сотрудника. Два выбора: «Месяц» — что смотрим в окне
+ * листок в ЛК; клик по строке — листок ровно в том виде, что у сотрудника. Два выбора: «Расчётный месяц» — что смотрим в окне
  * (открывается на месяце из ЛК), «В личном кабинете» — какой месяц видят сотрудники. С правкой «Расчётов» — выбор
  * месяца ЛК и доступ к листку: галочка в строке или «Всем сотрудникам». Всё — сразу, без подтверждений.
  */
@@ -108,7 +108,7 @@ export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOpti
             <div className={`${modal.body} ${styles.body}`} data-registry-fill>
               <div className={styles.toolbar}>
                 <div className={styles.monthField}>
-                  <span id={monthLabelId} className={styles.monthLabel}>Месяц</span>
+                  <span id={monthLabelId} className={styles.monthLabel}>Расчётный месяц</span>
                   <MonthSelect
                     value={month ?? ''}
                     options={monthOptions}
