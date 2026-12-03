@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useState, type FC, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 
@@ -74,7 +75,7 @@ const confirmTexts = (dialog: Exclude<TAccessDialog, { kind: 'department' }>) =>
 };
 
 /**
- * «Расчёты» → «Расчётные листы»: сотрудники месяца (тот же охват, что у «Расчётов») и когда каждый впервые открыл свой
+ * «Расчёты» → «Справочник» → «Расчётные листы»: сотрудники месяца (тот же охват, что у «Расчётов») и когда каждый впервые открыл свой
  * листок в ЛК; клик по строке — листок ровно в том виде, что у сотрудника. Два выбора: «Расчётный месяц» — что смотрим в окне
  * (открывается на месяце из ЛК), «В личном кабинете» — какой месяц видят сотрудники. С правкой «Расчётов» — выбор
  * месяца ЛК (сразу) и доступ к листку: галочка в строке, «Отделу…» или «Всем сотрудникам» — через окно подтверждения.
@@ -145,7 +146,8 @@ export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOpti
   }), [accessAll, canEdit, pendingIds, requestEmployee]);
   const closeDialog = useCallback(() => setDialog(null), []);
 
-  return (
+  // Порталом в body: окно открывается из «Справочника», а его контейнер с transform сузил бы fixed-оверлей до себя.
+  return createPortal(
     <ModalShell
       onClose={onClose}
       overlayClassName={modal.overlay}
@@ -246,6 +248,7 @@ export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOpti
           )}
         </>
       )}
-    </ModalShell>
+    </ModalShell>,
+    document.body,
   );
 };

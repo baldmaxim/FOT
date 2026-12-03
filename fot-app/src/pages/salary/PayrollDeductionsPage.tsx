@@ -3,7 +3,6 @@ import { useQuery } from '@tanstack/react-query';
 
 import { PAYOUTS_1C_KEYS, payroll1cPayoutsService } from '../../services/payroll1cPayoutsService';
 import { payrollService, type IPayrollTermsRow, type PayrollPaidMonths } from '../../services/payrollService';
-import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { PAYROLL_SUMMARY_KEYS, payrollSummaryService } from '../../services/payrollSummaryService';
 import { moscowCurrentMonth } from '../../utils/moscowDate';
@@ -29,8 +28,6 @@ const Payroll1cJournalModal = lazy(() => import('../../components/salary/Payroll
   .then(m => ({ default: m.Payroll1cJournalModal })));
 const Payroll1cPayoutsModal = lazy(() => import('../../components/salary/Payroll1cPayoutsModal')
   .then(m => ({ default: m.Payroll1cPayoutsModal })));
-const PayslipsModal = lazy(() => import('../../components/salary/PayslipsModal')
-  .then(m => ({ default: m.PayslipsModal })));
 
 interface IPayrollDeductionsPageProps {
   /** Дата выборки условий — та же, что у «Условий оплаты». */
@@ -80,8 +77,8 @@ interface ICardPayoutsWindow {
  * зарплаты и удержания 1С, снизу — «Итого» по всей выборке. Клик по сумме «Удержания (1С)» — окно со статьями.
  * Рядом с шестерёнкой — «Свод» с выбором месяцев («Оплачено» по объектам) и «Справочник»: виды удержаний,
  * ставки и таблицы. «Ведомости 1С» — журнал всех ведомостей (весь штат); с правкой «Расчётов» в нём ✎ шапки и строк
- * ведомости (миграция 388). «Расчётные листы» — листок любого сотрудника охвата за любой месяц, как в ЛК, время
- * его первого просмотра и «Показать сотрудникам» (миграция 393). Клик по «Выплатам на карту (1С)» — ведомости сотрудника за месяцы таблицы. Клик по строке — окно с карточкой сотрудника: там вносятся компенсации, доплаты и удержания.
+ * ведомости (миграция 388). «Расчётные листы» (в «Справочнике») — листок любого сотрудника охвата за любой месяц, как
+ * в ЛК, время его первого просмотра и доступ в ЛК (миграция 393). Клик по «Выплатам на карту (1С)» — ведомости сотрудника за месяцы таблицы. Клик по строке — окно с карточкой сотрудника: там вносятся компенсации, доплаты и удержания.
  * ФИО в окне — табель сотрудника; на возврате из табеля окно открывается снова, месяцы таблицы — прежние.
  */
 export const PayrollDeductionsPage: FC<IPayrollDeductionsPageProps> = ({
@@ -101,10 +98,6 @@ export const PayrollDeductionsPage: FC<IPayrollDeductionsPageProps> = ({
   const summaryButtonRef = useRef<HTMLButtonElement>(null);
   const [journalOpen, setJournalOpen] = useState(false);
   const journalButtonRef = useRef<HTMLButtonElement>(null);
-  const [payslipsOpen, setPayslipsOpen] = useState(false);
-  const payslipsButtonRef = useRef<HTMLButtonElement>(null);
-  // «Показать сотрудникам» в «Расчётных листах» — правка «Расчётов», как у сервера (paymentsEdit).
-  const { canEditPage } = useAuth();
   const [cardPayouts, setCardPayouts] = useState<ICardPayoutsWindow | null>(null);
   // Кнопка «Ведомости 1С» и ✎ в журнале — по тем же проверкам, что у сервера: нет права — нет кнопки.
   const payoutsCapability = useQuery({
@@ -160,7 +153,6 @@ export const PayrollDeductionsPage: FC<IPayrollDeductionsPageProps> = ({
       setDictionaryOpen(false);
       setSummaryOpen(false);
       setJournalOpen(false);
-      setPayslipsOpen(false);
       setEmployee(null);
       setPaidItems(null);
       setCardPayouts(null);
@@ -179,10 +171,6 @@ export const PayrollDeductionsPage: FC<IPayrollDeductionsPageProps> = ({
   const closeJournal = () => {
     setJournalOpen(false);
     journalButtonRef.current?.focus();
-  };
-  const closePayslips = () => {
-    setPayslipsOpen(false);
-    payslipsButtonRef.current?.focus();
   };
   const { error: showError } = useToast();
   // Сотрудник из ведомости журнала: его строка «Расчётов» за месяц строки (уволенный тоже — у него есть выплата), журнал
@@ -274,20 +262,17 @@ export const PayrollDeductionsPage: FC<IPayrollDeductionsPageProps> = ({
                 Ведомости 1С
               </button>
             )}
-            <button
-              ref={payslipsButtonRef}
-              type="button"
-              className={styles.dictionaryButton}
-              aria-haspopup="dialog"
-              onClick={() => setPayslipsOpen(true)}
-            >
-              Расчётные листы
-            </button>
           </>
         )}
       />
 
-      {dictionaryOpen && <PayrollDictionaryModal onClose={closeDictionary} />}
+      {dictionaryOpen && (
+        <PayrollDictionaryModal
+          payslipsInitialMonth={summaryMonths[summaryMonths.length - 1] ?? defaultMonth}
+          payslipsMonthOptions={monthOptions}
+          onClose={closeDictionary}
+        />
+      )}
 
       {journalOpen && (
         <Suspense fallback={null}>
@@ -297,17 +282,6 @@ export const PayrollDeductionsPage: FC<IPayrollDeductionsPageProps> = ({
             canEdit={payoutsCapability.data?.can_edit === true}
             onClose={closeJournal}
             onOpenEmployee={(employeeId, month) => { void openEmployeeFromJournal(employeeId, month); }}
-          />
-        </Suspense>
-      )}
-
-      {payslipsOpen && (
-        <Suspense fallback={null}>
-          <PayslipsModal
-            initialMonth={summaryMonths[summaryMonths.length - 1] ?? defaultMonth}
-            monthOptions={monthOptions}
-            canEdit={canEditPage('/salary/payments')}
-            onClose={closePayslips}
           />
         </Suspense>
       )}
