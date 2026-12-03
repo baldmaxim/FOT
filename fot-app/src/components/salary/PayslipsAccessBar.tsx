@@ -13,22 +13,19 @@ interface IPayslipsAccessBarProps {
   canEdit: boolean;
 }
 
-const ENABLE_QUESTION = 'Открыть расчётный лист в личном кабинете всем сотрудникам? '
-  + 'Пункт «Расчётный лист» появится у них при следующем открытии портала.';
-const DISABLE_QUESTION = 'Закрыть расчётный лист всем, кроме отмеченных галочкой в столбце «Доступ в ЛК»?';
-
 /**
- * «Доступ в ЛК: ☐ Всем сотрудникам» над списком «Расчётных листов». Включено — листок видят все с учёткой, галочки
- * строк не действуют; выключили — снова по галочкам (они сохраняются).
+ * «Доступ в ЛК: ☐ Всем сотрудникам» над списком «Расчётных листов» — сразу, без подтверждения, после — тост. Включено —
+ * листок видят все с учёткой (пункт в ЛК — при следующем открытии портала), галочки строк не действуют; выключили —
+ * снова по галочкам (они сохраняются).
  */
 export const PayslipsAccessBar: FC<IPayslipsAccessBarProps> = ({ roster, canEdit }) => {
   const queryClient = useQueryClient();
-  const { error: showError } = useToast();
+  const { success: showSuccess, error: showError } = useToast();
   const [busy, setBusy] = useState(false);
   if (!roster) return null;
 
   const toggle = async (enabled: boolean) => {
-    if (busy || !window.confirm(enabled ? ENABLE_QUESTION : DISABLE_QUESTION)) return;
+    if (busy) return;
     setBusy(true);
     try {
       await payrollPayslipsService.setAccessAll(enabled);
@@ -37,6 +34,7 @@ export const PayslipsAccessBar: FC<IPayslipsAccessBarProps> = ({ roster, canEdit
         old => (old ? { ...old, access_all: enabled } : old),
       );
       void queryClient.invalidateQueries({ queryKey: PAYROLL_PAYSLIPS_KEYS.payslips });
+      showSuccess(enabled ? 'Расчётный лист открыт всем сотрудникам' : 'Расчётный лист открыт только отмеченным');
     } catch (err) {
       showError(err instanceof ApiError && err.status < 500 ? err.message : 'Не удалось изменить доступ');
     } finally {
@@ -46,7 +44,7 @@ export const PayslipsAccessBar: FC<IPayslipsAccessBarProps> = ({ roster, canEdit
 
   return (
     <div className={styles.accessBar}>
-      <span className={styles.publishText}>Доступ в ЛК:</span>
+      <span className={styles.accessLabel}>Доступ в ЛК:</span>
       <label className={styles.accessCheck}>
         <input
           type="checkbox"

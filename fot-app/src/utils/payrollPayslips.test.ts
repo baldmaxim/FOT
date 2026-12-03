@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { payslipRosterColumns, payslipRosterExport, payslipViewNote } from './payrollPayslips';
+import { payslipRosterColumns, payslipRosterExport, payslipViewNote, payslipVisibleOptions } from './payrollPayslips';
 
 describe('«Расчётные листы»: строка просмотра и экспорт', () => {
   const viewed = '2026-12-03T11:05:00Z';
@@ -45,5 +45,11 @@ describe('«Расчётные листы»: строка просмотра и 
       .toEqual(['Всем', 'Всем', 'Всем, нет учётки']);
     const access = payslipRosterColumns(false).find(column => column.key === 'access');
     expect(rows.map(row => access?.filterValues?.(row))).toEqual([['Открыт'], ['Нет'], ['Открыт', 'нет учётки']]);
+  });
+
+  it('«В личном кабинете»: от последнего месяца 1С до прошлого месяца; без месяцев 1С — от первого месяца «Расчётов»', () => {
+    expect(payslipVisibleOptions('2026-08', '2026-12', '2026-04')).toEqual(['2026-08', '2026-09', '2026-10', '2026-11']);
+    expect(payslipVisibleOptions(null, '2027-02', '2026-11')).toEqual(['2026-11', '2026-12', '2027-01']);
+    expect(payslipVisibleOptions('2026-12', '2026-12', '2026-04')).toEqual([]);
   });
 });

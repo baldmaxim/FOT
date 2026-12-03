@@ -22,7 +22,7 @@
   flex-direction: column;
 }
 
-/* Месяц и «Показать сотрудникам» над поиском таблицы; на узком экране — друг под другом. */
+/* «Месяц», «В личном кабинете» и «Доступ в ЛК» над поиском таблицы — по нижнему краю полей; на узком экране — переносом. */
 .toolbar {
   flex: none;
   display: flex;
@@ -55,27 +55,19 @@
 }
 .monthSelect:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-.publishBar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  min-width: 0;
-}
-.publishText {
-  font-size: 13px;
-  line-height: 1.4;
-  color: var(--text-secondary);
-  overflow-wrap: anywhere;
-}
-
-/* «Доступ в ЛК: ☐ Всем сотрудникам» — рядом с «Показать сотрудникам», на узком экране — ниже. */
+/* «Доступ в ЛК: ☐ Всем сотрудникам» — высотой с поле месяца: текст и галочка по центру поля. */
 .accessBar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 8px;
   min-width: 0;
+  min-height: 44px;
+}
+.accessLabel {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-secondary);
 }
 
 /* Галочка доступа: в строке таблицы (клик строку не открывает) и «Всем сотрудникам»; тап-цель 44px. */
@@ -95,6 +87,11 @@
 .accessCheck input { flex-shrink: 0; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); cursor: inherit; }
 .accessCheck input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .accessHint { font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+
+/* Галочка в строке таблицы: с мышью — ниже (строка как у других реестров, 40px), на таче — тап-цель 44px. */
+@media (hover: hover) and (pointer: fine) {
+  .accessCheckRow { min-height: 32px; }
+}
 
 .button {
   display: inline-flex;
@@ -118,8 +115,6 @@
 .button:hover:not(:disabled) { border-color: var(--text-tertiary); }
 .button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .button:disabled { opacity: 0.6; cursor: default; }
-.primary { border-color: var(--primary); background: var(--primary); color: #fff; }
-.primary:hover:not(:disabled) { border-color: var(--primary-hover); background: var(--primary-hover); }
 
 /* Листок сотрудника: «← К списку» и тот же листок, что в ЛК. */
 .detail {

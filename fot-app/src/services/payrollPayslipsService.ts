@@ -4,8 +4,8 @@ import type { EmployeePayslip } from './employeePayslipService';
 
 /**
  * Окно «Расчётные листы» на «Расчётах» (миграция 393): сотрудники месяца с временем первого просмотра листка, листок
- * любого сотрудника охвата за любой месяц — как в ЛК, отметка «Показать сотрудникам» (в ЛК — последний отмеченный)
- * и доступ к листку в ЛК: галочка сотрудника и «Всем сотрудникам».
+ * любого сотрудника охвата за любой месяц — как в ЛК, выбор «В личном кабинете» (какой месяц видят сотрудники) и
+ * доступ к листку в ЛК: галочка сотрудника и «Всем сотрудникам».
  */
 
 interface IApiResponse<T> { success: boolean; data: T }
@@ -24,15 +24,17 @@ export interface IPayslipRosterRow {
 
 export interface IPayslipRoster {
   month: string;
-  /** Месяц, который сейчас видят сотрудники в ЛК (последний отмеченный), или null. */
-  visible_month: string | null;
-  /** Отмечен ли этот месяц «Показать сотрудникам». */
-  published: boolean;
-  /** '1c' — месяц по суммам 1С (май–август): скрыть нельзя. */
-  published_source: '1c' | 'fot' | null;
   /** «Всем сотрудникам»: листок в ЛК видят все с учёткой, галочки не действуют. */
   access_all: boolean;
   rows: IPayslipRosterRow[];
+}
+
+/** «В личном кабинете»: какой месяц видят сотрудники и с какого можно выбирать. */
+export interface IPayslipVisibleMonth {
+  /** Месяц, который сейчас видят сотрудники; null — ни одного. */
+  month: string | null;
+  /** Последний месяц по суммам 1С: раньше него выбрать нельзя (отметки 1С не снимаются); null — таких нет. */
+  min_month: string | null;
 }
 
 export interface IAdminPayslip {
@@ -47,6 +49,7 @@ export interface IAdminPayslip {
 
 export const PAYROLL_PAYSLIPS_KEYS = {
   all: ['payroll-payslips'] as const,
+  visible: ['payroll-payslips', 'visible-month'] as const,
   rosters: ['payroll-payslips', 'roster'] as const,
   roster: (month: string) => ['payroll-payslips', 'roster', month] as const,
   payslips: ['payroll-payslips', 'payslip'] as const,
@@ -60,13 +63,12 @@ export const payrollPayslipsService = {
   payslip: async (employeeId: number, month: string, signal?: AbortSignal): Promise<IAdminPayslip> =>
     (await apiClient.get<IApiResponse<IAdminPayslip>>(`/payroll/payslips/${employeeId}/${month}`, { signal })).data,
 
-  publish: async (month: string): Promise<void> => {
-    await apiClient.post<IApiResponse<{ month: string; published: boolean }>>('/payroll/payslips/publish', { month });
-  },
+  visibleMonth: async (signal?: AbortSignal): Promise<IPayslipVisibleMonth> =>
+    (await apiClient.get<IApiResponse<IPayslipVisibleMonth>>('/payroll/payslips/visible-month', { signal })).data,
 
-  unpublish: async (month: string): Promise<void> => {
-    await apiClient.post<IApiResponse<{ month: string; published: boolean }>>('/payroll/payslips/unpublish', { month });
-  },
+  /** «В личном кабинете»: сотрудники видят этот (прошедший) месяц. */
+  setVisibleMonth: async (month: string): Promise<IPayslipVisibleMonth> =>
+    (await apiClient.put<IApiResponse<IPayslipVisibleMonth>>('/payroll/payslips/visible-month', { month })).data,
 
   /** Галочка «Доступ в ЛК» у сотрудника. */
   setAccess: async (employeeId: number, allowed: boolean): Promise<void> => {

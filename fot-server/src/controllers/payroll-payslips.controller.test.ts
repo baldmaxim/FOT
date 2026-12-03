@@ -2,15 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Response } from 'express';
 import type { AuthenticatedRequest } from '../types/index.js';
 
-// «Расчётные листы»: месяц — YYYY-MM (400), чужой сотрудник — 403 до сборки листка, «показать сотрудникам» — только
-// прошедший месяц по Москве, аудит — только при настоящем изменении. Доступ в ЛК: галочка — свой охват (403), сотрудник
+// «Расчётные листы»: месяц — YYYY-MM (400), чужой сотрудник — 403 до сборки листка, «В личном кабинете» — только
+// прошедший месяц по Москве и не раньше месяцев 1С (409), аудит — только при настоящем изменении. Доступ в ЛК: галочка — свой охват (403), сотрудник
 // есть (404), событие всем учёткам сотрудника; «всем» — только с охватом «весь штат», без рассылки.
 
 const service = vi.hoisted(() => ({
   getAdminPayslip: vi.fn(),
   listPayslipRoster: vi.fn(),
-  publishPayslipMonth: vi.fn(),
-  unpublishPayslipMonth: vi.fn(),
+  getPayslipVisibleMonthState: vi.fn(),
+  setVisiblePayslipMonth: vi.fn(),
   setEmployeePayslipAccess: vi.fn(),
   setPayslipAccessAll: vi.fn(),
 }));
@@ -48,10 +48,10 @@ const makeRes = () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  service.listPayslipRoster.mockResolvedValue({ month: '2026-10', visible_month: '2026-08', published: false, rows: [] });
+  service.listPayslipRoster.mockResolvedValue({ month: '2026-10', access_all: false, rows: [] });
   service.getAdminPayslip.mockResolvedValue({ payslip: null, viewed_at: null, visible_month: null, employee_access: false });
-  service.publishPayslipMonth.mockResolvedValue(true);
-  service.unpublishPayslipMonth.mockResolvedValue('removed');
+  service.getPayslipVisibleMonthState.mockResolvedValue({ month: '2026-10', min_month: '2026-08' });
+  service.setVisiblePayslipMonth.mockResolvedValue({ result: 'changed', previous: '2026-08' });
   scope.canRead.mockResolvedValue(true);
   staff.resolve.mockResolvedValue({ contractorRootId: null, departmentIds: null });
   service.setEmployeePayslipAccess.mockResolvedValue(true);
@@ -74,7 +74,7 @@ describe('payrollPayslipsController', () => {
     const ok = makeRes();
     await payrollPayslipsController.list(makeReq({ query: { month: '2026-10' } }), ok);
     expect(service.listPayslipRoster).toHaveBeenCalledWith({ contractorRootId: null, departmentIds: null }, '2026-10');
-    expect(ok.body).toMatchObject({ success: true, data: { visible_month: '2026-08' } });
+    expect(ok.body).toMatchObject({ success: true, data: { month: '2026-10' } });
   });
 
   it('листок: сотрудник вне охвата — 403, листок не собирается', async () => {
@@ -92,49 +92,42 @@ describe('payrollPayslipsController', () => {
     expect(res.body).toMatchObject({ success: true });
   });
 
-  it('показать: текущий и будущий месяц — 400; прошедший — отметка и аудит', async () => {
-    for (const month of ['2026-12', '2027-01']) {
+  it('месяц ЛК: чтение — как есть', async () => {
+    const res = makeRes();
+    await payrollPayslipsController.getVisibleMonth(makeReq({}), res);
+    expect(res.body).toEqual({ success: true, data: { month: '2026-10', min_month: '2026-08' } });
+  });
+
+  it('месяц ЛК: плохой, текущий и будущий месяц — 400, ничего не пишется', async () => {
+    for (const month of ['октябрь', '2026-12', '2027-01']) {
       const res = makeRes();
-      await payrollPayslipsController.publish(makeReq({ body: { month } }), res);
+      await payrollPayslipsController.setVisibleMonth(makeReq({ body: { month } }), res);
       expect(res.statusCode).toBe(400);
     }
-    expect(service.publishPayslipMonth).not.toHaveBeenCalled();
-
-    const res = makeRes();
-    await payrollPayslipsController.publish(makeReq({ body: { month: '2026-11' } }), res);
-    expect(service.publishPayslipMonth).toHaveBeenCalledWith('2026-11');
-    expect(audit.logFromRequest).toHaveBeenCalledWith(expect.anything(), 'u1', 'PAYROLL_PAYSLIP_MONTH_PUBLISHED',
-      expect.objectContaining({ entityId: '2026-11' }));
-    expect(res.body).toEqual({ success: true, data: { month: '2026-11', published: true } });
+    expect(service.setVisiblePayslipMonth).not.toHaveBeenCalled();
   });
 
-  it('повтор отметки и снятие несуществующей — без аудита', async () => {
-    service.publishPayslipMonth.mockResolvedValue(false);
-    service.unpublishPayslipMonth.mockResolvedValue('absent');
-    await payrollPayslipsController.publish(makeReq({ body: { month: '2026-10' } }), makeRes());
-    await payrollPayslipsController.unpublish(makeReq({ body: { month: '2026-10' } }), makeRes());
+  it('месяц ЛК: выбран прошедший — аудит «было → стало», в ответе новое состояние', async () => {
+    const res = makeRes();
+    await payrollPayslipsController.setVisibleMonth(makeReq({ body: { month: '2026-10' } }), res);
+    expect(service.setVisiblePayslipMonth).toHaveBeenCalledWith('2026-10');
+    expect(audit.logFromRequest).toHaveBeenCalledWith(expect.anything(), 'u1', 'PAYROLL_PAYSLIP_VISIBLE_MONTH_CHANGED',
+      expect.objectContaining({ entityId: '2026-10', details: { from: '2026-08', to: '2026-10' } }));
+    expect(res.body).toEqual({ success: true, data: { month: '2026-10', min_month: '2026-08' } });
+  });
+
+  it('месяц ЛК: тот же — без аудита; раньше месяцев 1С — 409 без аудита', async () => {
+    service.setVisiblePayslipMonth.mockResolvedValueOnce({ result: 'same', previous: '2026-10' });
+    const same = makeRes();
+    await payrollPayslipsController.setVisibleMonth(makeReq({ body: { month: '2026-10' } }), same);
+    expect(same.body).toMatchObject({ success: true });
+
+    service.setVisiblePayslipMonth.mockResolvedValueOnce({ result: 'locked_1c', min_month: '2026-08' });
+    const locked = makeRes();
+    await payrollPayslipsController.setVisibleMonth(makeReq({ body: { month: '2026-06' } }), locked);
+    expect(locked.statusCode).toBe(409);
+    expect(locked.body).toMatchObject({ success: false, min_month: '2026-08' });
     expect(audit.logFromRequest).not.toHaveBeenCalled();
-  });
-
-  it('скрыть месяц 1С — 409 без аудита', async () => {
-    service.unpublishPayslipMonth.mockResolvedValue('locked_1c');
-    const res = makeRes();
-    await payrollPayslipsController.unpublish(makeReq({ body: { month: '2026-08' } }), res);
-    expect(res.statusCode).toBe(409);
-    expect(audit.logFromRequest).not.toHaveBeenCalled();
-  });
-
-  it('скрыть: снятие и аудит; плохой месяц — 400', async () => {
-    const bad = makeRes();
-    await payrollPayslipsController.unpublish(makeReq({ body: { month: 'октябрь' } }), bad);
-    expect(bad.statusCode).toBe(400);
-
-    const res = makeRes();
-    await payrollPayslipsController.unpublish(makeReq({ body: { month: '2026-10' } }), res);
-    expect(service.unpublishPayslipMonth).toHaveBeenCalledWith('2026-10');
-    expect(audit.logFromRequest).toHaveBeenCalledWith(expect.anything(), 'u1', 'PAYROLL_PAYSLIP_MONTH_UNPUBLISHED',
-      expect.objectContaining({ entityId: '2026-10' }));
-    expect(res.body).toEqual({ success: true, data: { month: '2026-10', published: false } });
   });
 
   it('экспорт: снимок экрана в xlsx; кривое тело — 400', async () => {

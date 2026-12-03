@@ -16,16 +16,16 @@ import { RegistryPanel } from '../ui/registry/RegistryPanel';
 import { PayslipsAccessBar } from './PayslipsAccessBar';
 import { PayslipsAccessCell } from './PayslipsAccessCell';
 import { PayslipsDetail } from './PayslipsDetail';
-import { PayslipsPublishBar } from './PayslipsPublishBar';
+import { PayslipsVisibleMonth } from './PayslipsVisibleMonth';
 import modal from './PayrollModal.module.css';
 import styles from './PayslipsModal.module.css';
 
 interface IPayslipsModalProps {
-  /** Месяц при открытии — последний из выбранных на «Расчётах». */
+  /** Месяц, если в ЛК не показан ни один (или месяц ЛК не загрузился): последний из выбранных на «Расчётах». */
   initialMonth: string;
   /** Месяцы, которые можно выбрать (по возрастанию) — как у «Расчётов». */
   monthOptions: string[];
-  /** «Показать сотрудникам» / «Скрыть от сотрудников» и доступ в ЛК — правка «Расчётов». */
+  /** Месяц «В личном кабинете» и доступ в ЛК — правка «Расчётов». */
   canEdit: boolean;
   onClose: () => void;
 }
@@ -37,25 +37,34 @@ const sendExport = payrollPayslipsService.exportRoster;
 
 /**
  * «Расчёты» → «Расчётные листы»: сотрудники месяца (тот же охват, что у «Расчётов») и когда каждый впервые открыл свой
- * листок в ЛК; клик по строке — листок ровно в том виде, что у сотрудника. С правкой «Расчётов» — «Показать
- * сотрудникам» прошедший месяц (в ЛК виден последний показанный) или «Скрыть от сотрудников», и доступ к листку в ЛК:
- * галочка в строке или «Всем сотрудникам».
+ * листок в ЛК; клик по строке — листок ровно в том виде, что у сотрудника. Два выбора: «Месяц» — что смотрим в окне
+ * (открывается на месяце из ЛК), «В личном кабинете» — какой месяц видят сотрудники. С правкой «Расчётов» — выбор
+ * месяца ЛК и доступ к листку: галочка в строке или «Всем сотрудникам». Всё — сразу, без подтверждений.
  */
 export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOptions, canEdit, onClose }) => {
   const titleId = useId();
   const monthLabelId = useId();
-  const [month, setMonth] = useState(initialMonth);
+  const [picked, setPicked] = useState<string | null>(null);
   const [opened, setOpened] = useState<IPayslipRosterRow | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const [currentMonth] = useState(moscowCurrentMonth);
-  const query = useQuery({
-    queryKey: PAYROLL_PAYSLIPS_KEYS.roster(month),
-    queryFn: ({ signal }) => payrollPayslipsService.roster(month, signal),
-    // Общий клиент не перезапрашивает при монтировании (App.tsx): окно — всегда свежие просмотры.
+  // Общий клиент не перезапрашивает при монтировании (App.tsx): окно — всегда свежие месяц ЛК и просмотры.
+  const visibleQuery = useQuery({
+    queryKey: PAYROLL_PAYSLIPS_KEYS.visible,
+    queryFn: ({ signal }) => payrollPayslipsService.visibleMonth(signal),
     staleTime: 0,
     refetchOnMount: 'always',
   });
-  const period = formatMonthLabel(month);
+  // Окно открывается на месяце ЛК; ни одного или ошибка — на месяце «Расчётов»; null — месяц ЛК ещё грузится.
+  const month = picked ?? visibleQuery.data?.month ?? (visibleQuery.isPending ? null : initialMonth);
+  const query = useQuery({
+    queryKey: PAYROLL_PAYSLIPS_KEYS.roster(month ?? ''),
+    queryFn: ({ signal }) => payrollPayslipsService.roster(month ?? '', signal),
+    enabled: month !== null,
+    staleTime: 0,
+    refetchOnMount: 'always',
+  });
+  const period = month ? formatMonthLabel(month) : '';
   const accessAll = query.data?.access_all ?? false;
   const columns = useMemo(() => payslipRosterColumns(accessAll), [accessAll]);
   const buildExport = useMemo(
@@ -78,14 +87,14 @@ export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOpti
         <>
           <header className={modal.header}>
             <div className={modal.headerText}>
-              <h2 id={titleId} className={modal.title}>Расчётные листы · {period}</h2>
+              <h2 id={titleId} className={modal.title}>{period ? `Расчётные листы · ${period}` : 'Расчётные листы'}</h2>
             </div>
             <button type="button" className={modal.closeButton} onClick={requestClose} aria-label="Закрыть">
               <X size={20} aria-hidden="true" />
             </button>
           </header>
 
-          {opened ? (
+          {opened && month ? (
             <div className={modal.body}>
               <PayslipsDetail
                 employeeId={opened.employee_id}
@@ -100,16 +109,29 @@ export const PayslipsModal: FC<IPayslipsModalProps> = ({ initialMonth, monthOpti
               <div className={styles.toolbar}>
                 <div className={styles.monthField}>
                   <span id={monthLabelId} className={styles.monthLabel}>Месяц</span>
-                  <MonthSelect value={month} options={monthOptions} onChange={setMonth} labelledBy={monthLabelId} className={styles.monthSelect} />
+                  <MonthSelect
+                    value={month ?? ''}
+                    options={monthOptions}
+                    onChange={setPicked}
+                    disabled={month === null}
+                    labelledBy={monthLabelId}
+                    className={styles.monthSelect}
+                  />
                 </div>
-                <PayslipsPublishBar month={month} roster={query.data} canPublish={canEdit} currentMonth={currentMonth} />
+                <PayslipsVisibleMonth
+                  state={visibleQuery.data}
+                  canEdit={canEdit}
+                  currentMonth={currentMonth}
+                  fallbackFrom={monthOptions[0] ?? initialMonth}
+                  onChanged={setPicked}
+                />
                 <PayslipsAccessBar roster={query.data} canEdit={canEdit} />
               </div>
               <RegistryPanel
                 label="Расчётные листы"
                 columns={columns}
                 rows={query.data?.rows}
-                isLoading={query.isPending}
+                isLoading={month === null || query.isPending}
                 isError={query.isError}
                 onRetry={() => { void query.refetch(); }}
                 rowKey={rowKey}

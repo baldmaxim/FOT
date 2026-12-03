@@ -51,7 +51,7 @@ export const PayslipsAccessCell: FC<IPayslipsAccessCellProps> = ({ row, accessAl
   const action = checked ? 'Закрыть' : 'Открыть';
   return (
     <label
-      className={styles.accessCheck}
+      className={`${styles.accessCheck} ${styles.accessCheckRow}`}
       onClick={event => event.stopPropagation()}
       title={accessAll ? 'Открыт всем сотрудникам' : `${action} расчётный лист в личном кабинете`}
     >

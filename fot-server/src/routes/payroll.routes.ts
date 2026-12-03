@@ -207,12 +207,12 @@ router.get('/remainder-approvals', paymentsView, payrollRemainderApprovalsContro
 router.post('/remainder-approvals', paymentsEdit, payrollRemainderApprovalsController.approve);
 router.post('/remainder-approvals/revoke', paymentsEdit, payrollRemainderApprovalsController.revoke);
 
-// «Расчётные листы» (миграция 393): листок любого сотрудника охвата в виде ЛК и его первый просмотр; «Показать
-// сотрудникам» — последний отмеченный месяц виден в ЛК.
+// «Расчётные листы» (миграция 393): листок любого сотрудника охвата в виде ЛК и его первый просмотр; «В личном
+// кабинете» — какой месяц видят сотрудники; доступ к листку в ЛК — галочка и «Всем сотрудникам».
 router.get('/payslips', paymentsView, payrollPayslipsController.list);
+router.get('/payslips/visible-month', paymentsView, payrollPayslipsController.getVisibleMonth);
+router.put('/payslips/visible-month', paymentsEdit, payrollPayslipsController.setVisibleMonth);
 router.get('/payslips/:empId/:month', paymentsView, serverTiming('payroll_payslip'), payrollPayslipsController.get);
-router.post('/payslips/publish', paymentsEdit, payrollPayslipsController.publish);
-router.post('/payslips/unpublish', paymentsEdit, payrollPayslipsController.unpublish);
 router.post('/payslips/export', paymentsView, payrollPayslipsController.exportRoster);
 router.put('/payslips/access-all', paymentsEdit, payrollPayslipsController.setAccessAll);
 router.put('/payslips/access/:empId', paymentsEdit, payrollPayslipsController.setAccess);

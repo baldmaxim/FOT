@@ -1,7 +1,7 @@
 /**
  * Окно «Расчётные листы» на «Расчётах» (миграция 393): состав месяца с временем первого просмотра, листок сотрудника за
- * любой месяц в виде ЛК, отметка «показать сотрудникам» (последний отмеченный месяц виден в ЛК) и доступ к листку в ЛК —
- * галочка сотрудника и «Всем сотрудникам». Чтение — право просмотра «Расчётов», отметка и доступ — правка (гарды в
+ * любой месяц в виде ЛК, выбор «В личном кабинете» (какой месяц видят сотрудники) и доступ к листку в ЛК — галочка
+ * сотрудника и «Всем сотрудникам». Чтение — право просмотра «Расчётов», месяц ЛК и доступ — правка (гарды в
  * payroll.routes.ts); «всем» — ещё и весь штат.
  */
 import type { Response } from 'express';
@@ -12,11 +12,11 @@ import { query, queryOne } from '../config/postgres.js';
 import { auditService } from '../services/audit.service.js';
 import {
   getAdminPayslip,
+  getPayslipVisibleMonthState,
   listPayslipRoster,
-  publishPayslipMonth,
   setEmployeePayslipAccess,
   setPayslipAccessAll,
-  unpublishPayslipMonth,
+  setVisiblePayslipMonth,
 } from '../services/payroll/payroll-payslips-admin.service.js';
 import { getIo } from '../socket/io-instance.js';
 import { resolvePayrollStaffScope } from '../services/payroll/payroll-registry-scope.service.js';
@@ -70,11 +70,21 @@ const get = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   }
 };
 
+/** GET /api/payroll/payslips/visible-month — какой месяц видят сотрудники в ЛК и с какого месяца можно выбирать. */
+const getVisibleMonth = async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
+  try {
+    res.json({ success: true, data: await getPayslipVisibleMonthState() });
+  } catch (err) {
+    console.error('payrollPayslips.getVisibleMonth error:', err);
+    res.status(500).json({ success: false, error: 'Ошибка загрузки месяца личного кабинета' });
+  }
+};
+
 /**
- * POST /api/payroll/payslips/publish { month } — показать месяц сотрудникам: в ЛК виден последний отмеченный месяц.
- * Только прошедший месяц (по Москве): текущий ещё не оплачен.
+ * PUT /api/payroll/payslips/visible-month { month } — «В личном кабинете»: сотрудники видят этот месяц. Только прошедший
+ * (по Москве): текущий ещё не оплачен. Раньше последнего месяца 1С — 409: отметки 1С не снимаются.
  */
-const publish = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+const setVisibleMonth = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const parsed = monthBodySchema.safeParse(req.body);
   if (!parsed.success) {
     badRequest(res, parsed.error);
@@ -82,49 +92,28 @@ const publish = async (req: AuthenticatedRequest, res: Response): Promise<void> 
   }
   const { month } = parsed.data;
   if (month >= moscowTodayIso().slice(0, 7)) {
-    res.status(400).json({ success: false, error: 'Показать сотрудникам можно только прошедший месяц' });
+    res.status(400).json({ success: false, error: 'В личном кабинете можно показать только прошедший месяц' });
     return;
   }
   try {
-    const added = await publishPayslipMonth(month);
-    if (added) {
-      await auditService.logFromRequest(req, req.user.id, 'PAYROLL_PAYSLIP_MONTH_PUBLISHED', {
-        entityType: 'employee_payslip_month', entityId: month, details: { month },
+    const outcome = await setVisiblePayslipMonth(month);
+    if (outcome.result === 'locked_1c') {
+      res.status(409).json({
+        success: false,
+        error: 'Раньше последнего месяца по данным 1С выбрать нельзя: месяцы 1С не снимаются',
+        min_month: outcome.min_month,
       });
-    }
-    res.json({ success: true, data: { month, published: true } });
-  } catch (err) {
-    console.error('payrollPayslips.publish error:', err);
-    res.status(500).json({ success: false, error: 'Не удалось показать месяц сотрудникам' });
-  }
-};
-
-/**
- * POST /api/payroll/payslips/unpublish { month } — скрыть месяц: сотрудники видят предыдущий отмеченный. Месяц по данным
- * 1С (май–август) — 409: его повторный показ стал бы месяцем ФОТ.
- */
-const unpublish = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
-  const parsed = monthBodySchema.safeParse(req.body);
-  if (!parsed.success) {
-    badRequest(res, parsed.error);
-    return;
-  }
-  const { month } = parsed.data;
-  try {
-    const result = await unpublishPayslipMonth(month);
-    if (result === 'locked_1c') {
-      res.status(409).json({ success: false, error: 'Месяц показан по данным 1С — скрыть его нельзя' });
       return;
     }
-    if (result === 'removed') {
-      await auditService.logFromRequest(req, req.user.id, 'PAYROLL_PAYSLIP_MONTH_UNPUBLISHED', {
-        entityType: 'employee_payslip_month', entityId: month, details: { month },
+    if (outcome.result === 'changed') {
+      await auditService.logFromRequest(req, req.user.id, 'PAYROLL_PAYSLIP_VISIBLE_MONTH_CHANGED', {
+        entityType: 'employee_payslip_month', entityId: month, details: { from: outcome.previous, to: month },
       });
     }
-    res.json({ success: true, data: { month, published: false } });
+    res.json({ success: true, data: await getPayslipVisibleMonthState() });
   } catch (err) {
-    console.error('payrollPayslips.unpublish error:', err);
-    res.status(500).json({ success: false, error: 'Не удалось скрыть месяц' });
+    console.error('payrollPayslips.setVisibleMonth error:', err);
+    res.status(500).json({ success: false, error: 'Не удалось изменить месяц личного кабинета' });
   }
 };
 
@@ -221,4 +210,6 @@ const setAccessAll = async (req: AuthenticatedRequest, res: Response): Promise<v
   }
 };
 
-export const payrollPayslipsController = { list, get, publish, unpublish, exportRoster, setAccess, setAccessAll };
+export const payrollPayslipsController = {
+  list, get, getVisibleMonth, setVisibleMonth, exportRoster, setAccess, setAccessAll,
+};

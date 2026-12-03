@@ -284,9 +284,8 @@ export const AUDIT_ACTIONS = {
   PAYROLL_SUPPLEMENT_REASON_ADDED: 'PAYROLL_SUPPLEMENT_REASON_ADDED',
   PAYROLL_SUPPLEMENT_REASON_RENAMED: 'PAYROLL_SUPPLEMENT_REASON_RENAMED',
   PAYROLL_SUPPLEMENT_REASON_DELETED: 'PAYROLL_SUPPLEMENT_REASON_DELETED',
-  // Расчётный лист в ЛК: месяц показан сотрудникам / скрыт (окно «Расчётные листы», employee_payslip_months).
-  PAYROLL_PAYSLIP_MONTH_PUBLISHED: 'PAYROLL_PAYSLIP_MONTH_PUBLISHED',
-  PAYROLL_PAYSLIP_MONTH_UNPUBLISHED: 'PAYROLL_PAYSLIP_MONTH_UNPUBLISHED',
+  // Расчётный лист в ЛК: выбран месяц «В личном кабинете» (окно «Расчётные листы», employee_payslip_months), from → to.
+  PAYROLL_PAYSLIP_VISIBLE_MONTH_CHANGED: 'PAYROLL_PAYSLIP_VISIBLE_MONTH_CHANGED',
   // Доступ к расчётному листу в ЛК из окна «Расчётные листы»: галочка сотрудника и «Всем сотрудникам».
   PAYROLL_PAYSLIP_ACCESS_GRANTED: 'PAYROLL_PAYSLIP_ACCESS_GRANTED',
   PAYROLL_PAYSLIP_ACCESS_REVOKED: 'PAYROLL_PAYSLIP_ACCESS_REVOKED',

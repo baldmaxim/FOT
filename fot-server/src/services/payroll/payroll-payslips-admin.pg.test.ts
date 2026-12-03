@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 // Окно «Расчётные листы» (миграция 393) на настоящем PostgreSQL: состав месяца как у «Расчётов» (охват, подрядчики,
-// принятый позже, уволенный в месяце и раньше, архив), время первого просмотра, отметка «показать сотрудникам»
-// (новый месяц — 'fot', '1c' не трогается, видимый — последний), листок любого месяца с источником отметки, доступ в ЛК
+// принятый позже, уволенный в месяце и раньше, архив), время первого просмотра, выбор «В личном кабинете» (новый
+// месяц — 'fot', '1c' не трогается и не снимается, видимый — последний), листок любого месяца с источником отметки, доступ в ЛК
 // (галочка сотрудника и «Всем сотрудникам») — тем же предикатом, что page-гейт ЛК.
 // Сборка листка подменена (её проверяет employee-payslip.pg.test). Только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД.
 
@@ -27,6 +27,21 @@ vi.mock('../../config/postgres.js', async () => {
     query: async (sql: string, params?: readonly unknown[]) => (await run(sql, params)).rows,
     queryOne: async (sql: string, params?: readonly unknown[]) => (await run(sql, params)).rows[0] ?? null,
     execute: async (sql: string, params?: readonly unknown[]) => (await run(sql, params)).rowCount ?? 0,
+    withTransaction: async <T,>(fn: (client: import('pg').PoolClient) => Promise<T>): Promise<T> => {
+      if (!pg.pool) throw new Error('FOT_TEST_PG_URL не задан');
+      const client = await pg.pool.connect();
+      try {
+        await client.query('BEGIN');
+        const result = await fn(client);
+        await client.query('COMMIT');
+        return result;
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
   };
 });
 vi.mock('./payroll-registry-scope.service.js', async importOriginal => ({
@@ -42,9 +57,10 @@ vi.mock('./employee-payslip.service.js', async importOriginal => ({
 }));
 
 const {
-  getAdminPayslip, listPayslipRoster, publishPayslipMonth, setEmployeePayslipAccess, setPayslipAccessAll,
-  unpublishPayslipMonth,
+  getAdminPayslip, getPayslipVisibleMonthState, listPayslipRoster, setEmployeePayslipAccess, setPayslipAccessAll,
+  setVisiblePayslipMonth,
 } = await import('./payroll-payslips-admin.service.js');
+const { getPublishedPayslipMonth } = await import('./employee-payslip.service.js');
 const { hasEmployeePayslipAccess } = await import('../employee-payslip-access.service.js');
 
 const read = (name: string) => readFileSync(fileURLToPath(new URL(`../../../../docs/migrations/${name}`, import.meta.url)), 'utf8');
@@ -161,32 +177,37 @@ describe.skipIf(!PG_URL)('payroll-payslips-admin — PostgreSQL', () => {
     expect((await listPayslipRoster({ contractorRootId: CONTR, departmentIds: [] }, '2026-10')).rows).toEqual([]);
   });
 
-  it('отметка: видимый — последний; новый месяц — fot, повтор не дублирует; снятие возвращает прошлый', async () => {
-    expect(await listPayslipRoster(ALL, '2026-10'))
-      .toMatchObject({ month: '2026-10', visible_month: '2026-08', published: false, published_source: null });
+  it('«В личном кабинете»: видимый — выбранный; позже — снимаются fot, 1С не снимается; раньше 1С — locked_1c', async () => {
+    const marks = async () => q(`SELECT to_char(month, 'YYYY-MM') AS month, source FROM employee_payslip_months
+                                 WHERE month >= '2026-08-01' ORDER BY 1`);
+    expect(await getPayslipVisibleMonthState()).toEqual({ month: '2026-08', min_month: '2026-08' });
 
-    expect(await publishPayslipMonth('2026-10')).toBe(true);
-    expect(await publishPayslipMonth('2026-10')).toBe(false);
-    expect(await listPayslipRoster(ALL, '2026-10')).toMatchObject({ visible_month: '2026-10', published: true, published_source: 'fot' });
-    expect(await listPayslipRoster(ALL, '2026-08')).toMatchObject({ visible_month: '2026-10', published: true, published_source: '1c' });
-    expect(await q(`SELECT to_char(month, 'YYYY-MM') AS month, source FROM employee_payslip_months WHERE month >= '2026-08-01' ORDER BY 1`))
-      .toEqual([{ month: '2026-08', source: '1c' }, { month: '2026-10', source: 'fot' }]);
-    // Отмеченный раньше '1c' публикация не перетирает.
-    expect(await publishPayslipMonth('2026-08')).toBe(false);
-    expect(await q(`SELECT source FROM employee_payslip_months WHERE month = '2026-08-01'`)).toEqual([{ source: '1c' }]);
+    expect(await setVisiblePayslipMonth('2026-10')).toEqual({ result: 'changed', previous: '2026-08' });
+    expect(await getPublishedPayslipMonth()).toEqual({ month: '2026-10', source: 'fot' });
+    expect(await setVisiblePayslipMonth('2026-10')).toEqual({ result: 'same', previous: '2026-10' });
 
-    // Месяц 1С не снимается: «Скрыть» + «Показать» превратили бы его в месяц ФОТ.
-    expect(await unpublishPayslipMonth('2026-08')).toBe('locked_1c');
-    expect(await q(`SELECT source FROM employee_payslip_months WHERE month = '2026-08-01'`)).toEqual([{ source: '1c' }]);
+    // Назад на сентябрь: октябрь снят, сентябрь отмечен.
+    expect(await setVisiblePayslipMonth('2026-09')).toEqual({ result: 'changed', previous: '2026-10' });
+    expect(await marks()).toEqual([{ month: '2026-08', source: '1c' }, { month: '2026-09', source: 'fot' }]);
 
-    expect(await unpublishPayslipMonth('2026-10')).toBe('removed');
-    expect(await unpublishPayslipMonth('2026-10')).toBe('absent');
-    expect(await listPayslipRoster(ALL, '2026-10')).toMatchObject({ visible_month: '2026-08', published: false });
+    // Назад на август: отметки ФОТ позже сняты, август — по-прежнему 1С.
+    expect(await setVisiblePayslipMonth('2026-08')).toEqual({ result: 'changed', previous: '2026-09' });
+    expect(await marks()).toEqual([{ month: '2026-08', source: '1c' }]);
+    expect(await getPublishedPayslipMonth()).toEqual({ month: '2026-08', source: '1c' });
+
+    // Раньше последнего месяца 1С нельзя: июль/август 1С не снимаются.
+    expect(await setVisiblePayslipMonth('2026-06')).toEqual({ result: 'locked_1c', min_month: '2026-08' });
+    expect(await getPayslipVisibleMonthState()).toEqual({ month: '2026-08', min_month: '2026-08' });
+
+    // Два редактора разом: по очереди (блокировка), видимым остаётся один из выбранных.
+    await Promise.all([setVisiblePayslipMonth('2026-10'), setVisiblePayslipMonth('2026-09')]);
+    expect(['2026-09', '2026-10']).toContain((await getPublishedPayslipMonth())?.month);
+    expect((await marks())[0]).toEqual({ month: '2026-08', source: '1c' });
   });
 
   it('листок любого месяца: источник отметки (нет — fot), просмотр, видимый месяц и доступ сотрудника', async () => {
     await q(`INSERT INTO employee_payslip_views (employee_id, month, viewed_at) VALUES (2520, '2026-10-01', '2026-12-03 11:05:07+00')`);
-    await publishPayslipMonth('2026-10');
+    await setVisiblePayslipMonth('2026-10');
 
     expect(await getAdminPayslip(2520, '2026-10', req)).toEqual({
       payslip: { state: 'not_ready', month: '2026-10' },

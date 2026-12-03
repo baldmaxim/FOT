@@ -1,7 +1,7 @@
 /**
  * Окно «Расчётные листы» на «Расчётах»: любой сотрудник охвата за любой месяц — листок ровно в том виде, в каком его видит
- * сотрудник в ЛК (buildEmployeePayslip, без фиксации бригад), и время его первого просмотра (миграция 393); отметка
- * «показать сотрудникам» — последний отмеченный месяц employee_payslip_months виден в ЛК (решение 03.12.2026).
+ * сотрудник в ЛК (buildEmployeePayslip, без фиксации бригад), и время его первого просмотра (миграция 393); выбор
+ * «В личном кабинете» — какой месяц видят сотрудники: последний отмеченный в employee_payslip_months (решения 03.12.2026).
  *
  * Состав месяца — как у списка «Расчётов» и «Остатка к выплате» (payroll-remainder-1c.service): штат зарплаты охвата
  * пользователя, работавшие в месяце и уволенные, видимые в нём. Просмотр здесь не пишется.
@@ -9,13 +9,12 @@
  * Доступ к листку в ЛК (353) ведётся здесь же: галочка сотрудника — список employee_payslip_access, «Всем
  * сотрудникам» — system_settings.employee_payslip_for_all (решение 03.12.2026). Проверка — hasEmployeePayslipAccess.
  */
-import { execute, query, queryOne } from '../../config/postgres.js';
+import { execute, query, queryOne, withTransaction } from '../../config/postgres.js';
 import type { AuthenticatedRequest } from '../../types/index.js';
 import { EMPLOYEE_PAYSLIP_FOR_ALL_KEY, hasEmployeePayslipAccess } from '../employee-payslip-access.service.js';
 import { effectiveDepartmentSql } from '../employees-export.service.js';
 import {
   buildEmployeePayslip,
-  type EmployeePayslipSource,
   getPayslipMonthMark,
   getPublishedPayslipMonth,
   getVisiblePayslipMonth,
@@ -43,12 +42,6 @@ export interface IPayslipRosterRow {
 
 export interface IPayslipRoster {
   month: string;
-  /** Месяц, который сейчас видят сотрудники (последний отмеченный); null — ни одного. */
-  visible_month: string | null;
-  /** Отмечен ли выбранный месяц. */
-  published: boolean;
-  /** Источник отметки: '1c' (май–август, суммы 1С) скрыть нельзя — повторный показ сделал бы его месяцем ФОТ. */
-  published_source: EmployeePayslipSource | null;
   /** «Всем сотрудникам»: листок в ЛК видят все с учёткой, галочки не действуют. */
   access_all: boolean;
   rows: IPayslipRosterRow[];
@@ -82,9 +75,7 @@ export const listPayslipRoster = async (
   month: string,
 ): Promise<IPayslipRoster> => {
   const monthStart = `${month}-01`;
-  const [published, mark, archiveId, accessAll] = await Promise.all([
-    getPublishedPayslipMonth(),
-    getPayslipMonthMark(month),
+  const [archiveId, accessAll] = await Promise.all([
     resolvePayrollArchiveDepartmentId(),
     loadPayslipAccessAll(),
   ]);
@@ -95,9 +86,6 @@ export const listPayslipRoster = async (
     ]);
   return {
     month,
-    visible_month: published?.month ?? null,
-    published: mark !== null,
-    published_source: mark?.source ?? null,
     access_all: accessAll,
     rows: rows.map(row => ({ ...row, employee_id: Number(row.employee_id) })),
   };
@@ -132,28 +120,56 @@ export const getAdminPayslip = async (
   return { payslip, viewed_at: viewedAt, visible_month: visible?.month ?? null, employee_access: access };
 };
 
-/** Показать месяц сотрудникам: новый — источник 'fot'; отмеченный раньше (май–август '1c') не трогается. true — добавлен. */
-export const publishPayslipMonth = async (month: string): Promise<boolean> => (
-  await execute(
-    `INSERT INTO employee_payslip_months (month, source) VALUES (($1 || '-01')::date, 'fot')
-     ON CONFLICT (month) DO NOTHING`,
-    [month],
-  )
-) > 0;
+/** Месяц в ЛК и нижняя граница выбора «В личном кабинете». */
+export interface IPayslipVisibleMonthState {
+  /** Месяц, который видят сотрудники (последний отмеченный); null — ни одного. */
+  month: string | null;
+  /**
+   * Последний месяц по суммам 1С ('1c', май–август): раньше него выбрать нельзя — отметки '1c' не снимаются (иначе
+   * повторный выбор записал бы их 'fot', и сотрудник увидел бы расчёт ФОТ вместо сумм 1С). null — месяцев 1С нет.
+   */
+  min_month: string | null;
+}
+
+const LAST_1C_MONTH_SQL = `SELECT to_char(max(month), 'YYYY-MM') AS month FROM employee_payslip_months WHERE source = '1c'`;
+
+export const getPayslipVisibleMonthState = async (): Promise<IPayslipVisibleMonthState> => {
+  const [published, last1c] = await Promise.all([
+    getPublishedPayslipMonth(),
+    queryOne<{ month: string | null }>(LAST_1C_MONTH_SQL),
+  ]);
+  return { month: published?.month ?? null, min_month: last1c?.month ?? null };
+};
+
+export type SetVisiblePayslipMonthResult =
+  | { result: 'changed' | 'same'; previous: string | null }
+  | { result: 'locked_1c'; min_month: string };
 
 /**
- * Скрыть месяц от сотрудников: снимается только отметка 'fot'. Месяц '1c' не снимается — повторный «Показать»
- * записал бы его как 'fot', и сотрудник увидел бы расчёт ФОТ вместо сумм 1С (у Есенова за август они расходятся).
+ * «В личном кабинете»: сотрудники видят этот месяц. Он отмечается (новый — 'fot', '1c' не трогается), отметки 'fot'
+ * позже него снимаются — видимым становится он. Раньше последнего месяца 1С — 'locked_1c'. Блокировка — от двух
+ * редакторов разом (иначе оба прочли бы прежний месяц и оставили две разные отметки).
  */
-export const unpublishPayslipMonth = async (month: string): Promise<'removed' | 'absent' | 'locked_1c'> => {
-  const mark = await getPayslipMonthMark(month);
-  if (mark?.source === '1c') return 'locked_1c';
-  const removed = await execute(
-    `DELETE FROM employee_payslip_months WHERE month = ($1 || '-01')::date AND source = 'fot'`,
-    [month],
-  );
-  return removed > 0 ? 'removed' : 'absent';
-};
+export const setVisiblePayslipMonth = async (month: string): Promise<SetVisiblePayslipMonthResult> => withTransaction(
+  async client => {
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext('employee_payslip_months'))`);
+    const last1c = (await client.query<{ month: string | null }>(LAST_1C_MONTH_SQL)).rows[0]?.month ?? null;
+    if (last1c && month < last1c) return { result: 'locked_1c', min_month: last1c };
+    const previous = (await client.query<{ month: string }>(
+      `SELECT to_char(month, 'YYYY-MM') AS month FROM employee_payslip_months ORDER BY month DESC LIMIT 1`,
+    )).rows[0]?.month ?? null;
+    if (previous === month) return { result: 'same', previous };
+    await client.query(
+      `INSERT INTO employee_payslip_months (month, source) VALUES (($1 || '-01')::date, 'fot') ON CONFLICT (month) DO NOTHING`,
+      [month],
+    );
+    await client.query(
+      `DELETE FROM employee_payslip_months WHERE month > ($1 || '-01')::date AND source = 'fot'`,
+      [month],
+    );
+    return { result: 'changed', previous };
+  },
+);
 
 /** Галочка «Доступ в ЛК» у сотрудника: список employee_payslip_access. true — изменилось (повтор — false). */
 export const setEmployeePayslipAccess = async (employeeId: number, allowed: boolean): Promise<boolean> => (

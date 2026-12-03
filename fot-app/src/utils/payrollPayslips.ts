@@ -1,5 +1,6 @@
 import type { IAdminPayslip, IPayslipRosterRow } from '../services/payrollPayslipsService';
 import { formatPayslipViewedAt } from './employeePayslip';
+import { shiftMonth } from './moscowDate';
 import { buildExportTable, type IRegistryColumn, type ITableExportSnapshot } from './tableView';
 
 /**
@@ -59,6 +60,21 @@ export const payslipRosterExport = (
   columns: payslipRosterColumns(accessAll),
   rows,
 });
+
+/**
+ * Месяцы выбора «В личном кабинете» (по возрастанию): от последнего месяца 1С (раньше нельзя — его отметки не
+ * снимаются) до прошлого месяца по Москве. Месяцев 1С нет — от fallbackFrom (первый месяц «Расчётов»).
+ */
+export const payslipVisibleOptions = (
+  minMonth: string | null,
+  currentMonth: string,
+  fallbackFrom: string,
+): string[] => {
+  const last = shiftMonth(currentMonth, -1);
+  const months: string[] = [];
+  for (let month = minMonth ?? fallbackFrom; month <= last; month = shiftMonth(month, 1)) months.push(month);
+  return months;
+};
 
 /**
  * Строка под листком в окне: первый просмотр и видит ли сотрудник этот месяц сейчас. Видит — раздел ЛК ему открыт и
