@@ -69,13 +69,17 @@
   box-sizing: border-box;
   width: 100%;
   min-height: 44px;
-  padding: 0 10px;
+  /* «сентябрь 2026» целиком и в половине строки на 360px: там шрифт 13px, с 390px — 14px. */
+  padding: 0 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 14px;
+  font-size: 13px;
+}
+@media (min-width: 390px) {
+  .monthSelect { font-size: 14px; }
 }
 .monthSelect:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
@@ -275,9 +279,9 @@
 /* С 769px (как панель реестра) — одной строкой с поиском и «Экспортом», 36px. */
 @media (min-width: 769px) {
   .aside { flex-wrap: nowrap; padding-top: 0; }
-  .fieldMonth { flex: 0 0 136px; }
+  .fieldMonth { flex: 0 0 150px; }
   .monthSelect { min-height: 36px; }
-  .fieldDepartment { flex: 0 1 230px; }
+  .fieldDepartment { flex: 0 1 200px; }
   .departmentSelect > div > div:first-child { height: 36px; }
   .departmentSelect input { font-size: 14px; }
   .accessAllBox { min-height: 36px; }
