@@ -23,15 +23,10 @@
   width: var(--tile-w);
   height: var(--tile-h);
   overflow: hidden;
-  border: 1px solid var(--counter-tile-edge);
+  border: 1px solid var(--primary);
   border-radius: 4px;
-  background: var(--counter-tile-bg);
-  color: var(--counter-tile-fg);
-}
-
-.tileCents {
-  background: var(--counter-cents-bg);
-  color: var(--counter-cents-fg);
+  background: var(--primary);
+  color: #fff;
 }
 
 .strip {
@@ -50,19 +45,13 @@
   font-weight: 600;
 }
 
-.comma,
 .sign {
-  color: var(--text-primary);
+  color: var(--primary);
   font-size: 18px;
   font-weight: 600;
 }
 
-.comma {
-  align-self: flex-end;
-  margin: 0 -1px 4px;
-}
-
-.muted .tile { opacity: 0.45; }
+.muted { opacity: 0.45; }
 
 @media (min-width: 769px) {
   .root {
@@ -72,7 +61,6 @@
   }
 
   .digit,
-  .comma,
   .sign { font-size: 20px; }
 }
 

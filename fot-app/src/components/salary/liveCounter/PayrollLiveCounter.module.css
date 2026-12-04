@@ -3,6 +3,7 @@
  * месяц слева от плиток.
  */
 .root {
+  position: relative;
   display: flex;
   flex: 1 1 0;
   flex-wrap: wrap;
@@ -12,21 +13,100 @@
   min-width: 0;
 }
 
-.month {
+.trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
   color: var(--text-secondary);
+  font: inherit;
   font-size: 13px;
   white-space: nowrap;
+  cursor: help;
+  touch-action: manipulation;
+}
+
+.trigger:focus-visible,
+.departments:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.month {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
 }
 
 .monthValue {
-  color: var(--text-primary);
+  color: var(--primary);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+
+.panelLayer {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: var(--tooltip-z);
+  width: min(360px, 100%);
+  /* Зазор входит в область наведения, поэтому в список можно перевести курсор и прокрутить его. */
+  padding-top: 4px;
+}
+
+.panel {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
+}
+
+.panelHeader,
+.departments > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.panelHeader { color: var(--text-primary); }
+.panelHeader > :last-child { color: var(--primary); }
+.panel p { margin-top: 6px; }
+
+.departments {
+  max-height: min(40dvh, 20rem);
+  margin: 8px 0 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.departments > div {
+  padding: 5px 2px;
+  border-top: 1px solid var(--border);
+}
+
+.departments dt { overflow-wrap: anywhere; }
+.departments dd,
+.panelHeader > :last-child {
+  flex-shrink: 0;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.departments dd { color: var(--text-primary); }
 
 @media (min-width: 769px) {
   .root {
     flex: 0 0 auto;
     flex-wrap: nowrap;
   }
+  .panelLayer { width: 360px; }
 }

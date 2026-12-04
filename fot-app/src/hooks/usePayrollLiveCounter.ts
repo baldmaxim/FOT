@@ -6,6 +6,7 @@ import { useDocumentVisibility } from './useDocumentVisibility';
 
 interface IUsePayrollLiveCounterReturn {
   counter: PayrollLiveCounter | null;
+  scopeKey: string;
   /** Когда пришёл ответ (время клиента), 0 — ещё не было. */
   receivedAt: number;
 }
@@ -18,10 +19,11 @@ const STALE_AGE_MS = 30_000;
  * видимой вкладке и экране. Ключ — с пользователем: суммы по его охвату.
  */
 export const usePayrollLiveCounter = (enabled: boolean): IUsePayrollLiveCounterReturn => {
-  const { profile } = useAuth();
+  const { profile, teamSalaryEpoch } = useAuth();
+  const scopeKey = `${profile?.id ?? ''}:${teamSalaryEpoch}`;
   const isVisible = useDocumentVisibility();
   const { data, dataUpdatedAt } = useQuery({
-    queryKey: ['payroll-live-counter', profile?.id ?? null],
+    queryKey: ['payroll-live-counter', scopeKey],
     queryFn: ({ signal }) => payrollLiveCounterService.get(signal),
     enabled: enabled && !!profile,
     refetchInterval: query => {
@@ -34,5 +36,5 @@ export const usePayrollLiveCounter = (enabled: boolean): IUsePayrollLiveCounterR
     staleTime: 10_000,
     retry: 1,
   });
-  return { counter: data ?? null, receivedAt: dataUpdatedAt };
+  return { counter: data ?? null, receivedAt: dataUpdatedAt, scopeKey };
 };

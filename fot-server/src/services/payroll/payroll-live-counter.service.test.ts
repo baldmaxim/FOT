@@ -152,6 +152,11 @@ describe('getLiveCounter', () => {
     // Месяц: прошедшие дни 1 и 3 — по 1 440 ₽, бригадник — оценка 120 мин × 10 ₽; удержание 3 вчера −50 ₽.
     const closed = 144_000 * 2 + 120 * 1000 - 5_000;
     expect(Math.round(Number(result.month.total) * 100)).toBe(closed + todayCents);
+    expect(result.month.departments).toEqual([
+      { department_id: 'office', department_name: 'Офис', total: '1446.67', rate_per_minute: '0.89' },
+      { department_id: 'b1', department_name: 'бр.Иванов', total: '1733.33', rate_per_minute: '8.89' },
+      { department_id: 'other', department_name: 'Склад', total: '1390.00', rate_per_minute: '0.00' },
+    ]);
 
     // Ход: 1 и 2 внутри и не упёрлись в смену.
     expect(Number(result.today.rate_per_minute)).toBeCloseTo((100 + 1000) * (8 / 9) / 100, 1);
@@ -176,5 +181,34 @@ describe('getLiveCounter', () => {
     if (result.state !== 'ready') throw new Error('not ready');
     expect(Number(result.today.total)).toBe(0);
     expect(Math.round(Number(result.month.total) * 100)).toBe(144_000 - 5_000);
+    expect(result.month.departments).toEqual([
+      { department_id: 'other', department_name: 'Склад', total: '1390.00', rate_per_minute: '0.00' },
+    ]);
+    h.scope.mockResolvedValue([]);
+    expect(await getLiveCounter(req)).toMatchObject({ state: 'ready', month: { total: '0.00', departments: [] } });
+  });
+
+  it('в одном отделе складывает суммы сотрудников, включая разовые доплаты и отрицательный итог', async () => {
+    h.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM employees e')) return [
+        { id: 1, department_id: 'office' }, { id: 2, department_id: 'b1' }, { id: 3, department_id: 'office' },
+      ];
+      if (sql.includes('payroll_one_time_supplements')) return [
+        { employee_id: 3, reason: 'Доплата', amount: '320.00', created_date: TODAY },
+      ];
+      if (sql.includes('staff_deductions')) return [
+        { employee_id: 1, amount: '4000.00', own_date: '2026-12-03', created_date: TODAY },
+        { employee_id: 3, amount: '500.00', own_date: '2026-12-05', created_date: TODAY },
+      ];
+      return routeQuery(sql);
+    });
+    h.scope.mockResolvedValue(['office']);
+    const result = await waitReady();
+    expect(result).toMatchObject({
+      today: { total: '426.67' },
+      month: { total: '-693.33', departments: [
+        { department_id: 'office', department_name: 'Офис', total: '-693.33', rate_per_minute: '0.89' },
+      ] },
+    });
   });
 });

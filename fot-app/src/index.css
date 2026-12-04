@@ -171,15 +171,6 @@
   --tooltip-z: 10000;
 }
 
-/* Счётчик «Зарплаты» («Условия оплаты»): плитки тёмные в обеих темах, копейки — светлые. */
-:root {
-  --counter-tile-bg: #1c1c20;
-  --counter-tile-fg: #f4f4f5;
-  --counter-tile-edge: #34343a;
-  --counter-cents-bg: #e9e9ec;
-  --counter-cents-fg: #18181b;
-}
-
 [data-theme="light"] {
   /* Background */
   --bg-primary: #f8f9fa;

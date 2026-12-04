@@ -3,18 +3,16 @@ import { memo, type FC } from 'react';
 import styles from './OdometerDigits.module.css';
 
 interface IOdometerDigitsProps {
-  /** Копейки, со знаком. */
-  cents: number;
+  rubles: number;
   /** Суммы ещё нет — плитки нулями, приглушённо. */
   muted?: boolean;
-  ariaLabel: string;
 }
 
 const STRIP = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
 /** Плитка разряда: лента 0–9, сдвиг — на цифру (крутится только изменившийся разряд). */
-const DigitTile: FC<{ digit: number; cents: boolean }> = memo(({ digit, cents }) => (
-  <span className={cents ? `${styles.tile} ${styles.tileCents}` : styles.tile}>
+const DigitTile: FC<{ digit: number }> = memo(({ digit }) => (
+  <span className={styles.tile}>
     <span className={styles.strip} style={{ transform: `translateY(${-digit * 10}%)` }}>
       {STRIP.map(value => <span key={value} className={styles.digit}>{value}</span>)}
     </span>
@@ -32,26 +30,17 @@ const groupsOf = (rubles: string): Array<{ digits: string; start: number }> => {
   return groups;
 };
 
-/**
- * Механический счётчик: тёмные плитки рублей, светлые — копеек; разряды — по позиции с конца, чтобы при росте числа
- * плитки не перемонтировались. Минус — знаком перед плитками.
- */
-export const OdometerDigits: FC<IOdometerDigitsProps> = ({ cents, muted = false, ariaLabel }) => {
-  const abs = Math.abs(cents);
-  const rubles = String(Math.floor(abs / 100));
-  const kopecks = String(abs % 100).padStart(2, '0');
+/** Разряды рублей закреплены за позицией с конца. Доступное название суммы задаёт кнопка подсказки. */
+export const OdometerDigits: FC<IOdometerDigitsProps> = ({ rubles, muted = false }) => {
   return (
-    <span className={muted ? `${styles.root} ${styles.muted}` : styles.root} role="img" aria-label={ariaLabel}>
-      {cents < 0 && <span className={styles.sign} aria-hidden="true">−</span>}
-      {groupsOf(rubles).map(({ digits, start }) => (
-        <span key={`g${start}`} className={styles.group} aria-hidden="true">
-          {[...digits].map((char, index) => <DigitTile key={`r${start - index}`} digit={Number(char)} cents={false} />)}
+    <span className={muted ? `${styles.root} ${styles.muted}` : styles.root} aria-hidden="true">
+      {rubles < 0 && <span className={styles.sign}>−</span>}
+      {groupsOf(String(Math.abs(rubles))).map(({ digits, start }) => (
+        <span key={start - digits.length} className={styles.group}>
+          {[...digits].map((char, index) => <DigitTile key={start - index} digit={Number(char)} />)}
         </span>
       ))}
-      <span className={styles.comma} aria-hidden="true">,</span>
-      <span className={styles.group} aria-hidden="true">
-        {[...kopecks].map((char, index) => <DigitTile key={`k${index}`} digit={Number(char)} cents />)}
-      </span>
+      <span className={styles.sign}>₽</span>
     </span>
   );
 };

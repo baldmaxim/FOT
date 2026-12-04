@@ -11,10 +11,27 @@ import {
   openEntryMinutes,
   pickBrigadeRates,
   placeDatedItem,
+  sumLiveCounter,
   type ILiveCalc,
 } from './payroll-live-counter.rules.js';
 
 const sum = (map: Map<string, number>): number => [...map.values()].reduce((acc, value) => acc + value, 0);
+
+describe('sumLiveCounter', () => {
+  it('доли копейки от сотрудников разных отделов сохраняют исходное округление дня, месяца и ставки', () => {
+    // (1/60 + 9/60) + 80/60 даёт 1,5 копейки; сложение сначала по отделам (1/60 + 80/60) + 9/60 — чуть меньше.
+    const staff = {
+      ids: [1, 2, 3], departmentOf: new Map([[1, 'a'], [2, 'b'], [3, 'a']]),
+      departmentNames: new Map([['a', 'Отдел А'], ['b', 'Отдел Б']]),
+    };
+    const work = new Map([1, 9, 80].map((n, i) => [i + 1, { cents: n / 60, perMinute: n / 60 }]));
+    const result = sumLiveCounter('2027-01-01', staff, { asOf: null, days: new Map() }, { work, items: [] }, 'all');
+    expect(result.today).toEqual({ total: '0.02', rate_per_minute: '0.02' });
+    expect(result.month.total).toBe('0.02');
+    expect(result.month.departments.reduce((n, d) => n + Math.round(Number(d.total) * 100), 0)).toBe(2);
+    expect(result.month.departments.reduce((n, d) => n + Math.round(Number(d.rate_per_minute) * 100), 0)).toBe(2);
+  });
+});
 
 describe('distributeCents', () => {
   it('Σ долей = сумме, остатки — наибольшим', () => {

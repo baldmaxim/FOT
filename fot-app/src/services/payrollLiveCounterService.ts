@@ -15,7 +15,11 @@ export type PayrollLiveCounter =
     /** Возраст снимка «сегодня» на момент ответа, мс. */
     age_ms: number;
     today: { total: string; rate_per_minute: string };
-    month: { total: string };
+    month: {
+      total: string;
+      /** Может отсутствовать у снимка, полученного до обновления сервера. */
+      departments?: Array<{ department_id: string; department_name: string; total: string; rate_per_minute: string }>;
+    };
   };
 
 interface IApiResponse<T> { success: boolean; data: T }

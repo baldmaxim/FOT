@@ -357,3 +357,79 @@ export const centsToRubles = (value: number): string => {
   const abs = Math.abs(rounded);
   return `${sign}${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, '0')}`;
 };
+
+export interface ILiveCounterTotals {
+  today: { total: string; rate_per_minute: string };
+  month: {
+    total: string;
+    departments: Array<{ department_id: string; department_name: string; total: string; rate_per_minute: string }>;
+  };
+}
+
+/** Общий итог складывается в исходном порядке сотрудников. У отдела отдельно храним точные копейки и оценку по СКУД. */
+export const sumLiveCounter = (
+  today: string,
+  staff: { ids: readonly number[]; departmentOf: ReadonlyMap<number, string>; departmentNames: ReadonlyMap<string, string> },
+  closed: { asOf: string | null; days: ReadonlyMap<number, Pick<IEmployeeDays, 'byDate'>> },
+  live: { work: ReadonlyMap<number, { cents: number; perMinute: number }>; items: readonly IDatedItem[] },
+  scope: 'all' | readonly string[],
+): ILiveCounterTotals => {
+  const allowed = scope === 'all' ? null : new Set(scope);
+  const byDepartment = new Map<string, { fixed: number; work: number; perMinute: number }>();
+  let todayCents = 0;
+  let pastCents = 0;
+  let perMinute = 0;
+  for (const id of staff.ids) {
+    const departmentId = staff.departmentOf.get(id);
+    if (!departmentId || (allowed && !allowed.has(departmentId))) continue;
+    let part = byDepartment.get(departmentId);
+    if (!part) {
+      part = { fixed: 0, work: 0, perMinute: 0 };
+      byDepartment.set(departmentId, part);
+    }
+    const work = live.work.get(id);
+    if (work) {
+      todayCents += work.cents;
+      perMinute += work.perMinute;
+      part.work += work.cents;
+      part.perMinute += work.perMinute;
+    }
+    const days = closed.days.get(id);
+    if (days && closed.asOf) {
+      for (const [date, value] of days.byDate) {
+        if (date > closed.asOf) continue;
+        pastCents += value;
+        part.fixed += value;
+      }
+    }
+  }
+  for (const item of live.items) {
+    const departmentId = staff.departmentOf.get(item.employeeId);
+    const part = departmentId && byDepartment.get(departmentId);
+    if (!part || item.date > today) continue;
+    if (item.date === today) todayCents += item.amountCents;
+    else pastCents += item.amountCents;
+    part.fixed += item.amountCents;
+  }
+
+  const monthCents = Math.round(pastCents + todayCents);
+  const parts = [...byDepartment];
+  const fixedCents = parts.reduce((sum, [, part]) => sum + part.fixed, 0);
+  // Дробными бывают только заработок по живому времени и его ставка. Раздаём их копейки по наибольшим остаткам.
+  const workByDepartment = distributeCents(monthCents - fixedCents, parts.map(([id, part]) => [id, part.work]));
+  const rateByDepartment = distributeCents(Math.round(perMinute), parts.map(([id, part]) => [id, part.perMinute]));
+  const departments = parts.flatMap(([id, part]) => {
+    const amount = part.fixed + (workByDepartment?.get(id) ?? 0);
+    const rate = rateByDepartment?.get(id) ?? 0;
+    return amount || rate ? [{
+      department_id: id,
+      department_name: staff.departmentNames.get(id) || 'Без названия',
+      total: centsToRubles(amount),
+      rate_per_minute: centsToRubles(rate),
+    }] : [];
+  });
+  return {
+    today: { total: centsToRubles(todayCents), rate_per_minute: centsToRubles(perMinute) },
+    month: { total: centsToRubles(monthCents), departments },
+  };
+};

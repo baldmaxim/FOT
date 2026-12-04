@@ -39,10 +39,12 @@ import {
   openEntryMinutes,
   pickBrigadeRates,
   placeDatedItem,
+  sumLiveCounter,
   type IBrigadeRate,
   type IDatedItem,
   type IEmployeeDays,
   type ILiveCalc,
+  type ILiveCounterTotals,
   type ILiveEvent,
 } from './payroll-live-counter.rules.js';
 import { monthDeductionsDatedSql } from './payroll-month-deductions.sql.js';
@@ -149,7 +151,8 @@ const createLayer = <T>(name: string, ttlMs: number, load: (key: string) => Prom
 // ── штат: СУ-10 и СМ месяца ──────────────────────────────────────────────────────────────────────────────────────
 interface IStaff {
   ids: number[];
-  departmentOf: Map<number, string | null>;
+  departmentOf: Map<number, string>;
+  departmentNames: Map<string, string>;
   brigades: Array<{ departmentId: string; company: CompanyKey }>;
   brigadeIds: Set<string>;
 }
@@ -168,7 +171,7 @@ const loadStaff = async (month: string): Promise<IStaff> => {
       WHERE e.id = ANY($1::int[])`,
     [roster.get(month) ?? []],
   );
-  const departmentOf = new Map<number, string | null>();
+  const departmentOf = new Map<number, string>();
   for (const row of rows) {
     if (row.department_id && companyOf.has(row.department_id)) departmentOf.set(Number(row.id), row.department_id);
   }
@@ -184,6 +187,7 @@ const loadStaff = async (month: string): Promise<IStaff> => {
   return {
     ids: [...departmentOf.keys()].sort((a, b) => a - b),
     departmentOf,
+    departmentNames: new Map(departments.map(dept => [dept.id, dept.name])),
     brigades: [...brigadeIds].sort().map(departmentId => ({ departmentId, company: companyOf.get(departmentId)! })),
     brigadeIds,
   };
@@ -593,16 +597,14 @@ const logYesterdayCheck = (closed: IClosedDays, items: readonly IDatedItem[]): v
 // ── ответ ───────────────────────────────────────────────────────────────────────────────────────────────────────
 export type LiveCounterResponse =
   | { state: 'pending'; date: string }
-  | {
+  | ({
     state: 'ready';
     date: string;
     /** Когда снят «сегодня» (ISO). */
     as_of: string;
     /** Сколько миллисекунд снимку на момент ответа: ход на клиенте — от него, не от часов клиента. */
     age_ms: number;
-    today: { total: string; rate_per_minute: string };
-    month: { total: string };
-  };
+  } & ILiveCounterTotals);
 
 /** Счётчик для пользователя: суммы по сотрудникам его охвата «Зарплаты» среди СУ-10 и СМ. */
 export const getLiveCounter = async (req: AuthenticatedRequest): Promise<LiveCounterResponse> => {
@@ -614,44 +616,13 @@ export const getLiveCounter = async (req: AuthenticatedRequest): Promise<LiveCou
   if (!staff || !closed || !live) return { state: 'pending', date: today };
 
   const scope = await resolvePayrollReadableDepartmentIds(req);
-  const scopeSet = scope === 'all' ? null : new Set(scope);
-  const allowed = (id: number): boolean => {
-    if (!staff.departmentOf.has(id)) return false;
-    if (scopeSet === null) return true;
-    const departmentId = staff.departmentOf.get(id);
-    return departmentId !== null && departmentId !== undefined && scopeSet.has(departmentId);
-  };
-
-  let todayCents = 0;
-  let perMinute = 0;
-  let monthCents = 0;
-  for (const id of staff.ids) {
-    if (!allowed(id)) continue;
-    const work = live.work.get(id);
-    if (work) {
-      todayCents += work.cents;
-      perMinute += work.perMinute;
-    }
-    const days = closed.days.get(id);
-    if (days && closed.asOf) {
-      for (const [date, value] of days.byDate) if (date <= closed.asOf) monthCents += value;
-    }
-  }
-  for (const item of live.items) {
-    if (!allowed(item.employeeId) || item.date > today) continue;
-    if (item.date === today) todayCents += item.amountCents;
-    // Дни до вчера включительно — из своих дат; на 1-е число (расчёта ещё нет) — тоже сюда.
-    else monthCents += item.amountCents;
-  }
   logYesterdayCheck(closed, live.items);
-  monthCents += todayCents;
   return {
     state: 'ready',
     date: today,
     as_of: live.computedAt,
     age_ms: Math.max(0, Date.now() - Date.parse(live.computedAt)),
-    today: { total: centsToRubles(todayCents), rate_per_minute: centsToRubles(perMinute) },
-    month: { total: centsToRubles(monthCents) },
+    ...sumLiveCounter(today, staff, closed, live, scope),
   };
 };
 
