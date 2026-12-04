@@ -54,7 +54,7 @@ export const DayDetailPanel: FC<IDayDetailPanelProps> = ({
   timesheetObjectLabel,
 }) => {
   const { showActualHours } = useAuth();
-  const { entry, objectEntries, ds, isProblematic } = payload;
+  const { entry, objectEntries, ds, isProblematic, weekendHint } = payload;
 
   const visibleHours = selectVisibleHours(entry, showActualHours);
   const dateLabel = new Date(focusedDay + 'T00:00').toLocaleDateString('ru-RU', {
@@ -88,6 +88,9 @@ export const DayDetailPanel: FC<IDayDetailPanelProps> = ({
         <span className={styles.date}>{dateLabel}</span>
         <span className={styles.status}>{STATUS_LABEL_RU[ds]}</span>
       </div>
+
+      {/* Подсказка рамки календаря: на телефоне наведения нет, поэтому — строкой по нажатию на день. */}
+      {weekendHint ? <div className={styles.weekendHint}>{weekendHint}</div> : null}
 
       {presence.hasData ? (
         <div className={styles.hoursRow} data-tooltip={PRESENCE_TIP}>

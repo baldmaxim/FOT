@@ -8,9 +8,19 @@ const EMPTY_TIMESHEET_RESPONSES: TimesheetResponse[] = [];
 // чтобы дневной итог совпадал с интерактивным табелем 100% (там include_objects всегда true).
 // Маркер в ключе исключает выдачу кэша старого варианта без объектов. Инвалидации по
 // префиксу ['employee-timesheet-summary', employeeId] продолжают работать.
+// '-wm': в ответе weekend_missing_days — рамки «Выход не согласован» календаря ЛК. Ключ общий у главной ЛК,
+// календаря и карточки сотрудника, поэтому флаг шлют все: иначе в кэше лежал бы ответ то с полем, то без.
 export const getEmployeeTimesheetMonthQueryKey = (employeeId: number, monthKey: string) => (
-  ['employee-timesheet-summary', employeeId, monthKey, 'with-objects'] as const
+  ['employee-timesheet-summary', employeeId, monthKey, 'with-objects-wm'] as const
 );
+
+const fetchEmployeeTimesheetMonth = (employeeId: number, monthKey: string) => timesheetService.getAll({
+  month: monthKey,
+  employee_id: employeeId,
+  include_objects: true,
+  show_fired: true,
+  include_weekend_missing: true,
+});
 
 const getCurrentMonthKey = (): string => {
   const now = new Date();
@@ -32,7 +42,7 @@ export const useEmployeeTimesheetMonth = (
     queryKey: employeeId && monthKey
       ? getEmployeeTimesheetMonthQueryKey(employeeId, monthKey)
       : ['employee-timesheet-summary', 'disabled'],
-    queryFn: () => timesheetService.getAll({ month: monthKey!, employee_id: employeeId!, include_objects: true, show_fired: true }),
+    queryFn: () => fetchEmployeeTimesheetMonth(employeeId!, monthKey!),
     enabled: Boolean(employeeId && monthKey && enabled),
     staleTime: isCurrentMonth ? 60_000 : 5 * 60_000,
     gcTime: 15 * 60_000,
@@ -55,7 +65,7 @@ export const useEmployeeTimesheetMonths = (
   const results = useQueries({
     queries: monthKeys.map(monthKey => ({
       queryKey: getEmployeeTimesheetMonthQueryKey(employeeId!, monthKey),
-      queryFn: () => timesheetService.getAll({ month: monthKey, employee_id: employeeId!, include_objects: true, show_fired: true }),
+      queryFn: () => fetchEmployeeTimesheetMonth(employeeId!, monthKey),
       enabled: Boolean(employeeId && enabled),
       staleTime: 5 * 60_000,
   gcTime: 15 * 60_000,

@@ -211,6 +211,22 @@
   background: rgba(59, 130, 246, 0.18);
 }
 
+/* Выход в выходной не согласован (те же дни, что во вкладке кадров «Выходные»). Рамка — border:
+   outline заняты «сегодня», активным и выбранным днём, ::after — значком корректировки. */
+.cellNotApproved {
+  border-color: var(--error);
+  box-shadow: inset 0 0 0 0.5px var(--error);
+}
+
+/* Outline активного/выбранного дня ложится поверх border — рамку переносим внутрь, кольцо дня оставляем. */
+.cellNotApproved.cellActive {
+  box-shadow: inset 0 0 0 3.5px var(--error), 0 0 0 4px rgba(59, 130, 246, 0.15);
+}
+
+.cellNotApproved.cellSelected {
+  box-shadow: inset 0 0 0 3.5px var(--error), 0 0 0 3px rgba(59, 130, 246, 0.18);
+}
+
 .cellCorrection::after {
   content: '✎';
   position: absolute;
@@ -290,6 +306,11 @@
   width: 10px;
   height: 10px;
   border-radius: 3px;
+}
+
+.dotNotApproved {
+  box-sizing: border-box;
+  border: 2px solid var(--error);
 }
 
 .dotReq {

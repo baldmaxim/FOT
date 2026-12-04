@@ -19,6 +19,8 @@ import {
   type LeaveRequestStatus,
 } from '../../services/leaveRequestService';
 import type { TimesheetEntry, TimesheetObjectEntry } from '../../types';
+import { buildWeekendApprovalHints } from '../../utils/employeeWeekendApproval';
+import { MyMonthTimesheetLegend } from './MyMonthTimesheetLegend';
 import styles from './MyMonthTimesheet.module.css';
 
 // Проблемные статусы дня — для них блок дня показывает просмотр СКУД (#7).
@@ -29,6 +31,8 @@ export interface IDayFocusPayload {
   objectEntries: TimesheetObjectEntry[];
   ds: DayStatus;
   isProblematic: boolean;
+  /** Выход в выходной не согласован — что сделать (рамка календаря; на телефоне — строка в блоке дня). */
+  weekendHint?: string | null;
 }
 
 const APPROVED_ABSENCE_TYPES: ReadonlySet<ILeaveRequest['request_type']> = new Set([
@@ -250,13 +254,22 @@ export const MyMonthTimesheet: FC<IMyMonthTimesheetProps> = ({
     return map;
   }, [leaveRequestsQuery.data]);
 
+  // Те же дни, что у кадров во вкладке «Выходные»: выход в выходной без согласования.
+  const weekendHints = useMemo(() => buildWeekendApprovalHints({
+    weekendMissing: timesheetQuery.data?.weekend_missing_days,
+    employeeId,
+    monthKey,
+    todayIso,
+    requests: leaveRequestsQuery.data,
+  }), [timesheetQuery.data, employeeId, monthKey, todayIso, leaveRequestsQuery.data]);
+
   const employeeSchedule = employeeId ? timesheetQuery.data?.schedules?.[employeeId] : undefined;
   const calendar = timesheetQuery.data?.calendar ?? null;
 
   // Панель дня получает срез табеля в момент клика. Чтобы её «Часы» не расходились с
   // живым итогом проходов, срез переотправляется при каждом обновлении данных месяца
   // (React Query держит ссылку неизменной, пока содержимое то же, — лишних отправок нет).
-  const lastFocusSyncRef = useRef<{ iso: string; data: unknown } | null>(null);
+  const lastFocusSyncRef = useRef<{ iso: string; data: unknown; hints: unknown } | null>(null);
 
   const buildDayPayload = (iso: string, y: number, m: number, day: number): IDayFocusPayload => {
     const entry = entriesByDay.get(day) || null;
@@ -274,6 +287,7 @@ export const MyMonthTimesheet: FC<IMyMonthTimesheetProps> = ({
       objectEntries: objectEntriesByIso.get(iso) ?? [],
       ds,
       isProblematic: PROBLEMATIC_STATUSES.has(ds),
+      weekendHint: weekendHints.get(iso) ?? null,
     };
   };
 
@@ -283,7 +297,7 @@ export const MyMonthTimesheet: FC<IMyMonthTimesheetProps> = ({
     if (didAutoFocusRef.current || !onDayFocus || offset !== 0 || timesheetQuery.isLoading) return;
     if (disabledDates?.has(todayIso)) return;
     onDayFocus(todayIso, buildDayPayload(todayIso, currentYear, currentMonth, today.getDate()));
-    lastFocusSyncRef.current = { iso: todayIso, data: timesheetQuery.data };
+    lastFocusSyncRef.current = { iso: todayIso, data: timesheetQuery.data, hints: weekendHints };
     didAutoFocusRef.current = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [timesheetQuery.isLoading, timesheetQuery.data, offset, onDayFocus, entriesByDay, objectEntriesByIso, employeeSchedule, calendar, currentYear, currentMonth, todayIso, today, showActualHours, disabledDates]);
@@ -293,11 +307,12 @@ export const MyMonthTimesheet: FC<IMyMonthTimesheetProps> = ({
     if (!onDayFocus || !activeDayIso || timesheetQuery.isLoading) return;
     if (activeDayIso.slice(0, 7) !== monthKey) return;
     const prev = lastFocusSyncRef.current;
-    if (prev && prev.iso === activeDayIso && prev.data === timesheetQuery.data) return;
-    lastFocusSyncRef.current = { iso: activeDayIso, data: timesheetQuery.data };
+    // Поданное заявление снимает рамку без нового ответа табеля — по подсказкам тоже переотправляем.
+    if (prev && prev.iso === activeDayIso && prev.data === timesheetQuery.data && prev.hints === weekendHints) return;
+    lastFocusSyncRef.current = { iso: activeDayIso, data: timesheetQuery.data, hints: weekendHints };
     onDayFocus(activeDayIso, buildDayPayload(activeDayIso, year, month, Number(activeDayIso.slice(8, 10))));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timesheetQuery.data, timesheetQuery.isLoading, activeDayIso, monthKey, year, month, onDayFocus, entriesByDay, objectEntriesByIso, employeeSchedule, calendar, todayIso, showActualHours]);
+  }, [timesheetQuery.data, timesheetQuery.isLoading, activeDayIso, monthKey, year, month, onDayFocus, entriesByDay, objectEntriesByIso, employeeSchedule, calendar, todayIso, showActualHours, weekendHints]);
 
   const daysInMonth = new Date(year, month, 0).getDate();
   const firstDow = (() => {
@@ -341,12 +356,13 @@ export const MyMonthTimesheet: FC<IMyMonthTimesheetProps> = ({
     if (ds === 'future' && !allowFuture) return;
     if (disabledDates?.has(iso)) return;
     // Тот же срез, что отдал бы эффект синхронизации — помечаем, чтобы он не отправил дубль.
-    lastFocusSyncRef.current = { iso, data: timesheetQuery.data };
+    lastFocusSyncRef.current = { iso, data: timesheetQuery.data, hints: weekendHints };
     onDayFocus?.(iso, {
       entry,
       objectEntries: objectEntriesByIso.get(iso) ?? [],
       ds,
       isProblematic: PROBLEMATIC_STATUSES.has(ds),
+      weekendHint: weekendHints.get(iso) ?? null,
     });
     if (isMultiMode) {
       onDayToggle?.(iso, entry);
@@ -404,6 +420,7 @@ export const MyMonthTimesheet: FC<IMyMonthTimesheetProps> = ({
               : null;
           const effectiveDs = absenceOverrideDs ?? cell.ds;
           const visibleHours = selectVisibleHours(cell.entry, showActualHours);
+          const weekendHint = weekendHints.get(cell.iso);
           const cellCls = [
             styles.cell,
             cell.isToday ? styles.cellToday : '',
@@ -413,6 +430,7 @@ export const MyMonthTimesheet: FC<IMyMonthTimesheetProps> = ({
             isActive ? styles.cellActive : '',
             isSelected ? styles.cellSelected : '',
             cell.entry?.is_correction ? styles.cellCorrection : '',
+            weekendHint ? styles.cellNotApproved : '',
           ].filter(Boolean).join(' ');
 
           const label = STATUS_LABEL[effectiveDs];
@@ -429,7 +447,7 @@ export const MyMonthTimesheet: FC<IMyMonthTimesheetProps> = ({
           const reqTitle = reqInfo
             ? ` • ${REQUEST_TYPE_LABELS[reqInfo.request_type] || 'заявка'}: ${STATUS_LABELS[reqInfo.status]}`
             : '';
-          const title = `${baseTitle}${reqTitle}`;
+          const title = `${baseTitle}${reqTitle}${weekendHint ? `\n${weekendHint}` : ''}`;
           const isBlocked = disabledDates?.has(cell.iso) ?? false;
 
           return (
@@ -464,20 +482,7 @@ export const MyMonthTimesheet: FC<IMyMonthTimesheetProps> = ({
         })}
       </div>
 
-      <div className={styles.legend}>
-        <span><i className={`${styles.dot} ${styles.cellWork}`}/>Работа</span>
-        <span><i className={`${styles.dot} ${styles.cellUnderwork}`}/>Недоработка</span>
-        <span><i className={`${styles.dot} ${styles.cellRemote}`}/>Удалёнка</span>
-        <span><i className={`${styles.dot} ${styles.cellSick}`}/>Больничный</span>
-        <span><i className={`${styles.dot} ${styles.cellVacation}`}/>Отпуск</span>
-        <span><i className={`${styles.dot} ${styles.cellWeekend}`}/>Выходной по графику</span>
-        <span><i className={`${styles.dot} ${styles.cellHoliday}`}/>Нерабочий день</span>
-        <span><i className={`${styles.dot} ${styles.cellPreHoliday}`}/>Сокращённый день</span>
-        <span><i className={`${styles.dot} ${styles.cellAbsent}`}/>Неявка</span>
-        <span><i className={`${styles.dotReq} ${styles.reqPending}`}/>Заявка на рассмотрении</span>
-        <span><i className={`${styles.dotReq} ${styles.reqApproved}`}/>Согласовано</span>
-        <span><i className={`${styles.dotReq} ${styles.reqRejected}`}/>Отклонено</span>
-      </div>
+      <MyMonthTimesheetLegend />
     </div>
   );
 };
