@@ -7,6 +7,7 @@ import {
   formatPayslipViewedAt,
   formatVacationDays,
   payslipLineFormula,
+  payslipShortName,
   payslipLineLabel,
 } from './employeePayslip';
 
@@ -31,8 +32,25 @@ describe('расчётный лист в ЛК: подписи и формат', 
     expect(formatPayslipAmount('182730.00').replace(/\s/g, ' ')).toBe('182 730,00');
     expect(formatPayslipRate('180000.00').replace(/\s/g, ' ')).toBe('180 000');
     expect(formatPayslipRate('730.5000')).toBe('730,5');
-    expect(formatVacationDays('16.31')).toBe('16,31');
+  });
+
+  it('остаток отпуска — целыми днями, дробь отбрасывается', () => {
+    expect(formatVacationDays('15.62')).toBe('15');
+    expect(formatVacationDays('15.30')).toBe('15');
     expect(formatVacationDays('16.00')).toBe('16');
+    expect(formatVacationDays('0.62')).toBe('0');
+    expect(formatVacationDays('-0.40')).toBe('0');
+    expect(formatVacationDays('-3.40')).toBe('-3');
+    expect(formatVacationDays('15.999999')).toBe('16');
+  });
+
+  it('ФИО в шапке листка — фамилия и инициалы без пробела', () => {
+    expect(payslipShortName('Есенов Максим Николаевич')).toBe('Есенов М.Н.');
+    expect(payslipShortName(' Ким  Ольга ')).toBe('Ким О.');
+    expect(payslipShortName('Мамаджанов Фарход Ахмад угли')).toBe('Мамаджанов Ф.А.');
+    expect(payslipShortName('Алиева Айгуль Рустам кызы')).toBe('Алиева А.Р.');
+    expect(payslipShortName('Пашаева')).toBe('Пашаева');
+    expect(payslipShortName('есенов максим николаевич')).toBe('есенов М.Н.');
   });
 
   it('формула строки расчёта — как в «Расчётах»: Есенов, октябрь', () => {

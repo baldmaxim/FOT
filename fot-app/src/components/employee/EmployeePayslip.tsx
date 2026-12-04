@@ -6,6 +6,7 @@ import {
   formatPayslipAmount,
   payslipLineFormula,
   payslipLineLabel,
+  payslipShortName,
 } from '../../utils/employeePayslip';
 import { formatDate } from '../../utils/formatMoney';
 import { formatPayslipSchedules } from '../../utils/payrollPayslip';
@@ -14,7 +15,7 @@ import styles from './EmployeePayslip.module.css';
 
 interface IEmployeePayslipProps {
   payslip: IEmployeePayslipReady;
-  /** Строка под сальдо: «Просмотрен 03.12.2026 в 14:05» (ЛК) или состояние просмотра (окно «Расчётные листы»). */
+  /** Строка внизу листка: «Просмотрен 03.12.2026 в 14:05» (ЛК) или состояние просмотра (окно «Расчётные листы»). */
   note?: string | null;
 }
 
@@ -48,7 +49,7 @@ const accrualLabel = (line: IEmployeePayslipLine, payslip: IEmployeePayslipReady
 
 /**
  * Расчётный лист месяца в ЛК: как бумажный листок 1С, но компактно — «Начислено» с расшифровкой строк (как в окне
- * «Расчётов») слева, «Удержано», «Итого» и «Выплачено» по видам справа (на телефоне — друг под другом), внизу сальдо.
+ * «Расчётов») слева, «Удержано», «Итого» и «Выплачено» по видам справа (на телефоне — друг под другом), внизу — без сальдо (скрыто).
  * У выплаты под видом — дата ведомости; источник сумм и номера ведомостей не показываются. Тот же вид — в окне
  * «Расчётные листы».
  */
@@ -65,7 +66,7 @@ export const EmployeePayslip: FC<IEmployeePayslipProps> = ({ payslip, note = nul
   return (
     <article className={styles.sheet} aria-label={`Расчётный лист за ${formatMonthLabel(payslip.month)}`}>
       <header className={styles.head}>
-        <h2 className={styles.name}>{payslip.full_name}</h2>
+        <h2 className={styles.name}>{payslipShortName(payslip.full_name)}</h2>
         <span className={styles.month}>{formatMonthLabel(payslip.month)}</span>
       </header>
       {schedules && <p className={styles.meta}>{schedules}</p>}
@@ -135,12 +136,7 @@ export const EmployeePayslip: FC<IEmployeePayslipProps> = ({ payslip, note = nul
         </section>
       </div>
 
-      {payslip.balance !== null && (
-        <footer className={styles.balance}>
-          <span>Сальдо</span>
-          <span className={styles.num}>{formatPayslipAmount(payslip.balance)}</span>
-        </footer>
-      )}
+      {/* «Сальдо» скрыто 04.12.2026 по решению пользователя (может вернуться): сервер его по-прежнему отдаёт в balance. */}
       {note && <p className={styles.viewed}>{note}</p>}
     </article>
   );

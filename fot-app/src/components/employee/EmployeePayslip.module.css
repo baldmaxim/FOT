@@ -114,6 +114,7 @@
   border-bottom: none;
 }
 
+/* «Сальдо» — пока скрыто в EmployeePayslip (04.12.2026). */
 .balance {
   display: flex;
   justify-content: space-between;

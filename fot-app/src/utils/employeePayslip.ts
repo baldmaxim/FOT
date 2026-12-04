@@ -27,10 +27,27 @@ export const formatPayslipRate = (amount: string): string => Number(amount).toLo
   maximumFractionDigits: 4,
 });
 
-/** «16.31» → «16,31»; «16.00» → «16». */
-export const formatVacationDays = (days: string): string => Number(days).toLocaleString('ru-RU', {
-  maximumFractionDigits: 2,
-});
+/**
+ * Остаток отпуска в ЛК — целыми днями, дробь отбрасывается (к нулю): «15.62» → «15», «16.00» → «16», «-3.40» → «-3».
+ * В расчётах остаток — в сотых дня; округляется только показ.
+ */
+export const formatVacationDays = (days: string): string => {
+  const whole = Math.trunc(Math.round(Number(days) * 100) / 100);
+  return (whole === 0 ? 0 : whole).toLocaleString('ru-RU');
+};
+
+const PATRONYMIC_TAILS = new Set(['угли', 'оглы', 'огли', 'улы', 'уулу', 'кызы', 'кизи', 'гызы']);
+
+/** ФИО в шапке листка: «Есенов Максим Николаевич» → «Есенов М.Н.»; «угли»/«кызы» не берутся. */
+export const payslipShortName = (fullName: string): string => {
+  const [last = '', ...rest] = fullName.trim().split(/\s+/).filter(Boolean);
+  const initials = rest
+    .filter(part => !PATRONYMIC_TAILS.has(part.toLowerCase()))
+    .slice(0, 2)
+    .map(part => `${part[0].toUpperCase()}.`)
+    .join('');
+  return initials ? `${last} ${initials}` : last;
+};
 
 /** «Начислено за 21 день». */
 export const accruedTitle = (worked: { workday: number; dayoff: number } | null): string => {
