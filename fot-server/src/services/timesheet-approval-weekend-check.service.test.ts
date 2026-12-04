@@ -281,4 +281,34 @@ describe('checkManagerObjWeekendMemoRequirement — служебка на кор
     const result = await run();
     expect(result.satisfied).toBe(true);
   });
+
+  it('skipPairs: день без корректировки и заявления (0 ч) служебки не требует', async () => {
+    setupWeekendWork(0);
+    const result = await checkManagerObjWeekendMemoRequirement({
+      weekendMemoRequired: true,
+      departmentId: null,
+      startDate: '2026-05-01',
+      endDate: '2026-05-31',
+      approvalIds: [],
+      employeeIds: [1],
+      skipPairs: new Set(['1|2026-05-31']),
+    });
+    expect(result).toEqual({ required: false, satisfied: true, weekendWorkDates: [] });
+  });
+
+  it('skipPairs другого сотрудника день не снимает → блок', async () => {
+    setupWeekendWork(0);
+    const result = await checkManagerObjWeekendMemoRequirement({
+      weekendMemoRequired: true,
+      departmentId: null,
+      startDate: '2026-05-01',
+      endDate: '2026-05-31',
+      approvalIds: [],
+      employeeIds: [1],
+      skipPairs: new Set(['2|2026-05-31']),
+    });
+    expect(result.required).toBe(true);
+    expect(result.satisfied).toBe(false);
+    expect(result.weekendWorkDates).toEqual(['2026-05-31']);
+  });
 });

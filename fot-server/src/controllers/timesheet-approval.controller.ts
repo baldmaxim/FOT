@@ -918,7 +918,7 @@ async function reconcileManagerSelfApproval(
 function sendCorrectionValidationFailed(res: Response, missing: IMissingDay[]): void {
   res.status(400).json({
     success: false,
-    error: 'Есть незакрытые работы в выходные — подача невозможна',
+    error: 'Есть заявления без файла-подтверждения — подача невозможна',
     code: 'CORRECTION_VALIDATION_FAILED',
     missing_days: missing,
   });
@@ -1036,10 +1036,17 @@ const submit = async (req: AuthenticatedRequest, res: Response): Promise<void> =
       ? { kind: 'personal' as const, employeeIds }
       : { kind: 'department' as const, departmentId: deptId! };
     const correctionCheck = await validateCorrectionAttachments(correctionScope, range);
-    if (!correctionCheck.ok) {
-      sendCorrectionValidationFailed(res, correctionCheck.missing);
+    const missingDays = correctionCheck.ok ? [] : correctionCheck.missing;
+    // Выход в выходной без корректировки и без заявления подаче не мешает (решение 04.12.2026): в 1С и зарплате
+    // такой день — 0 ч (includeExportDayHours), оформить его можно и в поданном табеле. Служебки за него не просим.
+    const blockingDays = missingDays.filter(day => day.kind !== 'weekend_no_correction');
+    if (blockingDays.length > 0) {
+      sendCorrectionValidationFailed(res, blockingDays);
       return;
     }
+    const unpaidWeekendKeys = new Set(missingDays
+      .filter(day => day.kind === 'weekend_no_correction')
+      .map(day => `${day.employee_id}|${day.date}`));
 
     // Все строки, консолидируемые этим сабмитом: файл служебки мог быть загружен
     // на точный черновик диапазона (exactSame), который при вытеснении уходит в
@@ -1055,6 +1062,7 @@ const submit = async (req: AuthenticatedRequest, res: Response): Promise<void> =
       endDate: range.endDate,
       approvalIds: consolidatedApprovalIds,
       employeeIds: personal ? employeeIds : undefined,
+      skipPairs: unpaidWeekendKeys,
     });
     if (memoCheck.required && !memoCheck.satisfied) {
       res.status(400).json({

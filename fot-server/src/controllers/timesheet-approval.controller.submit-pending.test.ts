@@ -4,8 +4,8 @@ import type { AuthenticatedRequest } from '../types/index.js';
 /**
  * Подача табеля с нерешёнными выходными разрешена: их решают и в поданном табеле
  * (статус «Ждёт согласования выходных»), а HR-утверждение до решения закрыто
- * (PENDING_CORRECTIONS_EXIST). Подачу блокирует только выход в выходной без
- * корректировки и без заявления.
+ * (PENDING_CORRECTIONS_EXIST). Выход в выходной без корректировки и без заявления
+ * подачу тоже не блокирует (04.12.2026): в 1С и зарплате он 0 ч, служебки за него нет.
  */
 
 const { pgQuery, pgQueryOne, pgTx } = vi.hoisted(() => ({
@@ -80,6 +80,7 @@ vi.mock('../services/timesheet-approval-history.service.js', () => ({
 }));
 
 import { timesheetApprovalController } from './timesheet-approval.controller.js';
+import { checkManagerObjWeekendMemoRequirement } from '../services/timesheet-approval-weekend-check.service.js';
 
 const DEPT = 'c1d95c50-9bd8-4f76-8a45-eff44b1d7884';
 const RANGE = { startDate: '2026-08-01', endDate: '2026-08-15' };
@@ -142,15 +143,36 @@ describe('timesheet-approval.submit — нерешённые выходные', 
   const notifiedBodies = () => mockCreateMany.mock.calls
     .flatMap(c => (c[0] as Array<{ body: string }>).map(n => n.body));
 
-  it('выход в выходной без корректировки → 400 со списком дней, транзакции нет', async () => {
+  it('выход в выходной без корректировки подаче не мешает: подача пишется, служебку за день не просим', async () => {
     mockValidate.mockResolvedValue({ ok: false, missing: MISSING });
+    mockCountPending.mockResolvedValue(0);
+    const res = makeRes();
+
+    await timesheetApprovalController.submit(req, res);
+
+    expect(res._status).toBe(200);
+    const writes = client.query.mock.calls.map(c => String(c[0]));
+    expect(writes.some(sql => /INSERT INTO timesheet_approvals/i.test(sql))).toBe(true);
+    const memoParams = vi.mocked(checkManagerObjWeekendMemoRequirement).mock.calls[0]?.[0];
+    expect([...(memoParams?.skipPairs ?? [])]).toEqual(['523|2026-08-08']);
+  });
+
+  it('заявление без файла-подтверждения по-прежнему блокирует: 400 только с ним, транзакции нет', async () => {
+    const leaveDay = {
+      date: '2026-08-03',
+      employee_id: 523,
+      employee_name: 'Демчук Анна Александровна',
+      kind: 'leave_request',
+      reason: 'Заявление «Отпуск» без файла-подтверждения',
+    };
+    mockValidate.mockResolvedValue({ ok: false, missing: [leaveDay, ...MISSING] });
     const res = makeRes();
 
     await timesheetApprovalController.submit(req, res);
 
     expect(res._status).toBe(400);
     expect(res._json.code).toBe('CORRECTION_VALIDATION_FAILED');
-    expect(res._json.missing_days).toEqual(MISSING);
+    expect(res._json.missing_days).toEqual([leaveDay]);
     expect(pgTx).not.toHaveBeenCalled();
   });
 

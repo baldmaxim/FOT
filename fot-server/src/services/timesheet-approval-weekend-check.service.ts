@@ -307,6 +307,7 @@ async function listWeekendDaysWithoutCorrectionMemo(
  *      (служебка, приложенная сотрудником/руководителем к корректировке) или на заявке
  *      этого дня — time_correction либо «Работа в выходной» (work).
  * Если флаг роли weekend_memo_required выключен — IO-запросы пропускаются.
+ * skipPairs — дни без корректировки и заявления: в 1С и зарплате они 0 ч, служебка за них не нужна.
  */
 export async function checkManagerObjWeekendMemoRequirement(params: {
   weekendMemoRequired: boolean;
@@ -319,6 +320,8 @@ export async function checkManagerObjWeekendMemoRequirement(params: {
    */
   approvalIds: number[];
   employeeIds?: number[];
+  /** Ключи `${employee_id}|${date}`, которые не требуют служебки. */
+  skipPairs?: ReadonlySet<string>;
 }): Promise<IManagerObjMemoCheck> {
   if (!params.weekendMemoRequired) {
     return { required: false, satisfied: true, weekendWorkDates: [] };
@@ -331,21 +334,26 @@ export async function checkManagerObjWeekendMemoRequirement(params: {
     employeeIds: params.employeeIds,
   });
 
-  if (weekend.weekendWorkPairs.length === 0) {
+  const skipPairs = params.skipPairs;
+  const workPairs = skipPairs && skipPairs.size > 0
+    ? weekend.weekendWorkPairs.filter(pair => !skipPairs.has(`${pair.employee_id}|${pair.date}`))
+    : weekend.weekendWorkPairs;
+  if (workPairs.length === 0) {
     return { required: false, satisfied: true, weekendWorkDates: [] };
   }
+  const weekendWorkDates = [...new Set(workPairs.map(pair => pair.date))].sort();
 
   // Blanket-служебка на уровне подачи покрывает весь период.
   const approvalMemoCount = await countApprovalAttachmentsForApprovals(params.approvalIds);
   if (approvalMemoCount > 0) {
-    return { required: true, satisfied: true, weekendWorkDates: weekend.weekendWorkDates };
+    return { required: true, satisfied: true, weekendWorkDates };
   }
 
   // Иначе требуем служебку на корректировке каждого дня работы в выходной.
-  const uncoveredDates = await listWeekendDaysWithoutCorrectionMemo(weekend.weekendWorkPairs);
+  const uncoveredDates = await listWeekendDaysWithoutCorrectionMemo(workPairs);
   return {
     required: true,
     satisfied: uncoveredDates.length === 0,
-    weekendWorkDates: uncoveredDates.length === 0 ? weekend.weekendWorkDates : uncoveredDates,
+    weekendWorkDates: uncoveredDates.length === 0 ? weekendWorkDates : uncoveredDates,
   };
 }
