@@ -41,6 +41,12 @@ import {
   type ITimesheetTeamSalaryGridProps,
 } from './TimesheetTeamSalaryCell';
 import {
+  TimesheetTeamVacationCell,
+  TimesheetTeamVacationHeader,
+  TimesheetTeamVacationMobileRow,
+  type ITimesheetTeamVacationGridProps,
+} from './TimesheetTeamVacationCell';
+import {
   TimesheetSalaryCalcGroups,
   TimesheetSalaryCalcRows,
   TimesheetSalaryGroupOutput,
@@ -109,6 +115,8 @@ export interface ITimesheetGridProps {
    * Отдельно от salary: тот проп меняет клетки УУ/РБ/УД и «Часы» вкладки «Зарплата».
    */
   teamSalary?: ITimesheetTeamSalaryGridProps;
+  /** Столбец «Отпуск» руководителя — перед «Зарплатой», та же галочка: остаток на сегодня и отпуска года. */
+  teamVacation?: ITimesheetTeamVacationGridProps;
   /** Заголовок вместо стандартного: на вкладке кадров «Выходные» — название отдела. */
   headerTitle?: string;
   /** Кнопки справа в шапке сетки. */
@@ -548,6 +556,7 @@ export const TimesheetGrid: FC<ITimesheetGridProps> = ({
   salary,
   objectsSalary,
   teamSalary,
+  teamVacation,
   headerTitle,
   headerActions,
   hideLegend = false,
@@ -604,6 +613,7 @@ export const TimesheetGrid: FC<ITimesheetGridProps> = ({
   const showDaysColumn = viewMode === 'employees';
   // «Зарплата» руководителя — только в обычной сетке «По сотрудникам», не во вкладке «Зарплата по отделам».
   const showTeamSalaryColumn = viewMode === 'employees' && teamSalary !== undefined && salary === undefined;
+  const showTeamVacationColumn = viewMode === 'employees' && teamVacation !== undefined && salary === undefined;
   const [expandedEmployeeIds, setExpandedEmployeeIds] = useState<Set<string>>(new Set());
   const [bulkDragAnchor, setBulkDragAnchor] = useState<IBulkCellCoord | null>(null);
   const [bulkDragBaseKeys, setBulkDragBaseKeys] = useState<Set<string>>(new Set());
@@ -1440,6 +1450,13 @@ export const TimesheetGrid: FC<ITimesheetGridProps> = ({
                     employeeName={formatTimesheetEmployeeName(row.employee.full_name)}
                   />
                 )}
+                {showTeamVacationColumn && teamVacation && (
+                  <TimesheetTeamVacationMobileRow
+                    teamVacation={teamVacation}
+                    employeeId={row.employee.id}
+                    employeeName={formatTimesheetEmployeeName(row.employee.full_name)}
+                  />
+                )}
 
                 {expanded && (() => {
                   const firstDay = days[0] ?? 1;
@@ -1781,7 +1798,8 @@ export const TimesheetGrid: FC<ITimesheetGridProps> = ({
   }
 
   const desktopColSpan = days.length + 1 + (showDaysColumn ? 1 : 0) + (showSumColumn ? 1 : 0) + (showDeviationColumn ? 1 : 0)
-    + (showSalaryColumn ? 1 : 0) + (showSalaryLineColumns ? 2 : 0) + (showTeamSalaryColumn ? 1 : 0);
+    + (showSalaryColumn ? 1 : 0) + (showSalaryLineColumns ? 2 : 0) + (showTeamSalaryColumn ? 1 : 0)
+    + (showTeamVacationColumn ? 1 : 0);
   const virtualItems = rowVirtualizer.getVirtualItems();
 
   return (
@@ -1795,7 +1813,7 @@ export const TimesheetGrid: FC<ITimesheetGridProps> = ({
       <div className="ts-table-scroll" ref={setTableScrollElement}>
         <table
           className={`ts-table${bulkEditMode ? ' ts-table--bulk-mode' : ''}${viewOnly ? ' ts-table--readonly' : ''}${
-            showTeamSalaryColumn ? ' ts-table--team-salary' : ''}`}
+            showTeamSalaryColumn ? ' ts-table--team-salary' : ''}${showTeamVacationColumn ? ' ts-table--team-vacation' : ''}`}
         >
           <thead>
             <tr>
@@ -1843,6 +1861,7 @@ export const TimesheetGrid: FC<ITimesheetGridProps> = ({
                   Откл.
                 </th>
               )}
+              {showTeamVacationColumn && <TimesheetTeamVacationHeader />}
               {showTeamSalaryColumn && teamSalary && <TimesheetTeamSalaryHeader teamSalary={teamSalary} />}
             </tr>
           </thead>
@@ -2053,6 +2072,13 @@ export const TimesheetGrid: FC<ITimesheetGridProps> = ({
                         </td>
                       );
                     })()}
+                    {showTeamVacationColumn && teamVacation && (
+                      <TimesheetTeamVacationCell
+                        teamVacation={teamVacation}
+                        employeeId={row.employee.id}
+                        employeeName={formatTimesheetEmployeeName(row.employee.full_name)}
+                      />
+                    )}
                     {showTeamSalaryColumn && teamSalary && (
                       <TimesheetTeamSalaryCell
                         teamSalary={teamSalary}
@@ -2122,6 +2148,7 @@ export const TimesheetGrid: FC<ITimesheetGridProps> = ({
                       {showDaysColumn && <td className="ts-col-days-sticky" />}
                       {showSumColumn && <td className="ts-col-sum-sticky" />}
                       {showDeviationColumn && <td className="ts-col-deviation-sticky" />}
+                      {showTeamVacationColumn && <td className="ts-col-team-vacation-sticky" />}
                       {showTeamSalaryColumn && <td className="ts-col-team-salary-sticky" />}
                     </tr>
                   ))}

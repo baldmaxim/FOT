@@ -60,6 +60,8 @@ export interface IVacationSummary {
   planned_days: number;
   /** Дней без сохранения зарплаты с 1 января по сегодня. */
   unpaid_days: number;
+  /** Дней учебного отпуска с 1 января по сегодня, календарно. */
+  educational_days: number;
 }
 
 export interface IVacationPeriod {
@@ -208,7 +210,7 @@ export const getVacationSummary = async (
   employeeId: number,
   today: string,
 ): Promise<IVacationSummary> => {
-  const row = await queryOne<{ used_days: number; planned_days: number; unpaid_days: number }>(
+  const row = await queryOne<{ used_days: number; planned_days: number; unpaid_days: number; educational_days: number }>(
     `WITH ${VACATION_DAYS_CTE}
      SELECT
        count(*) FILTER (WHERE status = 'vacation' AND NOT is_holiday
@@ -216,7 +218,9 @@ export const getVacationSummary = async (
        count(*) FILTER (WHERE status = 'vacation' AND NOT is_holiday
                           AND work_date > $3::date)::int AS planned_days,
        count(*) FILTER (WHERE status = 'unpaid'
-                          AND work_date BETWEEN date_trunc('year', $3::date)::date AND $3::date)::int AS unpaid_days
+                          AND work_date BETWEEN date_trunc('year', $3::date)::date AND $3::date)::int AS unpaid_days,
+       count(*) FILTER (WHERE status = 'educational_leave'
+                          AND work_date BETWEEN date_trunc('year', $3::date)::date AND $3::date)::int AS educational_days
        FROM vacation_days`,
     [employeeId, NON_WORKING_HOLIDAYS_MMDD, today],
   );
@@ -226,6 +230,7 @@ export const getVacationSummary = async (
     used_days: Number(row?.used_days ?? 0),
     planned_days: Number(row?.planned_days ?? 0),
     unpaid_days: Number(row?.unpaid_days ?? 0),
+    educational_days: Number(row?.educational_days ?? 0),
   };
 };
 
@@ -251,6 +256,31 @@ export const getVacationHistory = async (employeeId: number): Promise<IVacationP
       ORDER BY p.start_date DESC
       LIMIT ${HISTORY_LIMIT}`,
     [employeeId, NON_WORKING_HOLIDAYS_MMDD],
+  );
+
+/** Период отпуска года для столбца «Отпуск» руководителя: без согласовавшего и основания. */
+export interface IVacationYearPeriod {
+  start_date: string;
+  end_date: string;
+  status: VacationStatus;
+  calendar_days: number;
+  holiday_days: number;
+}
+
+/**
+ * Отпуска года по today (YYYY-MM-DD, Москва): периоды, задевшие год и начавшиеся не позже today, старые сверху.
+ * Даты реальные, без обрезки по году и по today: идущий отпуск — целиком, переходящий с декабря — с декабря.
+ * Будущие (начало после today) не входят. Тот же счёт периодов, что история «Условий оплаты».
+ */
+export const getVacationYearPeriods = async (employeeId: number, today: string): Promise<IVacationYearPeriod[]> =>
+  query<IVacationYearPeriod>(
+    `WITH ${VACATION_PERIODS_CTE}
+     SELECT p.start_date, p.end_date, p.status, p.calendar_days, p.holiday_days
+       FROM vacation_periods p
+      WHERE p.end_date >= date_trunc('year', $3::date)::date
+        AND p.start_date <= $3::date
+      ORDER BY p.start_date, p.status`,
+    [employeeId, NON_WORKING_HOLIDAYS_MMDD, today],
   );
 
 /** Начисление за месяц, сотые дня: ровно 2,33, как в 1С (остатки 1С кратны 2,33, а не 28/12). */

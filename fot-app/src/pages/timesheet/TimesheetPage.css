@@ -6603,3 +6603,103 @@
 .ts-team-salary-mobile-row.ts-team-salary--muted {
   color: var(--text-tertiary);
 }
+
+/* ===== Столбец «Отпуск» руководителя (та же галочка, что «Зарплата») =====
+   Закреплён перед «Зарплатой»: right = её ширина, если она есть. «Откл.», «Часы», «Дни» сдвигаются ещё на 72 px
+   (модификатор --team-vacation, в паре с --team-salary — на обе ширины). ≤480 px — не закреплён: закреплённые справа
+   заняли бы больше 260 px из 360, «Откл.»/«Часы»/«Дни» — как при одной «Зарплате». */
+.ts-table th.ts-col-team-vacation-sticky,
+.ts-table td.ts-col-team-vacation-sticky {
+  position: sticky;
+  right: 0;
+  z-index: 15;
+  box-sizing: border-box;
+  width: 72px;
+  min-width: 72px;
+  max-width: 72px;
+  padding: 2px 4px;
+  background: var(--surface);
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ts-table thead th.ts-col-team-vacation-sticky {
+  z-index: 55;
+  background: var(--bg-secondary);
+}
+.ts-table tbody tr:hover td.ts-col-team-vacation-sticky {
+  background: var(--surface-hover);
+}
+.ts-table td.ts-col-team-vacation-sticky.ts-team-salary--muted {
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+.ts-table td.ts-col-team-vacation-sticky.ts-team-salary--muted button {
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+.ts-table--team-salary th.ts-col-team-vacation-sticky,
+.ts-table--team-salary td.ts-col-team-vacation-sticky {
+  right: 112px;
+}
+.ts-table--team-vacation th.ts-col-deviation-sticky,
+.ts-table--team-vacation td.ts-col-deviation-sticky {
+  right: 72px;
+}
+.ts-table--team-vacation th.ts-col-sum-sticky,
+.ts-table--team-vacation td.ts-col-sum-sticky {
+  right: 136px;
+}
+.ts-table--team-vacation th.ts-col-days-sticky,
+.ts-table--team-vacation td.ts-col-days-sticky {
+  right: 200px;
+}
+.ts-table--team-salary.ts-table--team-vacation th.ts-col-deviation-sticky,
+.ts-table--team-salary.ts-table--team-vacation td.ts-col-deviation-sticky {
+  right: 184px;
+}
+.ts-table--team-salary.ts-table--team-vacation th.ts-col-sum-sticky,
+.ts-table--team-salary.ts-table--team-vacation td.ts-col-sum-sticky {
+  right: 248px;
+}
+.ts-table--team-salary.ts-table--team-vacation th.ts-col-days-sticky,
+.ts-table--team-salary.ts-table--team-vacation td.ts-col-days-sticky {
+  right: 312px;
+}
+@media (max-width: 480px) {
+  .ts-table th.ts-col-team-vacation-sticky,
+  .ts-table td.ts-col-team-vacation-sticky,
+  .ts-table thead th.ts-col-team-vacation-sticky {
+    position: static;
+    width: 60px;
+    min-width: 60px;
+    max-width: 60px;
+    font-size: 11px;
+  }
+  .ts-table--team-vacation th.ts-col-deviation-sticky,
+  .ts-table--team-vacation td.ts-col-deviation-sticky {
+    right: 0;
+  }
+  .ts-table--team-vacation th.ts-col-sum-sticky,
+  .ts-table--team-vacation td.ts-col-sum-sticky {
+    right: 52px;
+  }
+  .ts-table--team-vacation th.ts-col-days-sticky,
+  .ts-table--team-vacation td.ts-col-days-sticky {
+    right: 104px;
+  }
+  .ts-table--team-salary.ts-table--team-vacation th.ts-col-deviation-sticky,
+  .ts-table--team-salary.ts-table--team-vacation td.ts-col-deviation-sticky {
+    right: 96px;
+  }
+  .ts-table--team-salary.ts-table--team-vacation th.ts-col-sum-sticky,
+  .ts-table--team-salary.ts-table--team-vacation td.ts-col-sum-sticky {
+    right: 148px;
+  }
+  .ts-table--team-salary.ts-table--team-vacation th.ts-col-days-sticky,
+  .ts-table--team-salary.ts-table--team-vacation td.ts-col-days-sticky {
+    right: 200px;
+  }
+}

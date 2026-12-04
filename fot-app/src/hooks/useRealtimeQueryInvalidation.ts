@@ -8,6 +8,7 @@ import {
   patentReceiptsKeys,
   structureKeys,
   teamSalaryKeys,
+  teamVacationKeys,
   timesheetKeys,
   TIMESHEET_FAMILY_KEYS,
 } from '../api/queryKeys';
@@ -27,6 +28,8 @@ export const EVENT_TO_KEYS: Record<DomainEvent, EventToKeysFn> = {
       ['my-leave-requests'],
       ['leave-requests-vacations'],
       ['leave-requests-dismissals'],
+      // Столбец «Отпуск» руководителя: согласование, отмена и смена вида отпуска меняют остаток и периоды.
+      teamVacationKeys.all,
     ];
     if (payload.entityId != null) {
       keys.push(['leave-request', payload.entityId]);
@@ -44,6 +47,7 @@ export const EVENT_TO_KEYS: Record<DomainEvent, EventToKeysFn> = {
     return keys;
   },
   'correction:changed': () => [
+    teamVacationKeys.all,
     ['correction-approvals'],
     ['approval-timesheet'],
     timesheetKeys.corrections(),

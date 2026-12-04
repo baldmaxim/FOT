@@ -22,6 +22,8 @@ const h = vi.hoisted(() => ({
   rolePages: new Map<string, Array<{ page_path: string; can_view: boolean; can_edit: boolean }>>(),
   members: [] as number[],
   calc: vi.fn(),
+  vacationMembers: vi.fn(),
+  vacationRows: vi.fn(),
 }));
 
 vi.mock('../config/postgres.js', () => ({
@@ -77,6 +79,12 @@ vi.mock('../services/payroll/team-salary.service.js', () => ({
   calcTeamSalaryRows: h.calc,
 }));
 
+vi.mock('../services/payroll/team-vacation.service.js', () => ({
+  getTodayForTeamVacation: () => ({ today: '2026-12-04', year: 2026 }),
+  loadTeamVacationMembers: h.vacationMembers,
+  loadTeamVacationRows: h.vacationRows,
+}));
+
 const app = express();
 app.use(express.json());
 app.use('/api/payroll', (await import('../routes/payroll.routes.js')).default);
@@ -107,6 +115,17 @@ const getSalary = (departmentId: string, roleCode = 'manager'): request.Test => 
   .get(`/api/payroll/team-salary?department_id=${departmentId}`)
   .set('Authorization', `Bearer ${tokenFor(`user-${roleCode}`, roleCode)}`);
 
+const getVacation = (departmentId: string, roleCode = 'manager'): request.Test => request(app)
+  .get(`/api/payroll/team-vacation?department_id=${departmentId}`)
+  .set('Authorization', `Bearer ${tokenFor(`user-${roleCode}`, roleCode)}`);
+
+const VACATION_ROW = {
+  employee_id: 1,
+  balance: { days: '15.62', until: '2026-12-04' },
+  totals: { vacation: 14, unpaid: 0, educational_leave: 0 },
+  periods: [{ start_date: '2026-08-10', end_date: '2026-08-23', status: 'vacation', calendar_days: 14, holiday_days: 0 }],
+};
+
 const TIMESHEET_PAGE = { page_path: '/timesheet', can_view: true, can_edit: true };
 
 beforeEach(() => {
@@ -120,6 +139,10 @@ beforeEach(() => {
   h.members = [1, 2];
   h.calc.mockReset();
   h.calc.mockResolvedValue([{ employee_id: 1, status: 'not_closed', reason: 'not_covered' }]);
+  h.vacationMembers.mockReset();
+  h.vacationMembers.mockImplementation(async () => h.members);
+  h.vacationRows.mockReset();
+  h.vacationRows.mockResolvedValue([VACATION_ROW]);
   invalidateRolePageAccessCache();
 });
 
@@ -206,5 +229,57 @@ describe('GET /api/payroll/team-salary', () => {
     expect(res.status).toBe(200);
     expect(res.body.data.month).not.toBe('2026-05');
     expect((await getSalary('not-a-uuid')).status).toBe(400);
+  });
+});
+
+describe('GET /api/payroll/team-vacation — та же галочка и охват, что у «Зарплаты»', () => {
+  it('галочка + свой отдел или подотдел — 200: сегодня МСК и строки состава текущего месяца', async () => {
+    h.grantedEmployeeIds.add(EMPLOYEE_ID);
+    h.eda = [{ department_id: DEPT_A, access_level: 'full', source: 'manual_admin_ui' }];
+    h.descendants.set(DEPT_A, [DEPT_A_CHILD]);
+    const res = await getVacation(DEPT_A_CHILD);
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual({ today: '2026-12-04', year: 2026, rows: [VACATION_ROW] });
+    expect(h.vacationMembers).toHaveBeenCalledWith(DEPT_A_CHILD, '2026-12-04');
+    expect(h.vacationRows).toHaveBeenCalledWith([1, 2], '2026-12-04');
+  });
+
+  it('чужой отдел — 403 без чтения отпусков', async () => {
+    h.grantedEmployeeIds.add(EMPLOYEE_ID);
+    h.eda = [{ department_id: DEPT_A, access_level: 'full', source: 'manual_admin_ui' }];
+    const res = await getVacation(DEPT_OTHER);
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe('TEAM_SALARY_OUT_OF_SCOPE');
+    expect(h.vacationRows).not.toHaveBeenCalled();
+  });
+
+  it('без галочки — 403 у руководителя и у администратора; view/deputy/sigur_sync — 403', async () => {
+    h.eda = [{ department_id: DEPT_A, access_level: 'full', source: 'manual_admin_ui' }];
+    for (const role of ['manager', 'admin']) {
+      const res = await getVacation(DEPT_A, role);
+      expect(res.status, role).toBe(403);
+      expect(res.body.code).toBe('TEAM_SALARY_FORBIDDEN');
+    }
+    h.grantedEmployeeIds.add(EMPLOYEE_ID);
+    h.eda = [
+      { department_id: DEPT_A, access_level: 'view', source: 'manual_admin_ui' },
+      { department_id: DEPT_A_CHILD, access_level: 'deputy', source: 'manual_admin_ui' },
+      { department_id: DEPT_OTHER, access_level: 'full', source: 'sigur_sync' },
+    ];
+    for (const dept of [DEPT_A, DEPT_A_CHILD, DEPT_OTHER]) {
+      expect((await getVacation(dept)).status, dept).toBe(403);
+    }
+    expect(h.vacationRows).not.toHaveBeenCalled();
+  });
+
+  it('больше 500 человек — 422 без чтения; некорректный отдел — 400', async () => {
+    h.grantedEmployeeIds.add(EMPLOYEE_ID);
+    h.eda = [{ department_id: DEPT_A, access_level: 'full', source: 'manual_admin_ui' }];
+    h.members = Array.from({ length: 501 }, (_, index) => index + 1);
+    const res = await getVacation(DEPT_A);
+    expect(res.status).toBe(422);
+    expect(res.body.code).toBe('TEAM_SALARY_TOO_MANY');
+    expect(h.vacationRows).not.toHaveBeenCalled();
+    expect((await getVacation('not-a-uuid')).status).toBe(400);
   });
 });

@@ -30,7 +30,12 @@ vi.mock('../../config/postgres.js', async () => {
   };
 });
 
-import { getVacationBalance, getVacationHistory, getVacationSummary } from './payroll-vacation.service.js';
+import {
+  getVacationBalance,
+  getVacationHistory,
+  getVacationSummary,
+  getVacationYearPeriods,
+} from './payroll-vacation.service.js';
 import { getSalaryChanges } from './payroll-terms.service.js';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../../../docs/migrations/', import.meta.url));
@@ -225,7 +230,52 @@ describe.skipIf(!PG_URL)('отпуск и история зарплаты на P
     const summary = await getVacationSummary(1, TODAY);
 
     // 11.03 + 13.03 + 18.03 (мигрированная) + 2–3 мая + 9–12 января = 9.
-    expect(summary).toEqual({ year: 2026, today: TODAY, used_days: 9, planned_days: 5, unpaid_days: 3 });
+    expect(summary).toEqual({
+      year: 2026, today: TODAY, used_days: 9, planned_days: 5, unpaid_days: 3, educational_days: 0,
+    });
+  });
+
+  it('отпуска года (столбец «Отпуск» руководителя): задевшие год и начавшиеся по сегодня, даты без обрезки', async () => {
+    const periods = await getVacationYearPeriods(1, TODAY);
+
+    // Переходящий с декабря — с 29.12; будущий 05–09.10 не входит; порядок — по началу.
+    expect(periods.map(p => [p.start_date, p.end_date, p.status, p.calendar_days, p.holiday_days])).toEqual([
+      ['2025-12-29', '2026-01-12', 'vacation', 15, 8],
+      ['2026-03-11', '2026-03-11', 'vacation', 1, 0],
+      ['2026-03-13', '2026-03-13', 'vacation', 1, 0],
+      ['2026-03-18', '2026-03-18', 'vacation', 1, 0],
+      ['2026-05-01', '2026-05-03', 'vacation', 3, 1],
+      ['2026-08-01', '2026-08-03', 'unpaid', 3, 0],
+    ]);
+
+    // Идущий отпуск — целиком, с концом после сегодня; начавшиеся позже сегодня — нет.
+    const ongoing = await getVacationYearPeriods(1, '2026-05-02');
+    expect(ongoing.map(p => [p.start_date, p.end_date])).toEqual([
+      ['2025-12-29', '2026-01-12'],
+      ['2026-03-11', '2026-03-11'],
+      ['2026-03-13', '2026-03-13'],
+      ['2026-03-18', '2026-03-18'],
+      ['2026-05-01', '2026-05-03'],
+    ]);
+
+    // Отпуска, кончившиеся в прошлом году, в год не входят.
+    expect(await getVacationYearPeriods(1, '2027-02-01')).toEqual([]);
+  });
+
+  it('учебный отпуск: в сводку года — календарно, по сегодня', async () => {
+    for (const date of ['2026-04-06', '2026-04-07', '2026-04-08', '2026-10-01']) {
+      await pg.pool!.query(
+        `INSERT INTO attendance_adjustments (employee_id, work_date, status, source_type, approval_status)
+         VALUES (2, $1, 'educational_leave', 'manual', 'auto_approved')`,
+        [date],
+      );
+    }
+    // Сотрудник 2: чужой отпуск 11.03 из общей выборки + учебный 06–08.04; 01.10 — после сегодня.
+    expect((await getVacationSummary(2, TODAY)).educational_days).toBe(3);
+    expect((await getVacationYearPeriods(2, TODAY)).map(p => [p.start_date, p.end_date, p.status])).toEqual([
+      ['2026-03-11', '2026-03-11', 'vacation'],
+      ['2026-04-06', '2026-04-08', 'educational_leave'],
+    ]);
   });
 
   it('история: заявления по заявлению с согласовавшим, ручные отметки — непрерывными отрезками', async () => {

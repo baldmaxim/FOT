@@ -35,6 +35,7 @@ import { payrollTermsRecalcController } from '../controllers/payroll-terms-recal
 import { payrollVacationController } from '../controllers/payroll-vacation.controller.js';
 import { timesheetSalaryController } from '../controllers/timesheet-salary.controller.js';
 import { teamSalaryController } from '../controllers/team-salary.controller.js';
+import { teamVacationController } from '../controllers/team-vacation.controller.js';
 
 const router = Router();
 
@@ -238,5 +239,7 @@ router.put('/timesheet-salary/share', requireBrigadeOutputAccess, timesheetSalar
 // Галочка «Видеть зарплату своих сотрудников в табеле» ∧ отделы руководителя с подотделами ∧ страница табеля; отдел —
 // в контроллере. Месяц выбирает сервер (всегда прошлый), только чтение.
 router.get('/team-salary', requireTeamSalaryAccess, teamSalaryController.get);
+// Столбец «Отпуск» рядом — та же галочка и охват: остаток на сегодня и отпуска года, только чтение.
+router.get('/team-vacation', requireTeamSalaryAccess, teamVacationController.get);
 
 export default router;

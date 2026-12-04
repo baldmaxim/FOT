@@ -81,10 +81,12 @@ import { useTimesheetDepartmentAccess } from '../../hooks/useTimesheetDepartment
 import { useStaffSectionDepartments } from '../../hooks/useStaffSectionDepartments';
 import { useTimesheetSalary } from '../../hooks/useTimesheetSalary';
 import { useTeamSalary } from '../../hooks/useTeamSalary';
+import { useTeamVacation } from '../../hooks/useTeamVacation';
 import { TimesheetSalaryObjects } from '../../components/timesheet/TimesheetSalaryObjects';
 import { TimesheetBrigadesTab } from '../../components/timesheet/TimesheetBrigadesTab';
 import type { ITimesheetSalaryGridProps } from '../../components/timesheet/TimesheetSalaryCells';
 import type { ITimesheetTeamSalaryGridProps } from '../../components/timesheet/TimesheetTeamSalaryCell';
+import type { ITimesheetTeamVacationGridProps } from '../../components/timesheet/TimesheetTeamVacationCell';
 import { findDepartmentName, filterDepartmentTreeByIds } from '../../utils/departmentUtils';
 import { hasGlobalTimesheetReadScope } from '../../utils/globalTimesheetRead';
 import { DepartmentTreeSelect } from '../../components/staff/DepartmentTreeSelect';
@@ -525,6 +527,29 @@ export const TimesheetPage: FC = () => {
       }
       : undefined
   ), [teamSalaryState.visible, teamSalaryState.data, teamSalaryState.rows, teamSalaryState.loading, teamSalaryState.failed]);
+  // Столбец «Отпуск» рядом — та же галочка, тот же экран: остаток на сегодня и отпуска года.
+  const teamVacationState = useTeamVacation({
+    departmentId: isDirectReportsMarker ? null : activeGridDeptId,
+    enabled: profile?.has_team_salary_access === true
+      && (timesheetMode === 'department' || timesheetMode === 'assigned')
+      && viewMode === 'employees',
+  });
+  const teamVacationGridProps = useMemo<ITimesheetTeamVacationGridProps | undefined>(() => (
+    teamVacationState.visible
+      ? {
+        data: teamVacationState.data,
+        rows: teamVacationState.rows,
+        loading: teamVacationState.loading,
+        failed: teamVacationState.failed,
+      }
+      : undefined
+  ), [
+    teamVacationState.visible,
+    teamVacationState.data,
+    teamVacationState.rows,
+    teamVacationState.loading,
+    teamVacationState.failed,
+  ]);
   // Объектные детали нужны в обоих режимах: «по объектам» — для группировки строк,
   // «по сотрудникам» — для per-object корректировок в дневной модалке.
   const includeObjectDetails = true;
@@ -3097,6 +3122,7 @@ export const TimesheetPage: FC = () => {
             departmentName={selectedDeptName}
             salary={salaryGridProps}
             teamSalary={teamSalaryGridProps}
+            teamVacation={teamVacationGridProps}
             readOnly={isSalaryView}
             onBulkSelectionChange={handleBulkSelectionChange}
             onBulkBlockedSelectionAttempt={handleBulkBlockedSelectionAttempt}
@@ -3141,6 +3167,7 @@ export const TimesheetPage: FC = () => {
           departmentName={selectedDeptName}
           salary={salaryGridProps}
           teamSalary={teamSalaryGridProps}
+          teamVacation={teamVacationGridProps}
           readOnly={isSalaryView}
           onBulkSelectionChange={handleBulkSelectionChange}
           onBulkBlockedSelectionAttempt={handleBulkBlockedSelectionAttempt}

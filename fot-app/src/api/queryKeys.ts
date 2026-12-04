@@ -70,6 +70,13 @@ export const teamSalaryKeys = {
     [...teamSalaryKeys.all, profileId, accessEpoch, departmentId] as const,
 };
 
+/** Столбец «Отпуск» руководителя — та же галочка, что у «Зарплаты»: ключ с учёткой и эпохой доступа. */
+export const teamVacationKeys = {
+  all: ['team-vacation'] as const,
+  byDepartment: (profileId: string, accessEpoch: number, departmentId: string) =>
+    [...teamVacationKeys.all, profileId, accessEpoch, departmentId] as const,
+};
+
 /**
  * График сотрудника. Префикс ['employee-schedule', id] сбрасывает событие schedule:changed (useRealtimeQueryInvalidation),
  * поэтому id стоит вторым. plan — блок «График работы» под табелем «По сотруднику», данные на год.
