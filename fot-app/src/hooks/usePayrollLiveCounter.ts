@@ -10,9 +10,12 @@ interface IUsePayrollLiveCounterReturn {
   receivedAt: number;
 }
 
+/** Снимок старше — сервер уже обновляет его в фоне: переспросить скоро, иначе ход упрётся в потолок 2 минут. */
+const STALE_AGE_MS = 30_000;
+
 /**
- * Опрос счётчика «Зарплаты»: раз в минуту, пока суммы считаются — раз в 10 с; только на видимой вкладке и экране.
- * Ключ — с пользователем: суммы по его охвату.
+ * Опрос счётчика «Зарплаты»: раз в минуту (старый снимок — через 5 с), пока суммы считаются — раз в 10 с; только на
+ * видимой вкладке и экране. Ключ — с пользователем: суммы по его охвату.
  */
 export const usePayrollLiveCounter = (enabled: boolean): IUsePayrollLiveCounterReturn => {
   const { profile } = useAuth();
@@ -23,7 +26,9 @@ export const usePayrollLiveCounter = (enabled: boolean): IUsePayrollLiveCounterR
     enabled: enabled && !!profile,
     refetchInterval: query => {
       if (!isVisible || !enabled) return false;
-      return query.state.data?.state === 'ready' ? 60_000 : 10_000;
+      const last = query.state.data;
+      if (last?.state !== 'ready') return 10_000;
+      return last.age_ms > STALE_AGE_MS ? 5_000 : 60_000;
     },
     refetchIntervalInBackground: false,
     staleTime: 10_000,

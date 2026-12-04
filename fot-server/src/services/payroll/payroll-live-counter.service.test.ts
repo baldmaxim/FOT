@@ -157,6 +157,18 @@ describe('getLiveCounter', () => {
     expect(Number(result.today.rate_per_minute)).toBeCloseTo((100 + 1000) * (8 / 9) / 100, 1);
   });
 
+  it('сбой расчёта — не повторяется на каждом опросе (пауза минута)', async () => {
+    h.payouts.mockReset().mockRejectedValue(new Error('slot'));
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    for (let i = 0; i < 5; i += 1) {
+      expect((await getLiveCounter(req)).state).toBe('pending');
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    // Прошлый месяц (ставки) упал один раз; слои, ждущие его, повторно его не запускают.
+    expect(h.payouts.mock.calls.filter(([, month]) => month === '2026-11')).toHaveLength(1);
+    errors.mockRestore();
+  });
+
   it('охват пользователя: отдел вне охвата не считается', async () => {
     h.scope.mockResolvedValue(['other']);
     await waitReady();

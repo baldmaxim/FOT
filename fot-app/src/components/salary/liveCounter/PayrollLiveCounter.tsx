@@ -56,7 +56,8 @@ export const PayrollLiveCounter: FC<IPayrollLiveCounterProps> = ({ active }) => 
     };
   }, [active, snapshot]);
 
-  const { shown } = view;
+  // Сервер на новой дате (после полуночи считает в фоне) — вчерашнее не показывать.
+  const shown = view.shown && counter && view.shown.date === counter.date ? view.shown : null;
   const todayCents = shown?.todayCents ?? 0;
   return (
     <div className={styles.root}>

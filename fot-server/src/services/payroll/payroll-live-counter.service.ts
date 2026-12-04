@@ -57,7 +57,12 @@ const STAFF_TTL_MS = 30 * MINUTE;
 const RATES_TTL_MS = 6 * 60 * MINUTE;
 const CLOSED_TTL_MS = 10 * MINUTE;
 const SCHEDULES_TTL_MS = 30 * MINUTE;
-const TODAY_TTL_MS = MINUTE;
+// Клиент опрашивает раз в минуту и переспрашивает через 5 с, если снимок старше 30 с: ход не упирается в потолок.
+const TODAY_TTL_MS = 30_000;
+/** После сбоя загрузки слой не повторяет её раньше — клиент в pending опрашивает раз в 10 с. */
+const FAILURE_RETRY_MS = MINUTE;
+/** Расчёт месяца — пачками (отделы целиком), каждая со своим захватом слота: «Расчёты» не ждут весь штат. */
+const CALC_CHUNK = 100;
 /** Портал: выработка за столько прошлых месяцев; 1С — «Оплачено» за столько месяцев назад и не больше двух попыток. */
 const PORTAL_MONTHS_BACK = 3;
 const PAID_1C_MONTHS_BACK = 6;
@@ -91,7 +96,9 @@ interface ILayer<T> {
 }
 
 const createLayer = <T>(name: string, ttlMs: number, load: (key: string) => Promise<T>): ILayer<T> => {
-  let entry: { key: string; value: T | null; loadedAt: number; loading: Promise<T> | null } | null = null;
+  let entry: {
+    key: string; value: T | null; loadedAt: number; loading: Promise<T> | null; failedAt: number;
+  } | null = null;
 
   const refresh = (key: string): Promise<T> => {
     if (entry && entry.key === key && entry.loading) return entry.loading;
@@ -105,12 +112,15 @@ const createLayer = <T>(name: string, ttlMs: number, load: (key: string) => Prom
         return value;
       },
       (error: unknown) => {
-        if (entry?.key === key) entry.loading = null;
+        if (entry?.key === key) {
+          entry.loading = null;
+          entry.failedAt = Date.now();
+        }
         console.error(`[live-counter] ${name} ${key}:`, error);
         throw error;
       },
     );
-    if (!entry || entry.key !== key) entry = { key, value: null, loadedAt: 0, loading };
+    if (!entry || entry.key !== key) entry = { key, value: null, loadedAt: 0, loading, failedAt: 0 };
     else entry.loading = loading;
     return loading;
   };
@@ -120,11 +130,18 @@ const createLayer = <T>(name: string, ttlMs: number, load: (key: string) => Prom
       refresh(key).catch(() => undefined);
       return null;
     }
-    if (!entry.loading && Date.now() - entry.loadedAt > ttlMs) refresh(key).catch(() => undefined);
+    const now = Date.now();
+    const stale = now - entry.loadedAt > ttlMs;
+    if (!entry.loading && stale && now - entry.failedAt > FAILURE_RETRY_MS) refresh(key).catch(() => undefined);
     return entry.value;
   };
 
-  const get = async (key: string): Promise<T> => peek(key) ?? refresh(key);
+  const get = async (key: string): Promise<T> => {
+    const value = peek(key);
+    if (value !== null) return value;
+    // peek уже запустил загрузку (или пауза после сбоя — тогда загрузить сейчас).
+    return entry?.key === key && entry.loading ? entry.loading : refresh(key);
+  };
 
   return { peek, get, reset: () => { entry = null; } };
 };
@@ -203,6 +220,65 @@ const loadBrigadeMinutes = async (
   return { byEmployee, totals };
 };
 
+/**
+ * Расчёт месяца по штату — пачками до CALC_CHUNK человек, отдел не делится (кроме больших): доли бригады считаются
+ * один раз на пачку. Каждая пачка — отдельный захват слота с низким приоритетом.
+ */
+const computeStaffPayouts = async (staff: IStaff, month: string): Promise<Map<number, PayrollCalcWithPreliminary>> => {
+  const byDepartment = new Map<string, number[]>();
+  for (const id of staff.ids) {
+    const key = staff.departmentOf.get(id) ?? '';
+    byDepartment.set(key, [...(byDepartment.get(key) ?? []), id]);
+  }
+  const chunks: number[][] = [];
+  let current: number[] = [];
+  for (const ids of byDepartment.values()) {
+    if (current.length > 0 && current.length + ids.length > CALC_CHUNK) {
+      chunks.push(current);
+      current = [];
+    }
+    current.push(...ids);
+  }
+  if (current.length > 0) chunks.push(current);
+  const result = new Map<number, PayrollCalcWithPreliminary>();
+  for (const chunk of chunks) {
+    const part = await runPayrollCalcDetached('low', () => getLiveCounterPayouts(chunk, month));
+    for (const [id, calc] of part) result.set(id, calc);
+  }
+  return result;
+};
+
+/** Σ дней сотрудника = его строкам (кроме разовых — они отдельными записями); расхождение — в лог. */
+const logAllocationMismatch = (
+  month: string,
+  calcs: ReadonlyMap<number, PayrollCalcWithPreliminary>,
+  days: ReadonlyMap<number, IEmployeeDays>,
+): void => {
+  let mismatched = 0;
+  let diff = 0;
+  for (const [id, employeeDays] of days) {
+    const calc = toLiveCalc(calcs.get(id));
+    if (!calc) continue;
+    let lines = 0;
+    for (const line of calc.lines) {
+      if (line.code === 'supplement') continue;
+      if (line.code === 'brigade') {
+        // Доля бригады — известными частями (строка без суммы, пока неизвестна хоть одна).
+        for (const part of line.parts ?? []) if (part.kind === 'brigade' && part.amount !== null) lines += cents(part.amount);
+      } else if (line.amount !== null) lines += cents(line.amount);
+    }
+    let placed = -employeeDays.estimateCents;
+    for (const value of employeeDays.byDate.values()) placed += value;
+    if (placed !== lines) {
+      mismatched += 1;
+      diff += placed - lines;
+    }
+  }
+  if (mismatched > 0) {
+    console.warn(`[live-counter] ${month}: раскладка по дням ≠ строкам расчёта у ${mismatched} чел., Σ ${centsToRubles(diff)}`);
+  }
+};
+
 // ── ставки бригад и прошлый месяц (раз в несколько часов) ───────────────────────────────────────────────────────
 interface IRates {
   /** Кандидаты ставки по прошлым месяцам: портал и 1С. */
@@ -216,7 +292,7 @@ const loadRates = async (month: string): Promise<IRates> => {
   const previous = shiftMonth(month, -1);
   const brigadeIds = staff.brigades.map(item => item.departmentId);
 
-  const previousCalcs = await runPayrollCalcDetached('low', () => getLiveCounterPayouts(staff.ids, previous));
+  const previousCalcs = await computeStaffPayouts(staff, previous);
   const previousEmployeeRates = new Map<number, number>();
   for (const id of staff.ids) {
     const days = allocateEmployeeDays({
@@ -318,9 +394,7 @@ const loadClosedDays = async (today: string): Promise<IClosedDays> => {
     ]);
   }
   const brigadeRates = pickBrigadeRates({ brigades: staff.brigades, candidates });
-  const calcs = asOf
-    ? await runPayrollCalcDetached('low', () => getLiveCounterPayouts(staff.ids, month))
-    : new Map<number, PayrollCalcWithPreliminary>();
+  const calcs = asOf ? await computeStaffPayouts(staff, month) : new Map<number, PayrollCalcWithPreliminary>();
 
   const days = new Map<number, IEmployeeDays>();
   const employeeRates = new Map<number, number>();
@@ -337,6 +411,7 @@ const loadClosedDays = async (today: string): Promise<IClosedDays> => {
       const rate = employeeRatePerMinute(employeeDays);
       if (rate !== null) employeeRates.set(id, rate);
     }
+    logAllocationMismatch(month, calcs, days);
   }
   return { asOf, days, brigadeRates, employeeRates };
 };

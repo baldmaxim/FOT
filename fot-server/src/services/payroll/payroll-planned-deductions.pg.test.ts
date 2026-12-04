@@ -57,7 +57,7 @@ import {
 import { loadSummaryExtras } from './payroll-summary-calc.service.js';
 import { deductionKindItem, mergeSummaryMonth } from './payroll-summary-calc.rules.js';
 import { addDeduction } from '../staff-deductions.service.js';
-import { monthDeductionsSql } from './payroll-month-deductions.sql.js';
+import { monthDeductionsDatedSql, monthDeductionsSql } from './payroll-month-deductions.sql.js';
 import { deleteDeductionKind } from './payroll-deduction-kinds.service.js';
 import { addSubkind, deleteSubkind } from './payroll-deduction-subkinds.service.js';
 
@@ -358,6 +358,15 @@ describe.skipIf(!PG_URL)('плановые удержания на PostgreSQL', 
     const merged = mergeSummaryMonth({ paid: new Map(), calc: undefined, oneTime: [], deductions });
     expect(merged.cents.get('safety_fine')).toBe(500050);
 
+    // Счётчик «Зарплаты»: тот же штраф в дату нарушения, внесён сегодня (МСК) — запрос сервиса как есть.
+    const dated = await run(
+      `SELECT d.amount::text AS amount, to_char(d.own_date, 'YYYY-MM-DD') AS own_date,
+              to_char((d.created_at AT TIME ZONE 'Europe/Moscow')::date, 'YYYY-MM-DD') AS created_date
+         FROM (${monthDeductionsDatedSql('ARRAY[$1::date]', '$2')}) d WHERE d.kind_id = $3`,
+      ['2027-03-01', [SECOND], tb],
+    );
+    expect(dated.rows).toEqual([{ amount: '5000.50', own_date: '2027-03-04', created_date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) }]);
+
     await run(`DELETE FROM staff_deductions WHERE kind_id = ${tb}`);
   });
 
@@ -417,6 +426,19 @@ describe.skipIf(!PG_URL)('плановые удержания на PostgreSQL', 
       [[WORKER], months, installment],
     );
     expect(total.rows[0].amount).toBe('100000.00');
+    // Счётчик «Зарплаты»: датированные удержания — строка на строку те же суммы по месяцам; у планового — дата внесения.
+    const byMonth = async (sql: string) => (await run(
+      `SELECT to_char(month, 'YYYY-MM') AS month, SUM(amount)::text AS amount, count(*)::int AS rows FROM (${sql}) d
+        GROUP BY 1 ORDER BY 1`,
+      [months, null],
+    )).rows;
+    expect(await byMonth(monthDeductionsDatedSql('$1::date[]', '$2'))).toEqual(await byMonth(monthDeductionsSql('$1::date[]', '$2')));
+    const plannedDates = await run(
+      `SELECT DISTINCT (created_at IS NOT NULL) AS has_created, own_date FROM (${monthDeductionsDatedSql('$1::date[]', '$2')}) d
+        WHERE kind_id = $3`,
+      [months, [WORKER], installment],
+    );
+    expect(plannedDates.rows).toEqual([{ has_created: true, own_date: null }]);
     // «Свод» / «Выплачено» — те же цифры по виду.
     const extras = await loadSummaryExtras(['2027-01', '2027-02']);
     const kindAmount = (key: string) => extras.deductions.get(key)?.find(item => item.kind === 'Рассрочка')?.amount;
