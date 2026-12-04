@@ -2,6 +2,7 @@ import { type FC, useEffect, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { EmployeePayslip } from '../../components/employee/EmployeePayslip';
+import { PayslipDownloadButton } from '../../components/employee/PayslipDownloadButton';
 import { employeePayslipService, type EmployeePayslip as Payslip } from '../../services/employeePayslipService';
 import { formatPayslipViewedAt, formatVacationDays } from '../../utils/employeePayslip';
 import { formatDate } from '../../utils/formatMoney';
@@ -21,17 +22,20 @@ const LoadError: FC<{ onRetry: () => void }> = ({ onRetry }) => (
 
 const monthKey = (month: string) => ['my-payslip', 'month', month] as const;
 
+/** Запрос листка месяца — один на страницу: его же читает кнопка «Скачать». */
+const monthQuery = (month: string) => ({
+  queryKey: monthKey(month),
+  queryFn: () => employeePayslipService.getMonth(month),
+  staleTime: 5 * 60_000,
+});
+
 /**
  * Листок месяца: готов / ещё не готов / ошибка. Готовый листок, который сотрудник ещё не открывал, отмечается
  * просмотренным (первый раз — время сохраняет сервер) — и под сальдо появляется «Просмотрен …».
  */
 const MonthPayslip: FC<{ month: string }> = ({ month }) => {
   const queryClient = useQueryClient();
-  const query = useQuery({
-    queryKey: monthKey(month),
-    queryFn: () => employeePayslipService.getMonth(month),
-    staleTime: 5 * 60_000,
-  });
+  const query = useQuery(monthQuery(month));
   const unviewed = query.data?.state === 'ready' && query.data.viewed_at === null;
   // Одна попытка на показ: ошибка отметки листок не прячет, повтор — при следующем открытии страницы.
   const markedRef = useRef(false);
@@ -59,7 +63,7 @@ const MonthPayslip: FC<{ month: string }> = ({ month }) => {
 };
 
 /**
- * ЛК «Расчётный лист»: остаток отпуска на сегодня и листок последнего оплаченного месяца — того, что зарплатный отдел
+ * ЛК «Расчётный лист»: «Скачать» (PDF), остаток отпуска на сегодня и листок последнего оплаченного месяца — того, что зарплатный отдел
  * показал сотрудникам (выбора месяца нет, решение 03.12.2026). Сотрудник — только свой (сервер берёт его из сессии);
  * видна страница списку employee_payslip_access или всем по настройке (миграция 353).
  */
@@ -69,6 +73,9 @@ export const PayslipPage: FC = () => {
     queryFn: () => employeePayslipService.getSummary(),
     staleTime: 5 * 60_000,
   });
+  const shownMonth = summary.data?.months[0] ?? null;
+  const slip = useQuery({ ...monthQuery(shownMonth ?? ''), enabled: shownMonth !== null });
+  const readySlip = slip.data?.state === 'ready' ? slip.data : null;
 
   if (summary.isPending) return <div className={styles.page}><p className={styles.hint}>Загрузка…</p></div>;
   if (summary.isError) {
@@ -81,12 +88,15 @@ export const PayslipPage: FC = () => {
 
   return (
     <div className={styles.page}>
-      {vacation && (
+      {(vacation || readySlip) && (
         <div className={styles.toolbar}>
-          <section className={styles.vacation} aria-label="Остаток отпуска">
-            <span className={styles.vacationLabel}>Остаток отпуска {vacationDate}</span>
-            <span className={styles.vacationValue}>{formatVacationDays(vacation.days)} дн.</span>
-          </section>
+          {readySlip && <PayslipDownloadButton payslip={readySlip} />}
+          {vacation && (
+            <section className={styles.vacation} aria-label="Остаток отпуска">
+              <span className={styles.vacationLabel}>Остаток отпуска {vacationDate}</span>
+              <span className={styles.vacationValue}>{formatVacationDays(vacation.days)} дн.</span>
+            </section>
+          )}
         </div>
       )}
 
