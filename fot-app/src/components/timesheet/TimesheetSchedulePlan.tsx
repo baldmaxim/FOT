@@ -1,5 +1,5 @@
 import { useMemo, useState, type CSSProperties, type FC, type ReactNode } from 'react';
-import type { ISchedulePlanDay, ISchedulePlanMonth } from '../../types/timesheet';
+import type { ISchedulePlanDay, ISchedulePlanMonth, TimesheetEntry } from '../../types/timesheet';
 import { isSchedulePlanMissing, useEmployeeSchedulePlan } from '../../hooks/useEmployeeSchedulePlan';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { useSyncedScrollLeft } from '../../hooks/useSyncedScrollLeft';
@@ -14,12 +14,15 @@ import {
   formatPlanMinutes,
   formatPlanPeriods,
   formatPlanWeekendQuota,
+  formatQuotaShifts,
+  planQuotaDates,
   schedulePlanDayNumbers,
 } from '../../utils/schedulePlan';
 import styles from './TimesheetSchedulePlan.module.css';
 
 interface ITimesheetSchedulePlanProps {
   employeeId: number;
+  entries: readonly TimesheetEntry[];
   /** Месяц табеля YYYY-MM: год блока и подсвеченная строка. */
   month: string;
   /** Дни сетки табеля («1–15», «16–конец», «Весь месяц»): на компьютере график показывает те же, день под днём. */
@@ -89,21 +92,21 @@ const TOTAL_HOURS: IPlanTotal = {
 const TOTAL_SATURDAYS: IPlanTotal = {
   key: 'saturdays',
   label: 'Сб',
-  tooltip: 'Обязательные субботы по графику, любые в месяце',
-  value: plan => (plan.employed && plan.saturdays > 0 ? plan.saturdays : ''),
+  tooltip: 'Обязательные субботы, ещё не показанные в клетках',
+  value: plan => formatQuotaShifts(plan.saturdays, plan.quota_hours),
 };
 const TOTAL_SUNDAYS: IPlanTotal = {
   key: 'sundays',
   label: 'Вс',
-  tooltip: 'Обязательные воскресенья по графику, любые в месяце',
-  value: plan => (plan.employed && plan.sundays > 0 ? plan.sundays : ''),
+  tooltip: 'Обязательные воскресенья, ещё не показанные в клетках',
+  value: plan => formatQuotaShifts(plan.sundays, plan.quota_hours),
 };
 /** На компьютере итогов всегда три — напротив «Дни / Часы / Откл.» табеля: субботы и воскресенья — одним столбцом. */
 const TOTAL_WEEKENDS: IPlanTotal = {
   key: 'weekends',
   label: 'Сб / Вс',
-  tooltip: 'Обязательные субботы / воскресенья по графику, любые в месяце',
-  value: plan => (plan.employed ? formatPlanWeekendQuota(plan.saturdays, plan.sundays) : ''),
+  tooltip: 'Обязательные субботы / воскресенья, ещё не показанные в клетках',
+  value: plan => formatPlanWeekendQuota(plan.saturdays, plan.sundays, plan.quota_hours),
 };
 
 /** Закреплённые справа итоги компьютера: отступ от правого края по позиции (как «Дни / Часы / Откл.»). */
@@ -112,6 +115,7 @@ const DESKTOP_TOTAL_CLASSES = [cx(styles.stick2, styles.totalEdge), styles.stick
 interface IPlanRowProps {
   year: number;
   plan: ISchedulePlanMonth;
+  quota?: ReturnType<typeof planQuotaDates>;
   selected: boolean;
   dayNumbers: readonly number[];
   totals: readonly IPlanTotal[];
@@ -120,11 +124,12 @@ interface IPlanRowProps {
   totalsFirst: boolean;
 }
 
-const PlanRow: FC<IPlanRowProps> = ({ year, plan, selected, dayNumbers, totals, totalClasses, totalsFirst }) => {
+const PlanRow: FC<IPlanRowProps> = ({ year, plan, quota, selected, dayNumbers, totals, totalClasses, totalsFirst }) => {
   const monthDays = daysInPlanMonth(year, plan.month);
   const byDay = new Map(plan.days.map(day => [day.day, day]));
+  const remaining = quota ? { ...plan, saturdays: quota.saturdays, sundays: quota.sundays } : plan;
   const totalCells = totals.map((total, index) => (
-    <td key={total.key} className={cx(styles.totalCell, totalClasses[index])}>{total.value(plan)}</td>
+    <td key={total.key} className={cx(styles.totalCell, totalClasses[index])}>{total.value(remaining)}</td>
   ));
   return (
     <tr className={selected ? styles.rowSelected : undefined} aria-current={selected ? 'true' : undefined}>
@@ -134,13 +139,15 @@ const PlanRow: FC<IPlanRowProps> = ({ year, plan, selected, dayNumbers, totals, 
         if (dayNumber > monthDays) return <td key={dayNumber} className={styles.dayMissing} />;
         const day = byDay.get(dayNumber);
         if (!plan.employed || !day) return <td key={dayNumber} className={styles.dayNone} />;
+        const quotaLabel = quota?.dates.get(dayNumber);
+        const hours = quotaLabel ? plan.quota_hours : day.hours;
         return (
           <td
             key={dayNumber}
-            className={DAY_KIND_CLASS[day.kind]}
-            data-tooltip={formatPlanDayTooltip(year, plan.month, day)}
+            className={quotaLabel ? styles.dayQuota : DAY_KIND_CLASS[day.kind]}
+            data-tooltip={quotaLabel ?? formatPlanDayTooltip(year, plan.month, day)}
           >
-            {day.hours > 0 ? formatPlanHours(day.hours) : ''}
+            {hours > 0 ? formatPlanHours(hours) : ''}
           </td>
         );
       })}
@@ -156,7 +163,7 @@ const PlanRow: FC<IPlanRowProps> = ({ year, plan, selected, dayNumbers, totals, 
  * день графика стоит под тем же днём табеля; на телефоне — прежний вид: 1–31, итоги слева.
  */
 export const TimesheetSchedulePlan: FC<ITimesheetSchedulePlanProps> = ({
-  employeeId, month, visibleDays, syncScrollWith = null,
+  employeeId, entries, month, visibleDays, syncScrollWith = null,
 }) => {
   const { data, isLoading, isError, error, refetch, isFetching } = useEmployeeSchedulePlan(employeeId, month, true);
   const compact = useIsMobile(MOBILE_BREAKPOINT);
@@ -228,6 +235,7 @@ export const TimesheetSchedulePlan: FC<ITimesheetSchedulePlanProps> = ({
                   key={item.month}
                   year={data.year}
                   plan={item}
+                  quota={item.month === selectedMonth ? planQuotaDates(item, entries, month, employeeId) : undefined}
                   selected={item.month === selectedMonth}
                   dayNumbers={dayNumbers}
                   totals={totals}

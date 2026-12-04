@@ -1,4 +1,5 @@
 import type { IProductionCalendarMonth, IResolvedSchedule } from '../types/index.js';
+import type { DbExecutor } from '../config/postgres.js';
 import { resolveSchedulesForPeriod, loadCalendarMonth, isHolidayOnWorkday } from './schedule.service.js';
 import { listNonHolidayWeekendDays, type WeekendDow } from './timesheet-weekend-days.util.js';
 
@@ -25,6 +26,7 @@ import { listNonHolidayWeekendDays, type WeekendDow } from './timesheet-weekend-
 export async function computeMandatoryExemptions(
   weekendSkudRows: Array<{ employee_id: number; date: string }>,
   adjustmentByEmployeeDate: Set<string>,
+  exec?: DbExecutor,
 ): Promise<Set<string>> {
   if (weekendSkudRows.length === 0) return new Set();
 
@@ -36,13 +38,14 @@ export async function computeMandatoryExemptions(
     employeeIds.map(id => ({ id })),
     allDates[0]!,
     allDates[allDates.length - 1]!,
+    exec,
   );
 
   const calendarCache = new Map<string, Awaited<ReturnType<typeof loadCalendarMonth>>>();
   const getCalendar = async (year: number, month: number) => {
     const ckey = `${year}-${month}`;
     if (!calendarCache.has(ckey)) {
-      calendarCache.set(ckey, await loadCalendarMonth(year, month));
+      calendarCache.set(ckey, await loadCalendarMonth(year, month, exec));
     }
     return calendarCache.get(ckey) ?? null;
   };

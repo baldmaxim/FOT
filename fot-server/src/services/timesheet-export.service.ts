@@ -251,7 +251,7 @@ export async function computeExportWeekendExemptions(
     [employeeIds, monthStart, monthEnd],
   );
   const adjSet = new Set(adjRows.map(r => `${r.employee_id}|${r.work_date}`));
-  return computeMandatoryExemptions(skudRows, adjSet);
+  return computeMandatoryExemptions(skudRows, adjSet, exec);
 }
 
 /**

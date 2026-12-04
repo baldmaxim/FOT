@@ -9,3 +9,13 @@ export const SALARY_BY_HOURS_FROM = '2026-11';
 
 /** Месяц (YYYY-MM или YYYY-MM-DD) считается по часам. */
 export const isSalaryByHoursMonth = (month: string): boolean => month.slice(0, 7) >= SALARY_BY_HOURS_FROM;
+
+/**
+ * Первый месяц, который пересчитывается по текущим графикам (решение пользователя 04.12.2026), YYYY-MM: смена графика
+ * задним числом пересобирает закрытые табели с этого месяца (schedule-change-reconcile.ts), и с него же согласованная
+ * «УУ» в Сб/Вс закрывает квоту графика (classifyBasisDays). Раньше — как закрыто.
+ */
+export const SCHEDULE_RECALC_FROM = '2026-10';
+
+/** Месяц (YYYY-MM или YYYY-MM-DD) не раньше SCHEDULE_RECALC_FROM. */
+export const isScheduleRecalcMonth = (month: string): boolean => month.slice(0, 7) >= SCHEDULE_RECALC_FROM;

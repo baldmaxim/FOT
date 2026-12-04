@@ -1,23 +1,24 @@
-// Аварийная пересборка официальных версий табеля. НЕ часть прикладного процесса.
+// Пересборка официальных версий закрытых табелей, когда их входные данные изменились не через
+// «Открыть → правки → Закрыть».
 //
-// В штатной работе воркер простаивает: закрытый табель правится только через
-// «Открыть → правки → Закрыть», и новая редакция создаётся там же, синхронно и
-// атомарно. Ни один контроллер подачу на пересборку не помечает.
+// Правки дней закрытого табеля сюда не идут: закрытый табель правится только через
+// «Открыть → правки → Закрыть», и новая редакция создаётся там же, синхронно и атомарно.
+// Раньше админ мог писать в закрытый период напрямую, такая правка ставила version_dirty, и
+// воркер догонял версию за 30–90 секунд; привилегия снята.
 //
-// Раньше было иначе: админ мог писать в закрытый период напрямую, такая правка
-// ставила version_dirty, и воркер догонял версию за 30–90 секунд, а всё это время
-// табель не выдавался в 1С. Привилегия снята, вместе с ней ушёл и штатный источник
-// меток.
-//
-// Остаются два сценария (оба помечают подачу через timesheet-version-maintenance.ts):
-//   • операторское восстановление после ручной правки БД;
-//   • смена типа зоны точки доступа — часы закрытых подач текущего месяца пересчитались,
-//     и 1С должна получить новую редакцию (access-point-zone-reconcile.service.ts).
+// Подачу помечают (timesheet-version-maintenance.ts):
+//   • оператор — после ручной правки БД;
+//   • смена типа зоны точки доступа — часы закрытых подач текущего месяца пересчитались
+//     (access-point-zone-reconcile.service.ts);
+//   • смена графика задним числом — назначение сотрудника или объекта, шаблон, производственный календарь
+//     (schedule-change-reconcile.ts, с октября 2026); такая пометка ждёт серию правок
+//     (version_rebuild_after), чтобы 1С не получила промежуточную редакцию.
 // Воркер собирает снимок заново. Синхронно этого делать нельзя: правка одного дня влечёт
-// сборку табеля всего отдела.
+// сборку табеля всего отдела. Пока подача помечена, публичный API отвечает 409
+// TIMESHEET_REBUILD_PENDING.
 //
 // Холостой тик раз в 60 секунд идёт по partial-индексу version_dirty_at и стоит
-// дёшево, поэтому воркер оставлен включённым.
+// дёшево.
 
 import { query } from '../config/postgres.js';
 import { invalidateCaches } from '../middleware/cacheResponse.js';
@@ -65,14 +66,14 @@ function monthAnchorsInRange(startDate: string, endDate: string): string[] {
 }
 
 /** Растущая задержка: одна нерешаемая подача не должна занимать лимит батча. */
-async function scheduleRetry(approvalId: number, message: string): Promise<void> {
+async function scheduleRetry(approvalId: number, seq: number, message: string): Promise<void> {
   await query(
     `UPDATE timesheet_approvals
         SET version_rebuild_attempts   = version_rebuild_attempts + 1,
             version_rebuild_after      = NOW() + (LEAST(version_rebuild_attempts + 1, 6) * interval '5 minutes'),
             version_rebuild_last_error = $2
-      WHERE id = $1`,
-    [approvalId, message.slice(0, 1000)],
+      WHERE id = $1 AND version_dirty_seq = $3 AND version_dirty_at IS NOT NULL`,
+    [approvalId, message.slice(0, 1000), seq],
   );
 }
 
@@ -183,7 +184,7 @@ async function runRebuildCycle(): Promise<void> {
         } else {
           console.error(`[timesheet-version-rebuild] подача ${approvalId} — ошибка:`, err);
         }
-        await scheduleRetry(approvalId, message).catch(() => { /* не роняем цикл */ });
+        await scheduleRetry(approvalId, Number(row.version_dirty_seq), message).catch(() => { /* не роняем цикл */ });
       }
     }
 

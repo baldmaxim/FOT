@@ -103,6 +103,9 @@ import {
   fetchTimesheetDataForEmployees,
 } from '../services/timesheet-export.service.js';
 import { attachTimesheetPaidHours } from '../services/timesheet-paid-hours.js';
+import { loadApprovedRemoteDays } from '../services/payroll/approved-remote-days.js';
+import { loadMonthQuotaDays } from '../services/payroll/payroll-weekend-quota.js';
+import { isScheduleRecalcMonth } from '../services/payroll/payroll-salary-hours.js';
 import { listDirectSubordinates } from '../services/employee-direct-reports.service.js';
 import { splitDirectReportsByCoverage } from '../services/direct-report-coverage.service.js';
 import { resolveTimesheetViewOnlyEmployeeIds } from '../services/employee-timesheet-view-access.service.js';
@@ -2664,10 +2667,16 @@ export const timesheetController = {
       let employeeIds = employees.map(e => Number(e.id)).filter(Number.isFinite);
 
       const empList = employees.map(e => ({ id: Number(e.id) }));
-      const [dailySchedulesMap, calendarMonth] = await Promise.all([
-        resolveSchedulesForPeriod(empList, startDate, endDate),
+      const monthStart = month + '-01';
+      const monthEnd = month + '-' + periodRange.daysInMonth;
+      const partialMonth = isScheduleRecalcMonth(month) && (startDate !== monthStart || endDate !== monthEnd);
+      const [quotaSchedules, calendarMonth] = await Promise.all([
+        resolveSchedulesForPeriod(empList, partialMonth ? monthStart : startDate, partialMonth ? monthEnd : endDate),
         loadCalendarMonth(year, mon),
       ]);
+      const dailySchedulesMap = partialMonth ? new Map(Array.from(quotaSchedules, ([id, days]) => [
+        id, new Map([...days].filter(([date]) => date >= startDate && date <= endDate)),
+      ])) : quotaSchedules;
       mark('schedules');
       const referenceDate = todayStr < startDate ? startDate : (todayStr > endDate ? endDate : todayStr);
       const schedulesMap = new Map<number, IResolvedSchedule>();
@@ -2715,10 +2724,14 @@ export const timesheetController = {
         : Promise.resolve([]);
       // Плановые Сб/Вс в квоте графика за весь месяц — для «Часов» к оплате (attachTimesheetPaidHours). Только у тех,
       // чей график ждёт выходов: у остальных квоты нет, лишних запросов на горячем эндпоинте не делаем.
-      const weekendQuotaIds = employeeIds.filter(employeeId => [...(dailySchedulesMap.get(employeeId)?.values() ?? [])]
+      const weekendQuotaIds = employeeIds.filter(employeeId => [...(quotaSchedules.get(employeeId)?.values() ?? [])]
         .some(schedule => (schedule.expected_saturdays_per_month ?? 0) > 0 || (schedule.expected_sundays_per_month ?? 0) > 0));
       const weekendExemptionsPromise = computeExportWeekendExemptions(weekendQuotaIds, year, mon, calendarMonth);
-      const [attendance, weekendMissingRaw, weekendExemptions] = await Promise.all([buildAttendanceEntries({
+      const monthlyQuotaIds = isScheduleRecalcMonth(month) ? employeeIds.filter(id => {
+        const last = quotaSchedules.get(id)?.get(monthEnd);
+        return (last?.expected_saturdays_per_month ?? 0) + (last?.expected_sundays_per_month ?? 0) > 0;
+      }) : [];
+      const [attendance, weekendMissingRaw, weekendExemptions, approvedRemoteDays, monthDays] = await Promise.all([buildAttendanceEntries({
         employees: employees.map(employee => ({
           id: Number(employee.id),
           full_name: employee.full_name || null,
@@ -2738,7 +2751,8 @@ export const timesheetController = {
         // но с отсечкой synthesizeObjectOnlyDaysUpTo; здесь отсечки нет намеренно —
         // правка, внесённая заранее, должна быть видна табельщице сразу.
         synthesizeObjectOnlyDays: true,
-      }), weekendMissingPromise, weekendExemptionsPromise]);
+      }), weekendMissingPromise, weekendExemptionsPromise, loadApprovedRemoteDays(monthlyQuotaIds, year, mon),
+      loadMonthQuotaDays(partialMonth ? monthlyQuotaIds : [], month)]);
       let { entries, objectEntries } = attendance;
       mark(includeObjectDetails ? 'attendance_with_objects' : 'attendance');
 
@@ -2812,6 +2826,7 @@ export const timesheetController = {
         return dt.toISOString().slice(0, 10);
       };
       const cutoffByEmployeeId = new Map<number, string | null>();
+      const employmentCutoffByEmployeeId = new Map<number, string>();
       // Нижняя граница (дата входа в отдел). Применяется ТОЛЬКО к уволенным — чтобы в папке
       // «Уволенные» дни ДО увольнения не считались, а активных (переведённых внутри месяца)
       // не затрагивать (их майские табеля не должны меняться).
@@ -2821,10 +2836,10 @@ export const timesheetController = {
         const excluded = (e.excluded_from_timesheet_date as string | null) ?? null;
         const transferred = transferredOutByEmployeeId.get(empId) ?? null;
         const dismissalCutoff = e.dismissal_date ? addOneIso(e.dismissal_date) : null;
-        const candidates = [excluded, transferred, dismissalCutoff].filter((v): v is string => !!v);
-        const cutoff = candidates.length > 0
-          ? candidates.reduce((min, v) => (v < min ? v : min))
-          : null;
+        const employmentCutoff = [excluded, dismissalCutoff].filter((v): v is string => !!v).sort()[0];
+        if (employmentCutoff) employmentCutoffByEmployeeId.set(empId, employmentCutoff);
+        const cutoff = transferred && (!employmentCutoff || transferred < employmentCutoff)
+          ? transferred : employmentCutoff ?? null;
         cutoffByEmployeeId.set(empId, cutoff);
         // Нижняя граница: у уволенных — всегда (период до увольнения в реальном отделе),
         // у активных — только при настоящем переводе внутрь месяца (не артефакт freeze).
@@ -2839,9 +2854,11 @@ export const timesheetController = {
       attachTimesheetPaidHours({
         entries,
         month,
-        dailySchedulesMap,
+        dailySchedulesMap: quotaSchedules,
         calendar: calendarMonth,
         weekendExemptions,
+        approvedRemoteDays,
+        monthDays,
         cutoffByEmployeeId: buildFiredCutoffMap(employees, startDate),
       });
       mark('paid_hours');
@@ -2955,13 +2972,17 @@ export const timesheetController = {
           if (!sched) continue;
           const expected = expectedWeekendCount(sched, dow);
           if (expected <= 0) continue;
-          const empCutoff = cutoffByEmployeeId.get(empId) ?? null;
+          // Итог квоты принадлежит строке отдела на последнюю подходящую дату месяца.
+          // Перевод между отделами не заканчивает месяц сотрудника и не создаёт вторую квоту.
+          const empCutoff = employmentCutoffByEmployeeId.get(empId);
           const monthDays = listNonHolidayWeekendDays(year, mon, calendarMonth, sched.respects_holidays, dow);
           const inWindow = monthDays.filter(iso => !empCutoff || iso < empCutoff);
           if (inWindow.length === 0) continue;
           const last = inWindow[inWindow.length - 1];
           if (last >= todayStr) continue; // месяц по этим дням ещё не завершён
-          if (endDate < last) continue;   // запрошенный период не закрывает месяц
+          const transferOut = transferredOutByEmployeeId.get(empId);
+          const joined = joinedCutoffByEmployeeId.get(empId);
+          if (startDate > last || endDate < last || (transferOut && transferOut <= last) || (joined && joined > last)) continue;
 
           const required = Math.min(expected, inWindow.length);
           if (required <= 0) continue;

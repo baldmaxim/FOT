@@ -477,6 +477,7 @@ const CorrectionTab: FC<{
   onDelete?: () => void;
   initialStatus: TimesheetStatus;
   initialHours: number;
+  paidRemoteHours?: number | null;
   initialNotes?: string | null;
   confirmLabel?: string;
   deleteLabel?: string;
@@ -526,6 +527,7 @@ const CorrectionTab: FC<{
   onDelete,
   initialStatus,
   initialHours,
+  paidRemoteHours,
   initialNotes,
   confirmLabel,
   deleteLabel,
@@ -679,7 +681,7 @@ const CorrectionTab: FC<{
     // У удалёнки часы не редактируются вручную, но проставляются автоматически
     // (полный день по графику) — показываем их, а не прочерк.
     const hoursLabel = HOURS_EDITABLE_STATUSES.has(initialStatus) || initialStatus === 'remote'
-      ? formatHM(initialHours)
+      ? formatHM(initialStatus === 'remote' ? paidRemoteHours ?? initialHours : initialHours)
       : '—';
     const approvedLine = correctionInfo?.approved_at
       ? `Согласовано: ${formatCorrectionDate(correctionInfo.approved_at)}${correctionInfo.approved_by_name ? ` (${correctionInfo.approved_by_name})` : ''}`
@@ -1896,6 +1898,7 @@ const ModalContent: FC<Omit<ICorrectionModalProps, 'open'>> = ({
           onDelete={onDelete}
           initialStatus={initialStatus}
           initialHours={initialHours ?? 8}
+          paidRemoteHours={timesheetEntry?.paid_hours}
           initialNotes={initialNotes}
           confirmLabel={confirmLabel}
           deleteLabel={deleteLabel}
@@ -1921,7 +1924,8 @@ const ModalContent: FC<Omit<ICorrectionModalProps, 'open'>> = ({
           objectEntries={objectEntries!}
           hasDayLevelCorrection={!!hasDayLevelCorrection}
           dayLevelSummary={hasDayLevelCorrection && timesheetEntry ? {
-            hours: Number(timesheetEntry.display_hours_worked ?? timesheetEntry.hours_worked ?? 0),
+            hours: Number((timesheetEntry.status === 'remote' ? timesheetEntry.paid_hours : null)
+              ?? timesheetEntry.display_hours_worked ?? timesheetEntry.hours_worked ?? 0),
             notes: timesheetEntry.notes ?? '',
           } : null}
           dayLevelStatus={timesheetEntry?.status ?? null}
@@ -1941,6 +1945,9 @@ const ModalContent: FC<Omit<ICorrectionModalProps, 'open'>> = ({
         />
       )}
       {hasObjectsBlock && attachmentsNode}
+      {hasObjectsBlock && hasDayLevelCorrection && timesheetEntry?.id != null && !viewOnly && (
+        <CorrectionSourceRequestLine adjustmentId={timesheetEntry.id} updatedAt={timesheetEntry.corrected_at} formatDate={formatCorrectionDate} />
+      )}
       {approvalBanner}
       {showDayFiles && employeeId && workDate && (
         <TimesheetDayFiles employeeId={employeeId} workDate={workDate} />

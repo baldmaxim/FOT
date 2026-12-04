@@ -19,9 +19,7 @@ export const CorrectionAuthorBlock: FC<ICorrectionAuthorBlockProps> = ({ adjustm
   if (isLoading) return null;
   const submitted = source && isWrittenByApproval(correctedAt, source.reviewed_at) ? source : null;
   const name = submitted ? (submitted.author_name ?? authorName) : authorName;
-  const dateText = submitted
-    ? `подано ${formatDate(submitted.submitted_at)}`
-    : (correctedAt ? formatDate(correctedAt) : null);
+  const date = submitted?.submitted_at ?? correctedAt;
   return (
     <div className="ts-corr-card__author">
       <span className="ts-corr-card__author-avatar" aria-hidden>
@@ -29,7 +27,9 @@ export const CorrectionAuthorBlock: FC<ICorrectionAuthorBlockProps> = ({ adjustm
       </span>
       <span className="ts-corr-card__author-text">
         <span className="ts-corr-card__author-name">{name || 'Корректировка'}</span>
-        {dateText && <span className="ts-corr-card__author-date">{dateText}</span>}
+        <span className="ts-corr-card__author-date">
+          {submitted ? 'Подал заявление' : 'Внёс корректировку'}{date && ` · ${formatDate(date)}`}
+        </span>
       </span>
     </div>
   );

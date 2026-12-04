@@ -100,6 +100,7 @@ const attach = (
     dailySchedulesMap: schedules,
     calendar,
     weekendExemptions: new Set(),
+    approvedRemoteDays: new Set(),
     ...over,
   });
   return new Map(entries.map(item => [`${item.employee_id}|${item.work_date}`, item.paid_hours]));
@@ -194,6 +195,44 @@ describe('attachTimesheetPaidHours', () => {
     expect(paid.get('1|2026-11-09')).toBe(8);
     expect(paid.get('1|2026-11-10')).toBe(0);
     expect(paid.get('1|2026-10-30')).toBeUndefined();
+  });
+
+  it('Колганов, ноябрь: «5+2 + 1 суббота», согласованная «УУ» 28.11 закрывает квоту — 163 ч, без неё 155', () => {
+    const workdays = novemberDates.filter(date => {
+      const dow = new Date(`${date}T12:00:00`).getDay();
+      return dow >= 1 && dow <= 5 && date !== '2026-11-04';
+    });
+    const entries = (): IAttendanceEntry[] => [
+      ...workdays.map(date => entry(1418, date, 'work', 8.6)),
+      entry(1418, '2026-11-28', 'remote', 0, { is_correction: true, approval_status: 'auto_approved' }),
+    ];
+    const schedules = new Map([[1418, monthOf({ ...fiveTwo, expected_saturdays_per_month: 1 })]]);
+    const sum = (paid: Map<string, number | null | undefined>): number => (
+      [...paid.values()].reduce<number>((total, hours) => total + (hours ?? 0), 0)
+    );
+    const approved = attach(entries(), schedules, { approvedRemoteDays: new Set(['1418|2026-11-28']) });
+    expect(approved.get('1418|2026-11-28')).toBe(8);
+    expect(sum(approved)).toBe(163);
+    const notApproved = attach(entries(), schedules);
+    expect(notApproved.get('1418|2026-11-28')).toBe(0);
+    expect(sum(notApproved)).toBe(155);
+  });
+
+  it('обе половины используют общую квоту: даже короткий выход второй половины имеет приоритет над УУ в первой', () => {
+    const first = entry(7, '2026-11-07', 'remote', 0, { is_correction: true, approval_status: 'approved' });
+    const second = entry(7, '2026-11-21', 'manual', 3, { hours_overridden: true, is_correction: true, approval_status: 'approved' });
+    const schedules = new Map([[7, monthOf({ ...fiveTwo, expected_saturdays_per_month: 1 })]]);
+    const options = {
+      approvedRemoteDays: new Set(['7|2026-11-07']),
+      monthDays: new Map([[7, {
+        '2026-11-07': { status: 'remote', hours: 0, hours_overridden: false },
+        '2026-11-21': { status: 'manual', hours: 3, hours_overridden: true },
+      }]]),
+    };
+    attach([first], schedules, options);
+    attach([second], schedules, options);
+    expect([first.paid_hours, first.schedule_quota_day]).toEqual([0, undefined]);
+    expect([second.paid_hours, second.schedule_quota_day]).toEqual([3, 6]);
   });
 
   it('Потапов, ноябрь: 7 дней графика и 13 согласованных выходов по 3 ч — 60 ч вместо 96 по СКУД', () => {

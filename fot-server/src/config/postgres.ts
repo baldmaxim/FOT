@@ -300,13 +300,14 @@ export const withReadOnlySnapshot = async <T>(fn: (client: PoolClient) => Promis
  * Весь вызов fn — в одном снимке только для чтения (см. ISnapshotScope): запросы любых модулей через этот файл видят
  * одно состояние БД, запись и новые соединения — ReadOnlySnapshotError. Вложенный вызов — тот же снимок.
  */
-export const runInReadOnlySnapshot = async <T>(fn: () => Promise<T>): Promise<T> => {
-  if (isInReadOnlySnapshot()) return fn();
+export const runInReadOnlySnapshot = async <T>(fn: (client: PoolClient) => Promise<T>): Promise<T> => {
+  const existing = openScope();
+  if (existing) return fn(scopeClient(existing));
   return withReadOnlySnapshot(client => {
     const scope: ISnapshotScope = { client, tail: Promise.resolve(), pool: null, facade: null, closed: false };
     return snapshotScope.run(scope, async () => {
       try {
-        return await fn();
+        return await fn(scopeClient(scope));
       } finally {
         // COMMIT — только после последнего запроса снимка (запрос, начатый без await, иначе ушёл бы мимо транзакции).
         await scope.tail;

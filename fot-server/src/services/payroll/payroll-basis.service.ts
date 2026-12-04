@@ -19,6 +19,11 @@
  * но правка часов удалёнки — переработка по тому же порогу (Разаханов, 10.09.2026: «УУ» 9 ч → 1 ч; решение
  * пользователя 28.10.2026); дни оклада и «Дни» 1С от этого не меняются. ЗУП такие часы не видит.
  *
+ * Согласованная «УУ» без часов в Сб/Вс (вообще в нерабочий день графика) с октября 2026 закрывает квоту графика, как
+ * плановая суббота (решение пользователя 04.12.2026; Колганов, 28.11.2026: «ПТО пятидневка + 1 суббота», удалёнка
+ * в субботу — 0 ч, оклад 351 840 вместо 370 000): рабочий день оклада и смена по графику к оплате. Место — после
+ * выходов с часами, первые по дате; сверх квоты — 0, как раньше. Согласование — loadApprovedRemoteDays.
+ *
  * Отсутствия (отпуск любого вида, больничный) — и счётчиками, и датами (миграция 339): даты нужны дням «Квартиры».
  *
  * Минуты к оплате (миграция 344) — у каждого рабочего дня и выхода, для почасовой ставки (решения пользователя
@@ -42,11 +47,13 @@ import {
   loadCalendarMonth,
   resolveSchedulesForPeriod,
 } from '../schedule.service.js';
-import { compute1CDayHours, isStudentSchedule, isWorkedDayForOneC, STATUS_LABELS } from '../timesheet-excel.service.js';
+import { compute1CDayHours, isStudentSchedule, isWorkedDayForOneC } from '../timesheet-excel.service.js';
 import { computeExportWeekendExemptions } from '../timesheet-export.service.js';
 import { buildFiredCutoffMap } from '../timesheet-fired-cutoff.service.js';
 import type { ITimesheetVersionPayload, IVersionDayValue } from '../timesheet-version.service.js';
-import { isSalaryByHoursMonth } from './payroll-salary-hours.js';
+import { loadApprovedRemoteDays } from './approved-remote-days.js';
+import { allocateMonthQuota, exportedBasisHours, loadMonthQuotaDays, markOtherApprovalsWithChangedQuota, type IQuotaDayCheck } from './payroll-weekend-quota.js';
+import { isSalaryByHoursMonth, isScheduleRecalcMonth } from './payroll-salary-hours.js';
 import { scheduleMonthNorm, toNormPlan, type IPayrollNormPlan } from './schedule-month-norm.js';
 
 export type PayrollAbsenceStatus = 'vacation' | 'sick' | 'educational_leave' | 'unpaid';
@@ -120,6 +127,8 @@ export interface IClassifyBasisInput {
   calendar: IProductionCalendarMonth | null;
   /** Плановые Сб/Вс в квоте графика — `${employeeId}|${date}` (computeExportWeekendExemptions). */
   plannedWeekendDays: ReadonlySet<string>;
+  /** Согласованные «УУ» — `${employeeId}|${date}` (loadApprovedRemoteDays); нужны только графикам с квотой Сб/Вс. */
+  approvedRemoteDays: ReadonlySet<string>;
   /** Первый день без работы уволенного; null — не уволен. */
   cutoff: string | null;
 }
@@ -148,14 +157,13 @@ const paidHoursOfDay = (input: {
 };
 
 /** Дни сотрудника за месяц: рабочие для оклада, выходы в выходные, отсутствия. Правила — в шапке файла. */
-export const classifyBasisDays = (input: IClassifyBasisInput): IBasisDays => {
+export const classifyBasisDays = (input: IClassifyBasisInput, quota = allocateMonthQuota(input)): IBasisDays => {
   const workdayDates: string[] = [];
   const dayoffDates: string[] = [];
   const absenceDays = emptyAbsenceDays();
   const absenceDates = emptyAbsenceDates();
   const overtimeMinutes: Record<string, number> = {};
   const paidMinutes: Record<string, number> = {};
-  let quotaUsed = 0;
   const dates = Object.keys(input.days).filter(date => date.startsWith(`${input.month}-`)).sort();
   for (const date of dates) {
     if (input.cutoff && date >= input.cutoff) continue;
@@ -172,9 +180,7 @@ export const classifyBasisDays = (input: IClassifyBasisInput): IBasisDays => {
     const dayNorm = schedule ? getDayNormHours(schedule, dateObj, input.calendar) : 0;
     const preHoliday = Boolean(input.calendar?.pre_holidays?.includes(date));
     // Буква (УУ, Н, В) уходит в 1С без часов — как в buildEmployeeRowsForOneC.
-    const exportedHours = STATUS_LABELS[day.status] || hours <= 0.001
-      ? 0
-      : compute1CDayHours(hours, dayNorm, preHoliday, isStudentSchedule(schedule), Boolean(day.hours_overridden));
+    const exportedHours = exportedBasisHours(day, dayNorm, preHoliday, schedule);
     if (!isWorkedDayForOneC(day.status, exportedHours)) continue;
     // Часы для переработки: у «УУ» с правкой — округлённая правка, хотя в 1С день уходит буквой.
     const overtimeHours = day.status === 'remote' && day.hours_overridden && hours > 0.001
@@ -200,21 +206,16 @@ export const classifyBasisDays = (input: IClassifyBasisInput): IBasisDays => {
       const overtimeFrom = Math.max(Math.round(dayNorm), CALENDAR_DAY_HOURS);
       const extra = overtimeHours - overtimeFrom;
       if (schedule && day.hours_overridden && extra > 0) overtimeMinutes[date] = extra * 60;
-    } else if (input.plannedWeekendDays.has(`${input.employeeId}|${date}`)) {
+    } else if (input.plannedWeekendDays.has(`${input.employeeId}|${date}`) || quota.has(date)) {
       workdayDates.push(date);
       recordPaidMinutes();
-      quotaUsed += 1;
     } else if (DAYOFF_WORK_STATUSES.has(day.status) && hours > 0.001) {
       dayoffDates.push(date);
       recordPaidMinutes();
     }
   }
-  // Свободная квота Сб/Вс графика последнего дня (как в норме) — первые выходы месяца.
-  const last = input.schedules?.get(`${input.month}-${pad2(daysInMonth(input.month))}`);
-  const quota = (last?.expected_saturdays_per_month ?? 0) + (last?.expected_sundays_per_month ?? 0);
-  const intoQuota = dayoffDates.splice(0, Math.max(0, quota - quotaUsed));
   return {
-    workdayDates: [...workdayDates, ...intoQuota].sort(),
+    workdayDates,
     dayoffDates,
     absenceDays,
     absenceDates,
@@ -352,6 +353,7 @@ export interface IBasisDaysSource {
 export const buildPayrollBasisDrafts = async (
   exec: DbExecutor,
   payload: ITimesheetVersionPayload,
+  otherQuotaDays?: IQuotaDayCheck[],
 ): Promise<IPayrollBasisDraft[]> => buildBasisDraftsForDays(exec, {
   start_date: payload.approval.start_date,
   end_date: payload.approval.end_date,
@@ -359,12 +361,13 @@ export const buildPayrollBasisDrafts = async (
     employee_id: Number(employee.identity.employee_id),
     days: employee.days ?? {},
   })),
-});
+}, { closedApproval: true, otherQuotaDays });
 
 /** Основа по каждому сотруднику и каждому месяцу периода из его дней — правила в шапке файла. */
 export const buildBasisDraftsForDays = async (
   exec: DbExecutor,
   source: IBasisDaysSource,
+  options: { closedApproval?: boolean; otherQuotaDays?: IQuotaDayCheck[] } = {},
 ): Promise<IPayrollBasisDraft[]> => {
   const employeeIds = source.employees.map(employee => employee.employee_id);
   if (employeeIds.length === 0) return [];
@@ -385,24 +388,48 @@ export const buildBasisDraftsForDays = async (
     );
     const calendar = await loadCalendarMonth(year, mon, exec);
     const plannedWeekendDays = await computeExportWeekendExemptions(employeeIds, year, mon, calendar, exec);
+    // Согласованные «УУ» нужны только графикам с квотой Сб/Вс (график последнего дня, как квота в classifyBasisDays).
+    const lastDate = `${month}-${pad2(daysInMonth(month))}`;
+    const quotaIds = isScheduleRecalcMonth(month)
+      ? employeeIds.filter(id => {
+        const last = schedules.get(id)?.get(lastDate);
+        return (last?.expected_saturdays_per_month ?? 0) + (last?.expected_sundays_per_month ?? 0) > 0;
+      })
+      : [];
+    const approvedRemoteDays = await loadApprovedRemoteDays(quotaIds, year, mon, exec);
+    // Подаче принадлежат лишь её даты (половина месяца, перевод между отделами).
+    // Квота у сотрудника одна на месяц. Предварительный расчёт видит только дни по свою дату среза.
+    const partialIds = options.closedApproval ? source.employees.filter(employee =>
+      quotaIds.includes(employee.employee_id)
+      && Object.keys(employee.days).filter(date => date.startsWith(month + '-')).length < daysInMonth(month),
+    ).map(employee => employee.employee_id) : [];
+    const monthDays = await loadMonthQuotaDays(partialIds, month, exec);
     for (const employee of source.employees) {
       const employeeId = employee.employee_id;
       const employeeSchedules = schedules.get(employeeId);
+      const input = {
+        employeeId, month, days: employee.days, schedules: employeeSchedules, calendar,
+        plannedWeekendDays, approvedRemoteDays, cutoff: cutoffs.get(employeeId) ?? null,
+      };
+      const fullDays = monthDays.get(employeeId);
+      const quota = allocateMonthQuota(fullDays ? { ...input, days: { ...fullDays, ...employee.days } } : input);
+      if (fullDays && options.otherQuotaDays) {
+        for (const [date, day] of Object.entries(fullDays)) {
+          if (employee.days[date] || !DAYOFF_WORK_STATUSES.has(day.status) || (input.cutoff && date >= input.cutoff)) continue;
+          if (!(day.hours > 0) && !(day.status === 'remote' && approvedRemoteDays.has(`${employeeId}|${date}`))) continue;
+          const schedule = employeeSchedules?.get(date);
+          if (!schedule || isWorkingDay(schedule, new Date(date + 'T12:00:00'), calendar)) continue;
+          options.otherQuotaDays.push({ employee_id: employeeId, work_date: date, status: day.status,
+            in_quota: quota.has(date) || plannedWeekendDays.has(`${employeeId}|${date}`) });
+        }
+      }
       drafts.push({
         employeeId,
         month: `${month}-01`,
         normDays: countMonthNormDays(employeeSchedules, month, calendar),
         normMinutes: countMonthNormMinutes(employeeSchedules, month, calendar),
         normPlan: countMonthNormPlan(employeeSchedules, month, calendar),
-        ...classifyBasisDays({
-          employeeId,
-          month,
-          days: employee.days,
-          schedules: employeeSchedules,
-          calendar,
-          plannedWeekendDays,
-          cutoff: cutoffs.get(employeeId) ?? null,
-        }),
+        ...classifyBasisDays(input, quota),
       });
     }
   }
@@ -497,10 +524,18 @@ export const writePayrollBasisForVersion = async (
   client: PoolClient,
   versionId: number,
   payload: ITimesheetVersionPayload,
-): Promise<void> => withBasisSavepoint(client, `version ${versionId}`, async () => {
-  const drafts = await buildPayrollBasisDrafts(client, payload);
-  await insertPayrollBasis(client, versionId, drafts, { quality: 'materialized', reason: 'close', mode: 'changed' });
-});
+  reason: 'close' | 'rebuild' = 'close',
+): Promise<void> => {
+  const write = async () => {
+    const otherQuotaDays: IQuotaDayCheck[] | undefined = reason === 'close' ? [] : undefined;
+    const drafts = await buildPayrollBasisDrafts(client, payload, otherQuotaDays);
+    await insertPayrollBasis(client, versionId, drafts, { quality: 'materialized', reason, mode: 'changed' });
+    if (otherQuotaDays?.length) await markOtherApprovalsWithChangedQuota(client, payload.approval.id, otherQuotaDays);
+  };
+  // Метка воркера и основа должны зафиксироваться вместе. При ошибке повторит всю пересборку.
+  if (reason === 'rebuild') await write();
+  else await withBasisSavepoint(client, `version ${versionId}`, write);
+};
 
 const copyBasisRows = async (
   client: PoolClient,

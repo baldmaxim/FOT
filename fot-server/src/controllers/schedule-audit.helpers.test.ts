@@ -28,15 +28,26 @@ const row = (
   anchor_date: anchor,
 });
 
-/** Клиент транзакции: снимки назначений по очереди, ФИО и график по умолчанию, запись аудита. */
-const makeClient = (snapshots: IScheduleAuditRow[][]) => {
+/** Клиент транзакции: снимки назначений по очереди, ФИО и график по умолчанию, запись аудита, закрытые подачи. */
+const makeClient = (snapshots: IScheduleAuditRow[][], closedApprovalIds: number[] = []) => {
   const auditInserts: unknown[][] = [];
+  const approvalSelects: unknown[][] = [];
+  const marks: unknown[][] = [];
   const queue = [...snapshots];
   const client = {
     query: vi.fn(async (sql: string, params?: unknown[]) => {
       const lower = sql.toLowerCase();
+      if (lower.includes('pg_advisory_xact_lock')) return { rows: [], rowCount: 0 };
       if (lower.includes('from employee_schedule_assignments')) {
         return { rows: queue.shift() ?? [], rowCount: 0 };
+      }
+      if (lower.includes('select distinct a.id') && lower.includes('from timesheet_approvals a')) {
+        approvalSelects.push(params ?? []);
+        return { rows: closedApprovalIds.map(id => ({ id })), rowCount: closedApprovalIds.length };
+      }
+      if (lower.includes('update timesheet_approvals')) {
+        marks.push(params ?? []);
+        return { rows: closedApprovalIds.map(id => ({ id })), rowCount: closedApprovalIds.length };
       }
       if (lower.includes('from employees where id')) {
         return { rows: [{ full_name: 'Гнатовский Виктор Викторович', default_name: OFFICE }], rowCount: 1 };
@@ -48,7 +59,7 @@ const makeClient = (snapshots: IScheduleAuditRow[][]) => {
       throw new Error(`Unexpected SQL: ${sql}`);
     }),
   };
-  return { client: client as unknown as PoolClient, auditInserts, query: client.query };
+  return { client: client as unknown as PoolClient, auditInserts, approvalSelects, marks, query: client.query };
 };
 
 const req = {
@@ -139,7 +150,31 @@ describe('runWithScheduleAudit', () => {
     await runWithScheduleAudit(client, req, { employeeId: 445, operation: 'remove', date: '2026-09-01' }, async () => false);
 
     expect(auditInserts).toHaveLength(0);
-    expect(query).toHaveBeenCalledTimes(2);
+    expect(query.mock.calls.filter(([sql]) => !sql.includes('pg_advisory_xact_lock'))).toHaveLength(2);
+  });
+
+  it('назначение задним числом: закрытые подачи сотрудника с даты смены помечены на пересборку с паузой', async () => {
+    const { client, approvalSelects, marks } = makeClient([
+      [row('p-1', OFFICE, '2026-01-04', null)],
+      [row('p-1', OFFICE, '2026-01-04', '2026-11-15'), row('a-1', WARRANTY, '2026-11-16', null)],
+    ], [2417, 2418]);
+
+    await runWithScheduleAudit(client, req, { employeeId: 1418, operation: 'assign', date: '2026-11-16' }, async () => 'ok');
+
+    expect(approvalSelects).toEqual([['2026-11-16', null, [1418]]]);
+    expect(marks).toEqual([[[2417, 2418], 150]]);
+  });
+
+  it('смена целиком до октября 2026 — подачи не помечаются', async () => {
+    const { client, approvalSelects, marks } = makeClient([
+      [row('p-1', OFFICE, '2026-01-04', '2026-09-30')],
+      [row('p-1', WARRANTY, '2026-01-04', '2026-09-30')],
+    ], [999]);
+
+    await runWithScheduleAudit(client, req, { employeeId: 1418, operation: 'fix', assignmentId: 'p-1', date: '2026-01-04' }, async () => null);
+
+    expect(approvalSelects).toHaveLength(0);
+    expect(marks).toHaveLength(0);
   });
 
   it('операция упала — следа нет, ошибка уходит наверх (откат транзакции)', async () => {

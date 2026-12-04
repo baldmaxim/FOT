@@ -41,6 +41,7 @@ export interface ISchedulePlanMonth {
   /** Квота обязательных суббот / воскресений графика последнего дня месяца. */
   saturdays: number;
   sundays: number;
+  quota_hours: number;
   days: ISchedulePlanDay[];
 }
 
@@ -186,7 +187,7 @@ export const buildSchedulePlanMonths = (params: {
     const total = daysInMonth(year, month);
     const employed = overlaps(employment, `${monthKey}-01`, `${monthKey}-${pad2(total)}`);
     if (!employed) {
-      months.push({ month, employed, norm_days: null, norm_minutes: null, saturdays: 0, sundays: 0, days: [] });
+      months.push({ month, employed, norm_days: null, norm_minutes: null, saturdays: 0, sundays: 0, quota_hours: 0, days: [] });
       continue;
     }
     const calendar = calendars.get(month) ?? null;
@@ -205,6 +206,7 @@ export const buildSchedulePlanMonths = (params: {
       norm_minutes: norm.totalMinutes,
       saturdays: norm.saturdays,
       sundays: norm.sundays,
+      quota_hours: norm.quotaHours,
       days,
     });
   }

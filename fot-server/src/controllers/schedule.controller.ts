@@ -19,6 +19,13 @@ import { emitDomainChange } from '../services/realtime-broadcast.service.js';
 import { getEmployeeOwnerAndSupervisor, getUserIdsByEmployeeIds } from '../services/recipients.service.js';
 import { filterEmployeeIdsByReadScope } from '../services/employee-scope-filter.service.js';
 import { runWithScheduleAudit } from './schedule-audit.helpers.js';
+import {
+  changedAssignmentRange,
+  employeesUsingScheduleTemplate,
+  markClosedApprovalsForScheduleChange,
+  SCHEDULE_RECALC_FROM_DATE,
+  scheduleHoursChanged,
+} from '../services/schedule-change-reconcile.js';
 
 /** Предел POST /schedules/employees: размер страницы «Текущих сотрудников». */
 export const EMPLOYEE_ASSIGNMENTS_MAX_IDS = 1000;
@@ -213,12 +220,7 @@ type EmployeeScheduleRow = {
   effective_to: string | null;
 };
 
-type ObjectScheduleRow = {
-  id: string;
-  schedule_id: string;
-  effective_from: string;
-  effective_to: string | null;
-};
+type ObjectScheduleRow = EmployeeScheduleRow & { anchor_date: string | null };
 
 // Возвращает SELECT-список колонок таблицы назначений + work_schedules как jsonb,
 // эмулируя `select('*, work_schedules(*)')` из Supabase.
@@ -301,45 +303,26 @@ const loadEmployeeScheduleRows = async (employeeId: number, db: Db = poolDb): Pr
   );
 };
 
-const loadEmployeeScheduleRowsBatch = async (
-  employeeIds: number[],
-): Promise<Map<number, EmployeeScheduleRow[]>> => {
-  const result = new Map<number, EmployeeScheduleRow[]>();
-  if (!employeeIds.length) return result;
-  for (const id of employeeIds) result.set(id, []);
-
-  const data = await query<{ id: string; employee_id: number; schedule_id: string; effective_from: string; effective_to: string | null }>(
-    `SELECT id, employee_id, schedule_id, effective_from, effective_to
-       FROM employee_schedule_assignments
-      WHERE employee_id = ANY($1::int[])
-      ORDER BY effective_from ASC`,
-    [employeeIds],
-  );
-
-  for (const row of data) {
-    const employeeId = Number(row.employee_id);
-    if (!Number.isFinite(employeeId)) continue;
-    const bucket = result.get(employeeId);
-    if (!bucket) continue;
-    bucket.push({
-      id: row.id,
-      schedule_id: row.schedule_id,
-      effective_from: row.effective_from,
-      effective_to: row.effective_to,
-    });
-  }
-  return result;
-};
-
-const loadObjectScheduleRows = async (objectId: string): Promise<ObjectScheduleRow[]> => {
-  return query<ObjectScheduleRow>(
-    `SELECT id, schedule_id, effective_from, effective_to
+const loadObjectScheduleRows = async (db: Db, objectId: string): Promise<ObjectScheduleRow[]> => {
+  return db.query<ObjectScheduleRow>(
+    `SELECT id, schedule_id, effective_from, effective_to, anchor_date
        FROM object_schedule_assignments
       WHERE object_id = $1
       ORDER BY effective_from ASC`,
     [objectId],
   );
 };
+
+const changeObjectSchedule = <T>(objectId: string, change: (db: Db, rows: ObjectScheduleRow[]) => Promise<T>) =>
+  withTransaction(async client => {
+    const db = clientDb(client);
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('object_schedule'), hashtext($1))", [objectId]);
+    const before = await loadObjectScheduleRows(db, objectId);
+    const result = await change(db, before);
+    const after = await loadObjectScheduleRows(db, objectId);
+    await markClosedApprovalsForScheduleChange(client, { employeeIds: 'all', range: changedAssignmentRange(before, after) });
+    return result;
+  });
 
 /** Ошибка UNIQUE-конфликта с уже существующим фрагментом → controller отдаёт 409. */
 class AssignmentConflictError extends Error {}
@@ -778,6 +761,8 @@ const removeEmployeeSchedule = async (
 };
 
 const assignObjectSchedule = async (
+  db: Db,
+  rows: ObjectScheduleRow[],
   objectId: string,
   scheduleId: string,
   effectiveFrom: string,
@@ -785,8 +770,7 @@ const assignObjectSchedule = async (
   effectiveTo?: string | null,
   anchorDate?: string | null,
 ): Promise<unknown> => {
-  await assertScheduleAssignable(poolDb, scheduleId);
-  const rows = await loadObjectScheduleRows(objectId);
+  await assertScheduleAssignable(db, scheduleId);
   const nowIso = new Date().toISOString();
   const activeAtDate = rows.find(row => row.effective_from <= effectiveFrom && (row.effective_to === null || row.effective_to >= effectiveFrom)) || null;
   const nextAssignment = rows.find(row => row.effective_from > effectiveFrom) || null;
@@ -799,21 +783,21 @@ const assignObjectSchedule = async (
       ? effectiveTo
       : (nextAssignment ? previousIsoDate(nextAssignment.effective_from) : null);
     if (anchorDate !== undefined) {
-      await execute(
+      await db.execute(
         `UPDATE object_schedule_assignments
             SET schedule_id = $1, effective_to = $2, updated_at = $3, anchor_date = $4
           WHERE id = $5`,
         [scheduleId, nextEffectiveTo, nowIso, anchorDate, activeAtDate.id],
       );
     } else {
-      await execute(
+      await db.execute(
         `UPDATE object_schedule_assignments
             SET schedule_id = $1, effective_to = $2, updated_at = $3
           WHERE id = $4`,
         [scheduleId, nextEffectiveTo, nowIso, activeAtDate.id],
       );
     }
-    const updated = await queryOne<Record<string, unknown>>(
+    const updated = await db.queryOne<Record<string, unknown>>(
       `SELECT ${SCHEDULE_ASSIGNMENT_JOIN('object_schedule_assignments')} WHERE a.id = $1`,
       [activeAtDate.id],
     );
@@ -822,7 +806,7 @@ const assignObjectSchedule = async (
   }
 
   if (activeAtDate && activeAtDate.effective_from < effectiveFrom) {
-    await execute(
+    await db.execute(
       `UPDATE object_schedule_assignments
           SET effective_to = $1, updated_at = $2
         WHERE id = $3`,
@@ -831,7 +815,7 @@ const assignObjectSchedule = async (
   }
 
   const nextEffectiveTo = effectiveTo ?? (nextAssignment ? previousIsoDate(nextAssignment.effective_from) : null);
-  const inserted = await queryOne<{ id: string }>(
+  const inserted = await db.queryOne<{ id: string }>(
     anchorDate !== undefined
       ? `INSERT INTO object_schedule_assignments
            (object_id, schedule_id, effective_from, effective_to, created_by, anchor_date)
@@ -844,7 +828,7 @@ const assignObjectSchedule = async (
       : [objectId, scheduleId, effectiveFrom, nextEffectiveTo, createdBy],
   );
   if (!inserted) throw new Error('Failed to insert object_schedule_assignment');
-  const data = await queryOne<Record<string, unknown>>(
+  const data = await db.queryOne<Record<string, unknown>>(
     `SELECT ${SCHEDULE_ASSIGNMENT_JOIN('object_schedule_assignments')} WHERE a.id = $1`,
     [inserted.id],
   );
@@ -852,14 +836,14 @@ const assignObjectSchedule = async (
 };
 
 const removeObjectSchedule = async (
-  objectId: string,
+  db: Db,
+  rows: ObjectScheduleRow[],
   effectiveDate: string,
 ): Promise<boolean> => {
-  const rows = await loadObjectScheduleRows(objectId);
   const nowIso = new Date().toISOString();
   const exactRow = rows.find(row => row.effective_from === effectiveDate) || null;
   if (exactRow) {
-    await execute('DELETE FROM object_schedule_assignments WHERE id = $1', [exactRow.id]);
+    await db.execute('DELETE FROM object_schedule_assignments WHERE id = $1', [exactRow.id]);
     return true;
   }
 
@@ -868,7 +852,7 @@ const removeObjectSchedule = async (
     return false;
   }
 
-  await execute(
+  await db.execute(
     `UPDATE object_schedule_assignments
         SET effective_to = $1, updated_at = $2
       WHERE id = $3`,
@@ -1018,75 +1002,49 @@ export const scheduleController = {
       const parsed = baseScheduleSchema.partial().safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ success: false, error: parsed.error.issues });
 
-      const archivedRow = await queryOne<{ archived_at: string | null }>(
-        'SELECT archived_at FROM work_schedules WHERE id = $1',
-        [id],
-      );
-      if (archivedRow?.archived_at) {
-        return res.status(409).json({ success: false, error: 'График в архиве, изменить нельзя' });
-      }
-
-      // Если изменилось хотя бы одно из полей, влияющих на work_hours
-      // (work_start / work_end / lunch_minutes / day_overrides), пересчитываем нетто.
-      const affectsWorkHours = (
-        parsed.data.work_start !== undefined
-        || parsed.data.work_end !== undefined
-        || parsed.data.lunch_minutes !== undefined
-        || parsed.data.day_overrides !== undefined
-      );
-
-      const body: Record<string, unknown> = { ...parsed.data, updated_at: new Date().toISOString() };
-
-      if (affectsWorkHours) {
-        const current = await queryOne<{
-          work_start: string;
-          work_end: string;
-          lunch_minutes: number | null;
-          day_overrides: Record<string, unknown> | null;
+      const patch = parsed.data;
+      const data = await withTransaction(async client => {
+        const before = (await client.query<{
+          archived_at: string | null; work_start: string; work_end: string;
+          lunch_minutes: number | null; day_overrides: Parameters<typeof normalizeDayOverrides>[0];
         }>(
-          'SELECT work_start, work_end, lunch_minutes, day_overrides FROM work_schedules WHERE id = $1',
+          'SELECT * FROM work_schedules WHERE id = $1 FOR UPDATE',
           [id],
-        );
-        if (!current) throw new Error('График не найден');
+        )).rows[0];
+        if (!before) throw new Error('График не найден');
+        if (before.archived_at) return null;
 
-        const workStart = normalizeTime(parsed.data.work_start ?? current.work_start);
-        const workEnd = normalizeTime(parsed.data.work_end ?? current.work_end);
-        const lunchMinutes = parsed.data.lunch_minutes ?? current.lunch_minutes ?? 0;
-        const overridesSource = parsed.data.day_overrides !== undefined
-          ? parsed.data.day_overrides
-          : current.day_overrides;
-
-        body.work_start = workStart;
-        body.work_end = workEnd;
-        body.work_hours = computeNetWorkHours(workStart, workEnd, lunchMinutes);
-        body.day_overrides = normalizeDayOverrides(overridesSource as never, lunchMinutes);
-      } else {
-        // Безопасное игнорирование work_hours от клиента, если ничего связанного не менялось.
-        delete body.work_hours;
-      }
-
-      const cols = Object.keys(body);
-      if (cols.length === 0) {
-        const data = await queryOne<Record<string, unknown>>(
-          'SELECT * FROM work_schedules WHERE id = $1',
-          [id],
-        );
-        return res.json({ success: true, data });
-      }
-      const setExpr = cols.map((c, idx) => `${c} = $${idx + 1}`).join(', ');
-      const values = cols.map(c => {
-        const v = body[c];
-        if (c === 'day_overrides' || c === 'cycle_days') {
-          return v == null ? null : JSON.stringify(v);
+        const body: Record<string, unknown> = { ...patch, updated_at: new Date().toISOString() };
+        // Остальные параметры смены берём под тем же замком: две частичные правки не затрут друг друга.
+        if (patch.work_start !== undefined || patch.work_end !== undefined || patch.lunch_minutes !== undefined || patch.day_overrides !== undefined) {
+          const start = normalizeTime(patch.work_start ?? before.work_start);
+          const end = normalizeTime(patch.work_end ?? before.work_end);
+          const lunch = patch.lunch_minutes ?? before.lunch_minutes ?? 0;
+          body.work_start = start;
+          body.work_end = end;
+          body.work_hours = computeNetWorkHours(start, end, lunch);
+          body.day_overrides = normalizeDayOverrides(patch.day_overrides === undefined ? before.day_overrides : patch.day_overrides, lunch);
+        } else {
+          delete body.work_hours;
         }
-        return v;
+        const cols = Object.keys(body);
+        const setExpr = cols.map((col, idx) => `${col} = $${idx + 1}`).join(', ');
+        const values = cols.map(col =>
+          (col === 'day_overrides' || col === 'cycle_days') && body[col] != null ? JSON.stringify(body[col]) : body[col]);
+        const updated = (await client.query<Record<string, unknown>>(
+          `UPDATE work_schedules SET ${setExpr} WHERE id = $${cols.length + 1} RETURNING *`,
+          [...values, id],
+        )).rows[0];
+        if (!updated) throw new Error('График не найден');
+        if (scheduleHoursChanged(before, updated)) {
+          await markClosedApprovalsForScheduleChange(client, {
+            employeeIds: await employeesUsingScheduleTemplate(client, String(id)),
+            range: { from: SCHEDULE_RECALC_FROM_DATE, to: null },
+          });
+        }
+        return updated;
       });
-      values.push(id);
-      const data = await queryOne<Record<string, unknown>>(
-        `UPDATE work_schedules SET ${setExpr} WHERE id = $${cols.length + 1} RETURNING *`,
-        values,
-      );
-      if (!data) throw new Error('График не найден');
+      if (!data) return res.status(409).json({ success: false, error: 'График в архиве, изменить нельзя' });
       emitScheduleTemplateChanged('template_update');
       res.json({ success: true, data });
     } catch (err) {
@@ -1405,14 +1363,14 @@ export const scheduleController = {
       const parsed = assignObjectSchema.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ success: false, error: parsed.error.issues });
 
-      const data = await assignObjectSchedule(
-        parsedObjectId.data,
+      const data = await changeObjectSchedule(parsedObjectId.data, (db, rows) => assignObjectSchedule(
+        db, rows, parsedObjectId.data,
         parsed.data.schedule_id,
         parsed.data.effective_from,
         req.user.employee_id,
         parsed.data.effective_to,
         parsed.data.anchor_date,
-      );
+      ));
 
       res.json({ success: true, data });
     } catch (err) {
@@ -1481,7 +1439,6 @@ export const scheduleController = {
       const sampleErrors: string[] = [];
       const CHUNK_SIZE = 20;
 
-      const preloadedByEmployee = await loadEmployeeScheduleRowsBatch(employeeIds);
       const brigadeNames = departments
         .map(department => department.name)
         .filter((name): name is string => Boolean(name));
@@ -1493,18 +1450,17 @@ export const scheduleController = {
       for (let index = 0; index < employeeIds.length; index += CHUNK_SIZE) {
         const chunk = employeeIds.slice(index, index + CHUNK_SIZE);
         const results = await Promise.allSettled(chunk.map(async (employeeId) => {
-          const preloaded = preloadedByEmployee.get(employeeId) ?? [];
           const audit = { employeeId, operation: auditOperation, date: effectiveDate, brigadeNames };
           if (action === 'assign') {
-            await withTransaction(client => runWithScheduleAudit(client, req, audit, () => assignEmployeeSchedule(
+            await withTransaction(client => runWithScheduleAudit(client, req, audit, preloaded => assignEmployeeSchedule(
               clientDb(client), employeeId, scheduleId!, effectiveDate, req.user.employee_id, undefined, preloaded)));
             return true;
           }
           if (action === 'shift_start') {
-            return withTransaction(client => runWithScheduleAudit(client, req, audit, () => shiftEmployeeScheduleStart(
+            return withTransaction(client => runWithScheduleAudit(client, req, audit, preloaded => shiftEmployeeScheduleStart(
               clientDb(client), employeeId, effectiveDate, preloaded)));
           }
-          return withTransaction(client => runWithScheduleAudit(client, req, audit, () => removeEmployeeSchedule(
+          return withTransaction(client => runWithScheduleAudit(client, req, audit, preloaded => removeEmployeeSchedule(
             clientDb(client), employeeId, effectiveDate, preloaded)));
         }));
         for (let i = 0; i < results.length; i++) {
@@ -1601,7 +1557,8 @@ export const scheduleController = {
         return res.status(400).json({ success: false, error: 'Некорректная дата effective_to' });
       }
 
-      const updated = await removeObjectSchedule(parsedObjectId.data, parsedEffectiveTo.data);
+      const updated = await changeObjectSchedule(parsedObjectId.data,
+        (db, rows) => removeObjectSchedule(db, rows, parsedEffectiveTo.data));
       if (!updated) {
         return res.json({ success: true });
       }

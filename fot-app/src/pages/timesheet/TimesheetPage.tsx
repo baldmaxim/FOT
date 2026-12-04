@@ -3072,6 +3072,7 @@ export const TimesheetPage: FC = () => {
             />
             <TimesheetSchedulePlan
               employeeId={selectedEmployeeModeId}
+              entries={entries}
               month={monthStr}
               visibleDays={visibleDays}
               syncScrollWith={employeeGridScroll}

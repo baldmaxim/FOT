@@ -1,6 +1,7 @@
 import { query } from '../config/postgres.js';
 import type { DbExecutor } from '../config/postgres.js';
 import type { QueryResultRow } from 'pg';
+import { SCHEDULE_RECALC_FROM } from './payroll/payroll-salary-hours.js';
 import type { IApprovalLockInfo } from './timesheet-department-assignments.service.js';
 import {
   enumerateDatesInclusive,
@@ -326,6 +327,22 @@ export function buildTimesheetLockKeys(
   return [...keys.values()].sort((a, b) => (a.employeeId - b.employeeId) || (a.month - b.month));
 }
 
+// Первая часть ключа обычного замка — положительный employee_id. Отрицательный ключ выделен
+// для графиков месяца: закрытия могут читать их одновременно, а смена ждёт закрытия.
+const SCHEDULE_MONTH_LOCK = -202610;
+const firstScheduleMonth = Number(SCHEDULE_RECALC_FROM.replace('-', ''));
+
+export async function lockScheduleMonthsForChange(
+  client: DbExecutor, from: string, to: string | null,
+): Promise<void> {
+  await client.query(
+    `SELECT pg_advisory_xact_lock($1::int, to_char(m, 'YYYYMM')::int)
+       FROM generate_series(date_trunc('month', $2::date::timestamp),
+                            date_trunc('month', LEAST($3::date, (now() AT TIME ZONE 'Europe/Moscow')::date)::timestamp),
+                            interval '1 month') m ORDER BY m`, [SCHEDULE_MONTH_LOCK, from, to],
+  );
+}
+
 /**
  * SESSION-level advisory-локи по (сотрудник, месяц).
  *
@@ -342,12 +359,18 @@ export function buildTimesheetLockKeys(
  * ВАЖНО: снимать обязательно (см. unlockTimesheetMonthsSession) — session-лок живёт
  * до конца соединения, а не до конца транзакции.
  */
+
 export async function lockTimesheetMonthsSession(
   client: DbExecutor,
   pairs: readonly ITimesheetLockPair[],
 ): Promise<Array<{ employeeId: number; month: number }>> {
   const sorted = buildTimesheetLockKeys(pairs);
+  const months = [...new Set(sorted.map(key => key.month).filter(month => month >= firstScheduleMonth))].sort((a, b) => a - b);
   const acquired: Array<{ employeeId: number; month: number }> = [];
+  for (const month of months) {
+    await client.query('SELECT pg_advisory_lock_shared($1::int, $2::int)', [SCHEDULE_MONTH_LOCK, month]);
+    acquired.push({ employeeId: SCHEDULE_MONTH_LOCK, month });
+  }
   for (const key of sorted) {
     await client.query('SELECT pg_advisory_lock($1::int, $2::int)', [key.employeeId, key.month]);
     acquired.push(key);
@@ -369,7 +392,9 @@ export async function unlockTimesheetMonthsSession(
   for (const key of [...keys].reverse()) {
     try {
       const res = await client.query<{ released: boolean }>(
-        'SELECT pg_advisory_unlock($1::int, $2::int) AS released',
+        key.employeeId === SCHEDULE_MONTH_LOCK
+          ? 'SELECT pg_advisory_unlock_shared($1::int, $2::int) AS released'
+          : 'SELECT pg_advisory_unlock($1::int, $2::int) AS released',
         [key.employeeId, key.month],
       );
       if (res.rows[0]?.released !== true) allReleased = false;

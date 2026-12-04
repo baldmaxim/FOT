@@ -226,7 +226,7 @@ describe('buildSchedulePlanMonths', () => {
     expect(months[2]).toMatchObject({ employed: true, norm_days: 24, norm_minutes: 240 * 60 });
     expect(months[2].days).toHaveLength(31);
     expect(months[1]).toEqual({
-      month: 2, employed: false, norm_days: null, norm_minutes: null, saturdays: 0, sundays: 0, days: [],
+      month: 2, employed: false, norm_days: null, norm_minutes: null, saturdays: 0, sundays: 0, quota_hours: 0, days: [],
     });
     expect(months[3].employed).toBe(false);
   });

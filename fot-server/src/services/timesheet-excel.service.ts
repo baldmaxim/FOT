@@ -284,7 +284,7 @@ const ONE_C_STUDENT_FULL_DAY_HOURS = 8;
 const ONE_C_STUDENT_PRE_HOLIDAY_FULL_DAY_HOURS = 7;
 const STUDENT_SCHEDULE_NAME_PATTERN = /\(студент/i;
 
-export const isStudentSchedule = (schedule?: IResolvedSchedule | null): boolean =>
+export const isStudentSchedule = (schedule?: Pick<IResolvedSchedule, 'name'> | null): boolean =>
   Boolean(schedule?.name && STUDENT_SCHEDULE_NAME_PATTERN.test(schedule.name));
 
 const getEffectiveScheduleForDate = (

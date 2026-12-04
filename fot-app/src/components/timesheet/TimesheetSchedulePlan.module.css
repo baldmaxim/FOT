@@ -142,6 +142,16 @@
   color: var(--text-primary);
 }
 
+.dayQuota {
+  background: var(--accent-muted);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.table td.totalCell {
+  white-space: normal;
+}
+
 .dayNone {
   background: var(--bg-secondary);
 }

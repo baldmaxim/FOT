@@ -12,7 +12,7 @@ export interface ICorrectionSourceRequest {
 }
 
 /**
- * Согласованное заявление «Корректировка» (time_correction), из которого получена
+ * Согласованное заявление «Корректировка» или «Удалёнка», из которого получена
  * корректировка табеля, — для строк «Подано» и «Согласовано» в окне дня.
  *
  * Прямой ссылки нет: при согласовании объектная корректировка пишется с
@@ -31,15 +31,18 @@ export interface ICorrectionSourceRequest {
  * Связь корректировки `a` с согласованным заявлением `lr` — одно правило на окно дня и журнал кадров «Корректировки».
  */
 export const SOURCE_REQUEST_JOIN_CONDITION = `lr.employee_id = a.employee_id
-        AND lr.request_type = 'time_correction'
         AND lr.status = 'approved'
         AND lr.reviewed_at IS NOT NULL
-        AND COALESCE(lr.correction_date, lr.start_date) = a.work_date
-        AND lr.correction_hours IS NOT DISTINCT FROM a.hours_override
         AND lr.reviewed_at <= a.updated_at + interval '1 minute'
         AND (
-              (a.source_type = 'manual_object' AND lr.correction_object_id::text = a.source_id)
-           OR (a.source_type = 'leave_request' AND a.source_id = lr.id::text || ':time_correction')
+          (lr.request_type = 'time_correction'
+           AND COALESCE(lr.correction_date, lr.start_date) = a.work_date
+           AND lr.correction_hours IS NOT DISTINCT FROM a.hours_override
+           AND ((a.source_type = 'manual_object' AND lr.correction_object_id::text = a.source_id)
+             OR (a.source_type = 'leave_request' AND a.source_id = lr.id::text || ':time_correction')))
+          OR
+          (lr.request_type = 'remote' AND a.status = 'remote' AND a.source_type = 'leave_request'
+           AND a.source_id = lr.id::text AND a.work_date BETWEEN lr.start_date AND lr.end_date)
             )`;
 
 export async function loadCorrectionSourceRequest(

@@ -63,11 +63,13 @@ export async function withTimesheetSnapshotTransaction<T>(
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
     const client = await pool().connect();
     let acquired: Array<{ employeeId: number; month: number }> = [];
-    let locksReleased = true;
+    // Обрыв во время получения набора локов может оставить уже взятые session-локи.
+    let locksReleased = false;
 
     try {
       // 2. Локи — до снимка.
       acquired = await lockTimesheetMonthsSession(client, pairs);
+      locksReleased = true;
 
       // 3. Снимок фиксируется на первом чтении внутри fn, уже под локами.
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');

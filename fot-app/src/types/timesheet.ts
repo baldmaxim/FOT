@@ -25,6 +25,8 @@ export interface TimesheetEntry {
    * «Часы». null — день засчитан, но часы неизвестны (нет графика); нет поля — старый бэкенд.
    */
   paid_hours?: number | null;
+  /** Какую смену месячной квоты закрыл день по данным расчёта зарплаты. */
+  schedule_quota_day?: 0 | 6;
   notes?: string | null;
   approval_status?: 'auto_approved' | 'pending' | 'approved' | 'rejected' | null;
   first_entry?: string | null;
@@ -267,6 +269,7 @@ export interface ISchedulePlanMonth {
   /** Квота обязательных суббот / воскресений графика: к датам не привязана. */
   saturdays: number;
   sundays: number;
+  quota_hours: number;
   days: ISchedulePlanDay[];
 }
 

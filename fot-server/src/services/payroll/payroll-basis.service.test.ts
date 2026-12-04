@@ -16,10 +16,16 @@ vi.mock('../schedule.service.js', async importOriginal => ({
   resolveSchedulesForPeriod: schedules.resolveSchedulesForPeriod,
   loadCalendarMonth: schedules.loadCalendarMonth,
 }));
-vi.mock('../timesheet-export.service.js', () => ({ computeExportWeekendExemptions: vi.fn(async () => new Set()) }));
+const monthExport = vi.hoisted(() => vi.fn());
+vi.mock('../timesheet-export.service.js', () => ({
+  computeExportWeekendExemptions: vi.fn(async () => new Set()), fetchTimesheetDataForEmployees: monthExport,
+}));
+const remote = vi.hoisted(() => ({ loadApprovedRemoteDays: vi.fn(async () => new Set<string>()) }));
+vi.mock('./approved-remote-days.js', () => remote);
 
 import type { DbExecutor } from '../../config/postgres.js';
 import type { ITimesheetVersionPayload } from '../timesheet-version.service.js';
+import type { IQuotaDayCheck } from './payroll-weekend-quota.js';
 import {
   buildBasisDraftsForDays,
   buildPayrollBasisDrafts,
@@ -69,6 +75,7 @@ const classify = (days: IClassifyBasisInput['days'], over: Partial<IClassifyBasi
   schedules: septemberSchedules,
   calendar: null,
   plannedWeekendDays: new Set(),
+  approvedRemoteDays: new Set(),
   cutoff: null,
   ...over,
 });
@@ -419,6 +426,117 @@ describe('основа расчёта: дни месяца', () => {
   it('дня нет в графике — рабочий, как в выгрузке 1С', () => {
     const result = classify({ '2026-09-05': day('work', 8) }, { schedules: new Map() });
     expect(result.workdayDates).toEqual(['2026-09-05']);
+  });
+});
+
+describe('основа расчёта: согласованная «УУ» в субботу квоты (решение 04.12.2026)', () => {
+  // Ноябрь 2026: 28-е — суббота, 21-е — суббота, 30-е — понедельник (график последнего дня — с квотой).
+  const novemberDates = Array.from({ length: 30 }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')}`);
+  const octoberDates = Array.from({ length: 31 }, (_, i) => `2026-10-${String(i + 1).padStart(2, '0')}`);
+  const withQuota = (dates: string[], saturdays = 1) => new Map(dates.map(date => [date, { ...fiveTwo, expected_saturdays_per_month: saturdays }]));
+  const nov = (days: IClassifyBasisInput['days'], over: Partial<IClassifyBasisInput> = {}) => classify(days, {
+    month: '2026-11', schedules: withQuota(novemberDates), ...over,
+  });
+
+  it('Колганов, 28.11: «УУ» без часов закрывает свободную квоту — рабочий день и смена 8 ч', () => {
+    const result = nov({ '2026-11-27': day('work', 8), '2026-11-28': day('remote') }, { approvedRemoteDays: new Set(['71|2026-11-28']) });
+    expect(result.workdayDates).toEqual(['2026-11-27', '2026-11-28']);
+    expect(result.dayoffDates).toEqual([]);
+    expect(result.paidMinutes['2026-11-28']).toBe(480);
+  });
+
+  it('не согласована — 0, как раньше', () => {
+    const result = nov({ '2026-11-28': day('remote') });
+    expect(result.workdayDates).toEqual([]);
+    expect(result.paidMinutes['2026-11-28']).toBeUndefined();
+  });
+
+  it('квоту заняли выход с часами или плановая суббота — «УУ» 0', () => {
+    const approvedRemoteDays = new Set(['71|2026-11-28']);
+    const byDayoff = nov({ '2026-11-21': day('work', 8), '2026-11-28': day('remote') }, { approvedRemoteDays });
+    expect(byDayoff.workdayDates).toEqual(['2026-11-21']);
+    expect(byDayoff.paidMinutes['2026-11-28']).toBeUndefined();
+    const byPlanned = nov(
+      { '2026-11-21': day('work', 8), '2026-11-28': day('remote') },
+      { approvedRemoteDays, plannedWeekendDays: new Set(['71|2026-11-21']) },
+    );
+    expect(byPlanned.workdayDates).toEqual(['2026-11-21']);
+    expect(byPlanned.paidMinutes['2026-11-28']).toBeUndefined();
+  });
+
+  it('две «УУ», квота 1 — только первая по дате; квота 2 — обе', () => {
+    const days = { '2026-11-21': day('remote'), '2026-11-28': day('remote') };
+    const approvedRemoteDays = new Set(['71|2026-11-21', '71|2026-11-28']);
+    expect(nov(days, { approvedRemoteDays }).workdayDates).toEqual(['2026-11-21']);
+    expect(nov(days, { approvedRemoteDays, schedules: withQuota(novemberDates, 2) }).workdayDates).toEqual(['2026-11-21', '2026-11-28']);
+  });
+
+  it('октябрь (оклад по дням) — +1 рабочий день; сентябрь — по-старому', () => {
+    const october = classify({ '2026-10-31': day('remote') }, {
+      month: '2026-10', schedules: withQuota(octoberDates), approvedRemoteDays: new Set(['71|2026-10-31']),
+    });
+    expect(october.workdayDates).toEqual(['2026-10-31']);
+    const september = classify({ '2026-09-26': day('remote') }, {
+      schedules: withQuota(septemberDates), approvedRemoteDays: new Set(['71|2026-09-26']),
+    });
+    expect(september.workdayDates).toEqual([]);
+  });
+
+  it('график без квоты — «УУ» в субботу 0, как раньше', () => {
+    const result = nov({ '2026-11-28': day('remote') }, {
+      schedules: new Map(novemberDates.map(date => [date, fiveTwo])), approvedRemoteDays: new Set(['71|2026-11-28']),
+    });
+    expect(result.workdayDates).toEqual([]);
+  });
+
+  it('«УУ» с правкой часов в субботу — выход с часами, как раньше (сначала он в квоте)', () => {
+    const result = nov(
+      { '2026-11-21': day('remote'), '2026-11-28': day('remote', 6, true) },
+      { approvedRemoteDays: new Set(['71|2026-11-21', '71|2026-11-28']) },
+    );
+    expect(result.workdayDates).toEqual(['2026-11-28']);
+    expect(result.paidMinutes['2026-11-28']).toBe(360);
+    expect(result.paidMinutes['2026-11-21']).toBeUndefined();
+  });
+
+  it('закрытие второй половины проверяет прежнюю основу первой, когда выход занял место её удалёнки', async () => {
+    schedules.resolveSchedulesForPeriod.mockResolvedValue(new Map([[71, withQuota(novemberDates)]]));
+    remote.loadApprovedRemoteDays.mockResolvedValue(new Set(['71|2026-11-07']));
+    monthExport.mockResolvedValue({ dataMap: new Map([[71, new Map([
+      ['2026-11-07', { status: 'remote', hours: 0 }], ['2026-11-21', { status: 'manual', hours: 4, hoursOverridden: true }],
+    ])]]) });
+    const checks: IQuotaDayCheck[] = [];
+    const exec = { query: async () => ({ rows: [{ id: 71, employment_status: 'active' }] }) } as unknown as DbExecutor;
+    const [second] = await buildBasisDraftsForDays(exec, {
+      start_date: '2026-11-16', end_date: '2026-11-30',
+      employees: [{ employee_id: 71, days: { '2026-11-21': day('manual', 4, true) } }],
+    }, { closedApproval: true, otherQuotaDays: checks });
+    expect(second.paidMinutes).toEqual({ '2026-11-21': 240 });
+    expect(checks).toEqual([{ employee_id: 71, work_date: '2026-11-07', status: 'remote', in_quota: false }]);
+  });
+
+  it('сборка основы спрашивает согласованные «УУ» только у графиков с квотой и только с октября', async () => {
+    remote.loadApprovedRemoteDays.mockClear();
+    schedules.resolveSchedulesForPeriod.mockImplementation(async () => new Map([
+      [71, withQuota(novemberDates)],
+      [72, new Map(novemberDates.map(date => [date, fiveTwo]))],
+    ]));
+    remote.loadApprovedRemoteDays.mockImplementation(async () => new Set(['71|2026-11-28']));
+    const exec = {
+      query: async () => ({ rows: [71, 72].map(id => ({ id, employment_status: 'active', dismissal_date: null, excluded_from_timesheet_date: null })) }),
+    } as unknown as DbExecutor;
+    const drafts = await buildBasisDraftsForDays(exec, {
+      start_date: '2026-11-16',
+      end_date: '2026-11-30',
+      employees: [
+        { employee_id: 71, days: { '2026-11-28': day('remote') } },
+        { employee_id: 72, days: { '2026-11-28': day('remote') } },
+      ],
+    });
+    expect(remote.loadApprovedRemoteDays).toHaveBeenCalledWith([71], 2026, 11, exec);
+    expect(drafts.find(draft => draft.employeeId === 71)?.workdayDates).toEqual(['2026-11-28']);
+    expect(drafts.find(draft => draft.employeeId === 72)?.workdayDates).toEqual([]);
+    remote.loadApprovedRemoteDays.mockImplementation(async () => new Set());
   });
 });
 

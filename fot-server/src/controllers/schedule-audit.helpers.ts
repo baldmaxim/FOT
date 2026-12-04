@@ -3,9 +3,13 @@
  *
  * Снимок назначений берётся до и после операции в той же транзакции, запись
  * аудита пишется тем же клиентом: не записался след — откатывается и смена.
+ * Тем же клиентом закрытые подачи дат, где график изменился, помечаются на
+ * пересборку (schedule-change-reconcile.ts): смена задним числом доходит до
+ * расчёта зарплаты и 1С.
  */
 import type { PoolClient } from 'pg';
 import { AUDIT_ACTIONS, auditService } from '../services/audit.service.js';
+import { changedAssignmentRange, markClosedApprovalsForScheduleChange } from '../services/schedule-change-reconcile.js';
 import type { AuthenticatedRequest } from '../types/index.js';
 
 export type ScheduleAuditOperation =
@@ -103,17 +107,22 @@ export const logEmployeeScheduleChange = async (
   return true;
 };
 
-/** Снимок до → операция → снимок после → след (если назначения изменились). */
+/** Снимок до → операция → снимок после → след и пересборка закрытых подач (если назначения изменились). */
 export const runWithScheduleAudit = async <T>(
   client: PoolClient,
   req: AuthenticatedRequest,
   input: IScheduleAuditInput,
-  run: () => Promise<T>,
+  run: (before: IScheduleAuditRow[]) => Promise<T>,
 ): Promise<T> => {
+  await client.query("SELECT pg_advisory_xact_lock(hashtext('employee_schedule'), $1::int)", [input.employeeId]);
   const before = await loadScheduleAuditSnapshot(client, input.employeeId);
-  const result = await run();
+  const result = await run(before);
   const after = await loadScheduleAuditSnapshot(client, input.employeeId);
   const date = typeof input.date === 'function' ? input.date(before) : input.date;
   await logEmployeeScheduleChange(client, req, { ...input, date, before, after });
+  await markClosedApprovalsForScheduleChange(client, {
+    employeeIds: [input.employeeId],
+    range: changedAssignmentRange(before, after),
+  });
   return result;
 };

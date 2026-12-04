@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { ISchedulePlanMonth } from '../types/timesheet';
 import {
   daysInPlanMonth,
   formatPlanDayTooltip,
@@ -6,8 +7,29 @@ import {
   formatPlanMinutes,
   formatPlanPeriods,
   formatPlanWeekendQuota,
+  formatQuotaShifts,
+  planQuotaDates,
   schedulePlanDayNumbers,
 } from './schedulePlan';
+
+describe('даты месячной квоты графика', () => {
+  const plan: ISchedulePlanMonth = {
+    month: 11, employed: true, norm_days: 21, norm_minutes: 163 * 60, saturdays: 1, sundays: 1, quota_hours: 8,
+    days: [{ day: 7, hours: 0, kind: 'off' }, { day: 8, hours: 0, kind: 'off' }],
+  };
+  it('показывает смену в клетке ровно один раз, а короткий фактический выход — в подсказке', () => {
+    const day = { employee_id: 7, work_date: '2026-11-07', schedule_quota_day: 6 as const, paid_hours: 3 };
+    const { dates, saturdays, sundays } = planQuotaDates(plan, [
+      { ...day, employee_id: 8 }, { ...day, work_date: '2026-10-07' }, day, day,
+      { ...day, work_date: '2026-11-08', schedule_quota_day: undefined },
+    ], '2026-11', 7);
+    expect([...dates]).toEqual([[7, 'Обязательная суббота по графику · к оплате 3 ч']]);
+    expect(formatQuotaShifts(saturdays, 8)).toBe('');
+    expect(formatQuotaShifts(sundays, 8)).toBe('1 × 8 ч');
+    expect(formatPlanWeekendQuota(1, 2, 7.5)).toBe('1 × 7,5 ч / 2 × 7,5 ч');
+    expect((dates.size + saturdays + sundays) * plan.quota_hours).toBe(16);
+  });
+});
 
 describe('formatPlanHours', () => {
   it('целые — без дроби, дробные — до 2 знаков, запятая', () => {

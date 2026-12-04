@@ -488,7 +488,7 @@ async function buildManagersSnapshot(
 export async function buildTimesheetPayload(
   client: PoolClient,
   approval: IVersionApproval,
-): Promise<IBuiltVersion> {
+): Promise<IBuiltVersion & { ownsEmployeeDay: (employeeId: number, date: string) => boolean }> {
   const snapshot = await listApprovalEmployees(approval.id, client);
   const rosterIds = snapshot.map(row => Number(row.employee_id)).filter(Number.isFinite);
   if (rosterIds.length === 0) throw new TimesheetVersionEmptyRosterError(approval.id);
@@ -712,7 +712,7 @@ export async function buildTimesheetPayload(
   const objects = await buildObjectsSnapshot(client, payload, allObjectEntries, ownsEmployeeDay, modeByEmployee);
   const managers = await buildManagersSnapshot(client, approval, payload);
 
-  return { payload, membershipWindows, objects, managers };
+  return { payload, membershipWindows, objects, managers, ownsEmployeeDay };
 }
 
 /** Записывает снимок объектной разбивки. Одна строка на редакцию (PK = version_id). */
@@ -790,8 +790,7 @@ export async function insertManagersSnapshot(
 }
 
 /**
- * Создаёт версию подачи. Вызывать ТОЛЬКО когда строка timesheet_approvals уже
- * заблокирована SELECT ... FOR UPDATE в этой же транзакции — иначе гонка за revision.
+ * Сверяет собранный табель с последней редакцией. Это общее решение для сухой сверки и записи версии.
  *
  * Если содержимое совпало с последней версией по content_hash, новая редакция не
  * создаётся: пустое открытие/закрытие не должно выглядеть как изменение.
@@ -808,13 +807,11 @@ export async function insertManagersSnapshot(
  * Если снимка нет, а версия ещё НЕ подтверждена, он дописывается на месте: это переход
  * после внедрения, и плодить редакции там незачем.
  */
-export async function materializeVersion(
+export async function compareTimesheetVersion(
   client: PoolClient,
-  approval: IVersionApproval,
-  source: TimesheetVersionSource,
-  actorUserId: string | null,
-): Promise<{ version: ITimesheetVersionRow; created: boolean }> {
-  const { payload, membershipWindows, objects, managers } = await buildTimesheetPayload(client, approval);
+  approvalId: number,
+  { payload, objects, managers }: IBuiltVersion,
+) {
   const contentHash = computeContentHash(payload);
 
   const latest = (await client.query<ITimesheetVersionRow & {
@@ -834,7 +831,7 @@ export async function materializeVersion(
       WHERE v.approval_id = $1
       ORDER BY v.revision DESC
       LIMIT 1`,
-    [approval.id],
+    [approvalId],
   )).rows[0] ?? null;
 
   if (latest && latest.content_hash === contentHash) {
@@ -851,11 +848,6 @@ export async function materializeVersion(
           === latest.objects_content_hash;
     }
     const managersSame = latest.managers_content_hash === managers.hash;
-    if (objectsSame && managersSame) {
-      // Тот же табель, но графики могли поменяться: основа зарплаты — новой revision, если другая.
-      await writePayrollBasisForVersion(client, latest.id, payload);
-      return { version: latest, created: false };
-    }
 
     // Снимка ещё не было и редакцию 1С не подтверждала — дописываем на месте.
     // Дописать к ПОДТВЕРЖДЁННОЙ нельзя: состояние выгрузки считается сравнением
@@ -864,16 +856,32 @@ export async function materializeVersion(
     const onlyMissingSnapshots =
       (objectsSame || latest.objects_content_hash === null)
       && (managersSame || latest.managers_content_hash === null);
-    if (onlyMissingSnapshots && !latest.acked) {
-      if (!objectsSame) await insertObjectsSnapshot(client, latest.id, objects, 'materialize');
-      if (!managersSame) await insertManagersSnapshot(client, latest.id, managers, 'materialize');
-      await writePayrollBasisForVersion(client, latest.id, payload);
-      return { version: latest, created: false };
+    if ((objectsSame && managersSame) || (onlyMissingSnapshots && !latest.acked)) {
+      return { latest, contentHash, reuse: { addObjects: !objectsSame, addManagers: !managersSame } };
     }
     // Иначе — содержимое снимка изменилось либо редакция уже принята: нужна новая
     // revision с тем же payload, чтобы подача штатно стала stale.
   }
+  return { latest, contentHash, reuse: null };
+}
 
+/** Строка timesheet_approvals должна быть заблокирована FOR UPDATE той же транзакцией до вызова. */
+export async function materializeVersion(
+  client: PoolClient,
+  approval: IVersionApproval,
+  source: TimesheetVersionSource,
+  actorUserId: string | null,
+): Promise<{ version: ITimesheetVersionRow; created: boolean }> {
+  const built = await buildTimesheetPayload(client, approval);
+  const { payload, membershipWindows, objects, managers } = built;
+  const { latest, contentHash, reuse } = await compareTimesheetVersion(client, approval.id, built);
+  const basisReason = source === 'rebuild' ? 'rebuild' : 'close';
+  if (latest && reuse) {
+    if (reuse.addObjects) await insertObjectsSnapshot(client, latest.id, objects, 'materialize');
+    if (reuse.addManagers) await insertManagersSnapshot(client, latest.id, managers, 'materialize');
+    await writePayrollBasisForVersion(client, latest.id, payload, basisReason);
+    return { version: latest, created: false };
+  }
   const nextRevision = (latest?.revision ?? 0) + 1;
   const inserted = (await client.query<ITimesheetVersionRow>(
     `INSERT INTO timesheet_versions (
@@ -902,7 +910,7 @@ export async function materializeVersion(
 
   await insertObjectsSnapshot(client, inserted.id, objects, 'materialize');
   await insertManagersSnapshot(client, inserted.id, managers, 'materialize');
-  await writePayrollBasisForVersion(client, inserted.id, payload);
+  await writePayrollBasisForVersion(client, inserted.id, payload, basisReason);
 
   return { version: inserted, created: true };
 }

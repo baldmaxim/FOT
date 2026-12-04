@@ -1,4 +1,4 @@
-import type { ISchedulePlanDay, ISchedulePlanPeriod } from '../types/timesheet';
+import type { ISchedulePlanDay, ISchedulePlanMonth, ISchedulePlanPeriod, TimesheetEntry } from '../types/timesheet';
 
 export const MONTH_NAMES_RU = [
   'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
@@ -57,6 +57,33 @@ export const schedulePlanDayNumbers = (visibleDays: readonly number[], monthDays
 };
 
 /** Квота «Сб / Вс» одним столбцом: «2 / 1»; обе нулевые — пусто. */
-export const formatPlanWeekendQuota = (saturdays: number, sundays: number): string => (
-  saturdays > 0 || sundays > 0 ? `${saturdays} / ${sundays}` : ''
+export const formatQuotaShifts = (count: number, hours?: number): string => {
+  if (!count) return '';
+  return hours == null ? String(count) : `${count} × ${formatPlanHours(hours)} ч`;
+};
+
+export const formatPlanWeekendQuota = (saturdays: number, sundays: number, hours?: number): string => (
+  saturdays || sundays ? `${formatQuotaShifts(saturdays, hours) || '0'} / ${formatQuotaShifts(sundays, hours) || '0'}` : ''
 );
+
+type QuotaEntry = Pick<TimesheetEntry, 'employee_id' | 'work_date' | 'paid_hours' | 'schedule_quota_day'>;
+
+/** Квоту переносим из итога в клетку только на дату, которую зачёл расчёт. В самой сетке всегда часы нормы. */
+export const planQuotaDates = (plan: ISchedulePlanMonth, entries: readonly QuotaEntry[], month: string, employeeId: number) => {
+  const dates = new Map<number, string>();
+  let saturdays = plan.saturdays;
+  let sundays = plan.sundays;
+  for (const entry of entries) {
+    const bucket = entry.schedule_quota_day;
+    if (bucket == null || entry.employee_id !== employeeId || !entry.work_date.startsWith(month + '-')) continue;
+    const day = Number(entry.work_date.slice(-2));
+    if (dates.has(day) || !plan.days.some(d => d.day === day && d.hours === 0)) continue;
+    if (bucket === 6 && saturdays > 0) saturdays--;
+    else if (bucket === 0 && sundays > 0) sundays--;
+    else continue;
+    const caption = bucket === 6 ? 'Обязательная суббота по графику' : 'Обязательное воскресенье по графику';
+    const paid = entry.paid_hours;
+    dates.set(day, paid != null && paid !== plan.quota_hours ? `${caption} · к оплате ${formatPlanHours(paid)} ч` : caption);
+  }
+  return { dates, saturdays, sundays };
+};

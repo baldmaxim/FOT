@@ -166,6 +166,8 @@ export interface IAttendanceEntry {
   // Часы к оплате дня для столбца «Часы» табеля — как их возьмёт основа расчёта зарплаты (timesheet-paid-hours.ts);
   // ставит только GET /api/timesheet. null — день засчитан, но часы расчёту неизвестны (нет графика и правки).
   paid_hours?: number | null;
+  /** Дата заняла субботнюю (6) или воскресную (0) смену в месячной норме. */
+  schedule_quota_day?: 0 | 6;
   // Источник авторитетной корректировки дня (leave_request | manual | legacy | ...).
   // Фронт по нему отличает материализованную заявку (status='work' + source_type='leave_request')
   // от обычного СКУД-дня и понимает, можно ли добавить «Удалёнку» поверх согласованного выхода.
@@ -740,7 +742,7 @@ export async function buildAttendanceEntries(params: {
   const sortedAdjustments = [...dailyAdjustments].sort((left, right) => {
     const priorityDiff = getAdjustmentPriority(right.source_type) - getAdjustmentPriority(left.source_type);
     if (priorityDiff !== 0) return priorityDiff;
-    return new Date(right.updated_at).getTime() - new Date(left.updated_at).getTime();
+    return new Date(right.updated_at).getTime() - new Date(left.updated_at).getTime() || right.id - left.id;
   });
 
   // Согласованные выходы (leave_request/work) по дню — чтобы прицепить companion к

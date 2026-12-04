@@ -29,9 +29,7 @@ export const CorrectionAuthorLine: FC<ICorrectionAuthorLineProps> = ({ adjustmen
   if (!authorName && !correctedAt) return null;
   return (
     <div className="ts-correction-view-author">
-      ✎ {authorName}
-      {authorName && correctedAt && ', '}
-      {correctedAt && formatDate(correctedAt)}
+      ✎ Внёс{authorName && ` · ${formatFioShort(authorName)}`}{correctedAt && ` · ${formatDate(correctedAt)}`}
     </div>
   );
 };

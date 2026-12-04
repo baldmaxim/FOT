@@ -135,7 +135,11 @@ function makeTxClient() {
           const row = await pgQueryOne(sql, params);
           return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
         }
-        const rows = (await pgQuery(sql, params)) ?? [];
+        const selected = (await pgQuery(sql, params)) ?? [];
+        // Массовые фикстуры хранят назначения нескольких сотрудников. Транзакция читает только одного.
+        const rows = lower.includes('from employee_schedule_assignments') && lower.includes('employee_id = $1')
+          ? selected.filter((row: { employee_id?: number }) => row.employee_id == null || row.employee_id === params?.[0])
+          : selected;
         return { rows, rowCount: rows.length };
       }
       if (lower.startsWith('update') || lower.startsWith('delete')) {
@@ -250,7 +254,6 @@ describe('scheduleController.bulkApplyToBrigades', () => {
         return [{ id: 101 }, { id: 102 }];
       }
       if (lower.includes('from employee_schedule_assignments')) {
-        // loadEmployeeScheduleRowsBatch
         return [
           {
             id: 'existing-102',
