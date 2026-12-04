@@ -143,3 +143,20 @@ export const payrollQueueServerTiming = (
   priority: PayrollCalcPriority,
   outcome: { waitMs: number; depth: number },
 ): string => `payroll_queue;dur=${outcome.waitMs.toFixed(1)};desc="${priority} depth=${outcome.depth}"`;
+
+/**
+ * Расчёт без запроса (фоновое обновление счётчика «Зарплаты»): тот же слот и приоритет, но не привязан к ответу —
+ * снять его некому, он доводится до конца. queue — для тестов.
+ */
+export const runPayrollCalcDetached = async <T>(
+  priority: PayrollCalcPriority,
+  work: () => Promise<T>,
+  queue: IPayrollCalcQueue = payrollCalcQueue,
+): Promise<T> => {
+  const outcome = await queue.run(priority, new AbortController().signal, work);
+  if (outcome.status !== 'done') throw new Error('Фоновый расчёт «Зарплаты» не выполнен');
+  if (outcome.waitMs > QUEUE_LOG_WAIT_MS) {
+    console.log(`[payroll-queue] detached ${priority} wait=${Math.round(outcome.waitMs)} мс depth=${outcome.depth}`);
+  }
+  return outcome.result;
+};

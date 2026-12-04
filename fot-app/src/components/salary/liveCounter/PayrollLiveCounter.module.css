@@ -1,0 +1,32 @@
+/*
+ * Смартфон: месяц над плитками (переносится, если не влезает в строку с шестерёнкой), справа; от 769px — одна строка:
+ * месяц слева от плиток.
+ */
+.root {
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+.month {
+  color: var(--text-secondary);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.monthValue {
+  color: var(--text-primary);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (min-width: 769px) {
+  .root {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+  }
+}

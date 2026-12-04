@@ -41,6 +41,7 @@ import {
   BRIGADE_UNKNOWN_OBJECT_KEY,
   buildBrigadeObjectDistribution,
   centsToMoney,
+  countedMinutesForDay,
   countMemberMinutes,
   moneyToCents,
   type BrigadeDistributionState,
@@ -847,6 +848,49 @@ export async function computeBrigadePreliminaryShares(
     objects: computation.objects,
     ...(computation.share_conflicts.length > 0 ? { share_conflicts: computation.share_conflicts } : {}),
   };
+}
+
+/** Учтённые минуты участников бригады по дням и её выработка за месяц — счётчику «Зарплаты». */
+export interface IBrigadeCountedMinutes {
+  /** employee_id → дата → учтённые минуты (те же, что делят выработку; дни, покрытые окладом, убраны). */
+  minutes: Map<number, Map<string, number>>;
+  /** Выработка месяца (сумма бригаде или Σ по объектам); null — не внесена. */
+  output: string | null;
+}
+
+/**
+ * Учтённые минуты бригады по дням за [1-е, until] по живому табелю — тот же путь, что у предварительной доли
+ * (computePreliminary: состав без начальников участка, окладники без своих дней, countedMinutesForDay), но без делёжа.
+ * День с ошибкой (нет графика и т.п.) — без минут, как в расчёте доли. Ничего не пишет.
+ */
+export async function loadBrigadeCountedMinutesByDay(
+  departmentId: string,
+  month: string,
+  until: string,
+): Promise<IBrigadeCountedMinutes> {
+  const { start } = monthBounds(month);
+  const inputs = await loadBrigadeSalaryInputs(departmentId, start);
+  const supervisors = await supervisorIds(departmentId);
+  const memberIds = (await listBrigadeMemberIds(departmentId, month)).filter(id => !supervisors.has(id));
+  const minutes = new Map<number, Map<string, number>>();
+  const output = totalBrigadeOutput(inputs);
+  if (memberIds.length === 0 || until < start) return { minutes, output };
+  const live = await loadLiveDays(departmentId, memberIds, month, until);
+  const empty = new Map<string, IBrigadeDayValue>();
+  const kept = withoutSalaried(
+    memberIds,
+    employeeId => ({ days: live.days.get(employeeId) ?? empty, source: 'live' }),
+    inputs.salariedDates,
+  );
+  for (const employeeId of kept.memberIds) {
+    const byDate = new Map<string, number>();
+    for (const [date, value] of kept.daysFor(employeeId).days) {
+      const counted = countedMinutesForDay(value, live.schedules.get(employeeId)?.get(date), date, live.calendar);
+      if ('minutes' in counted && counted.minutes > 0) byDate.set(date, counted.minutes);
+    }
+    if (byDate.size > 0) minutes.set(employeeId, byDate);
+  }
+  return { minutes, output };
 }
 
 /**

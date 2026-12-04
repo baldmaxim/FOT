@@ -42,7 +42,9 @@ vi.mock('./payroll-staff-category.js', () => ({
   resolveMonthStaffCategories: vi.fn(async (items: unknown[]) => items.map(() => staff.category)),
 }));
 
-import { getPayoutForEmployees, getPreliminaryPayoutForEmployees, previewBrigadePayouts } from './payroll-calc.service.js';
+import {
+  getLiveCounterPayouts, getPayoutForEmployees, getPreliminaryPayoutForEmployees, previewBrigadePayouts,
+} from './payroll-calc.service.js';
 
 const req = { user: { id: 'user-1' } } as unknown as AuthenticatedRequest;
 const BRIGADE = 'brigade-1';
@@ -472,6 +474,25 @@ describe('листок: «Часы по дням» и норма по дням (
     expect(detailed?.state === 'closed' && detailed.hours_by_day).toHaveLength(novemberDays.length);
     const { hours_by_day: _days, norm_plan: _plan, ...money } = detailed as Record<string, unknown>;
     expect(money).toEqual(plain);
+  });
+
+  it('счётчик «Зарплаты»: даты основы — только у getLiveCounterPayouts, суммы те же', async () => {
+    // Предварительный путь ищет бригады сотрудника — здесь их нет; сотрудник — только запрошенный (иначе 7 без основы
+    // ушёл бы в живой табель).
+    const base = pg.query.getMockImplementation()!;
+    pg.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (sql.includes("d.kind = 'brigade'")) return [];
+      const rows = await base(sql, params);
+      return sql.includes('FROM employees') ? rows.filter((row: { id: number }) => row.id === 8) : rows;
+    });
+    const plain = (await getPayoutForEmployees([8], '2026-11', req)).get(8);
+    const live = (await getLiveCounterPayouts([8], '2026-11')).get(8);
+    expect(plain).not.toHaveProperty('day_dates');
+    expect(live?.state).toBe('closed');
+    const { hours_by_day: days, norm_plan: _plan, day_dates: dates, ...money } = live as Record<string, unknown>;
+    expect(money).toEqual(plain);
+    expect(days).toHaveLength(novemberDays.length);
+    expect(dates).toMatchObject({ workday_dates: novemberDays, dayoff_dates: [], brigade_dates: [] });
   });
 
   it('полностью почасовой ноябрь — снимка нормы нет', async () => {

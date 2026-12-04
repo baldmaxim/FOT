@@ -4,6 +4,7 @@ import type { Request, Response } from 'express';
 
 import {
   createPayrollCalcQueue,
+  runPayrollCalcDetached,
   payrollQueueServerTiming,
   runInPayrollCalcSlot,
   type PayrollCalcPriority,
@@ -207,5 +208,28 @@ describe('payrollQueueServerTiming', () => {
   it('ожидание, приоритет и глубина', () => {
     expect(payrollQueueServerTiming('normal', { waitMs: 1234.56, depth: 2 }))
       .toBe('payroll_queue;dur=1234.6;desc="normal depth=2"');
+  });
+});
+
+describe('runPayrollCalcDetached', () => {
+  it('ждёт идущий расчёт и выполняется в том же слоте', async () => {
+    const queue = createPayrollCalcQueue();
+    const order: string[] = [];
+    let finishFirst: () => void = () => undefined;
+    const first = queue.run('high', new AbortController().signal, () => new Promise<void>(resolve => {
+      order.push('first');
+      finishFirst = resolve;
+    }));
+    const detached = runPayrollCalcDetached('low', async () => {
+      order.push('detached');
+      return 42;
+    }, queue);
+    await Promise.resolve();
+    expect(order).toEqual(['first']);
+    finishFirst();
+    await first;
+    await expect(detached).resolves.toBe(42);
+    expect(order).toEqual(['first', 'detached']);
+    expect(queue.size()).toBe(0);
   });
 });

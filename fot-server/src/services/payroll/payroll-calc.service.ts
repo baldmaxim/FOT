@@ -87,6 +87,20 @@ interface IPayrollCalcDetails extends IPayrollCalcResult {
    * salary_hours); у закрытого месяца — снимок при закрытии, у живого — по графикам на сейчас.
    */
   norm_plan?: IPayrollNormPlan | null;
+  /** Даты основы месяца — только с withDayDates (счётчик «Зарплаты»): раскладка сумм месяца по дням. */
+  day_dates?: IPayrollCalcDayDates;
+}
+
+/** Из каких дат сложился месяц: те же факты, что ушли в расчёт (даты бригад — все дни в бригадах). */
+export interface IPayrollCalcDayDates {
+  workday_dates: string[];
+  dayoff_dates: string[];
+  absence_dates: string[];
+  /** Минуты к оплате по датам основы (с датами бригад); null — основа до 344. */
+  paid_minutes: Record<string, number> | null;
+  overtime_minutes: Record<string, number>;
+  /** Даты, которые оплачивает доля бригады (без покрытых окладом). */
+  brigade_dates: string[];
 }
 
 export interface IPayrollCalcClosed extends IPayrollCalcDetails {
@@ -382,6 +396,8 @@ export interface IPayoutOptions {
    * «Свод» и табель флаг не передают — их ответы не растут.
    */
   withHoursByDay?: boolean;
+  /** true — счётчик «Зарплаты»: к расчёту даты основы (day_dates). Суммы те же; экраны флаг не передают. */
+  withDayDates?: boolean;
   /**
    * true — платёжный режим («Остаток к выплате» для 1С): сбой чтения источника (увольнения 1С) не превращается в
    * пустые данные, а уходит выше. Экраны флаг не передают — их поведение прежнее.
@@ -601,6 +617,16 @@ const computePayouts = async (
       ...calcResult,
       ...(previousTerms ? { previous_net: buildPayrollCalc({ ...calcFacts, terms: previousTerms, hoursByDay: undefined }).net } : {}),
       ...(options.withHoursByDay && salaryHours ? { norm_plan: basis.normPlan ?? null } : {}),
+      ...(options.withDayDates ? {
+        day_dates: {
+          workday_dates: [...calcFacts.workdayDates],
+          dayoff_dates: [...calcFacts.dayoffDates],
+          absence_dates: [...basis.absenceDates],
+          paid_minutes: basis.paidMinutes,
+          overtime_minutes: { ...calcFacts.overtimeMinutes },
+          brigade_dates: [...brigadeDates].sort(),
+        },
+      } : {}),
     };
     // Живой табель или предварительная доля бригады — предварительно; иначе — закрытый расчёт, как всегда.
     const preliminaryAsOf = !closed || basis.brigades.some(item => (
@@ -653,6 +679,18 @@ export const getPreliminaryPayoutForEmployees = (
   metrics?: IPayoutMetrics,
   options?: IPayoutOptions,
 ): Promise<Map<number, PayrollCalcWithPreliminary>> => computePayouts(employeeIds, month, req, metrics, true, options);
+
+/**
+ * Счётчик «Зарплаты» (начислено − удержано по дням): предварительный расчёт без пользователя и без записи — те же суммы,
+ * что «Расчёты» (прошлый месяц — целиком, текущий — по вчера МСК), плюс «Часы по дням» и даты основы для раскладки.
+ */
+export const getLiveCounterPayouts = (
+  employeeIds: readonly number[],
+  month: string,
+  metrics?: IPayoutMetrics,
+): Promise<Map<number, PayrollCalcWithPreliminary>> => computePayouts(
+  employeeIds, month, null, metrics, true, { fixBrigades: false, withHoursByDay: true, withDayDates: true },
+);
 
 /**
  * «Сумма» бригады во вкладке табеля из доли (зафиксированной или предварительной): доля + разовые доплаты и

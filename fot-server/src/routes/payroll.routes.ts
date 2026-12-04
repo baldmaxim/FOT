@@ -17,6 +17,7 @@ import { deductionSubkindsController } from '../controllers/deduction-subkinds.c
 import { payrollDeductionsController } from '../controllers/payroll-deductions.controller.js';
 import { payrollDormitoryAllowancesController } from '../controllers/payroll-dormitory-allowances.controller.js';
 import { payrollHousingController } from '../controllers/payroll-housing.controller.js';
+import { payrollLiveCounterController } from '../controllers/payroll-live-counter.controller.js';
 import { payrollOvertimeStopsController } from '../controllers/payroll-overtime-stops.controller.js';
 import { payrollPaidController } from '../controllers/payroll-paid.controller.js';
 import { payrollPayslipsController } from '../controllers/payroll-payslips.controller.js';
@@ -180,6 +181,8 @@ router.post('/registry/:table/export', deductionsView, payrollRegistryController
 // ─── «Свод» на «Расчётах»: «Оплачено» по объектам и категориям (только чтение) ──
 router.get('/summary/months', termsView, payrollSummaryController.months);
 router.get('/summary', termsView, serverTiming('payroll_summary'), payrollSummaryController.get);
+// Счётчик «Условий оплаты»: начислено − удержано сегодня и за месяц по СУ-10 и СМ.
+router.get('/live-counter', termsView, payrollLiveCounterController.get);
 router.post('/summary/export', termsView, payrollSummaryController.exportTree);
 
 // ─── Кому доступен раздел (окно «Справочник», только чтение; список ведётся в БД) ─

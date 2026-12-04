@@ -1,0 +1,81 @@
+/*
+ * Механический счётчик: смартфон — плитка 20×32, от 769px — 24×36 (высота шестерёнки). Цифра ленты — во внутреннюю
+ * высоту плитки (без рамки), иначе сдвиг копится с каждой цифрой.
+ */
+.root {
+  --tile-w: 20px;
+  --tile-h: 32px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.group {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.tile {
+  display: inline-block;
+  width: var(--tile-w);
+  height: var(--tile-h);
+  overflow: hidden;
+  border: 1px solid var(--counter-tile-edge);
+  border-radius: 4px;
+  background: var(--counter-tile-bg);
+  color: var(--counter-tile-fg);
+}
+
+.tileCents {
+  background: var(--counter-cents-bg);
+  color: var(--counter-cents-fg);
+}
+
+.strip {
+  display: flex;
+  flex-direction: column;
+  transition: transform 200ms ease-out;
+  will-change: transform;
+}
+
+.digit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: calc(var(--tile-h) - 2px);
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.comma,
+.sign {
+  color: var(--text-primary);
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.comma {
+  align-self: flex-end;
+  margin: 0 -1px 4px;
+}
+
+.muted .tile { opacity: 0.45; }
+
+@media (min-width: 769px) {
+  .root {
+    --tile-w: 24px;
+    --tile-h: 36px;
+    gap: 7px;
+  }
+
+  .digit,
+  .comma,
+  .sign { font-size: 20px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .strip { transition: none; }
+}

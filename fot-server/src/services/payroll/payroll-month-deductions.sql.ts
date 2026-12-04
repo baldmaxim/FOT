@@ -39,3 +39,17 @@ export const monthDeductionsSql = (monthsParam: string, employeeIdsParam: string
   UNION ALL
   SELECT planned.employee_id, planned.month, planned.kind_id, planned.amount
     FROM (${plannedDeductionMonthsSql(monthsParam, employeeIdsParam)}) planned`;
+
+/**
+ * Те же удержания месяцев, что monthDeductionsSql (строка на строку источника — суммы совпадают), с датами для счётчика
+ * «Зарплаты»: own_date — дата нарушения ТБ (миграция 383), created_at — когда внесено (у планового — само плановое).
+ */
+export const monthDeductionsDatedSql = (monthsParam: string, employeeIdsParam: string): string => `
+  SELECT s.employee_id, s.month, s.kind_id, s.amount, s.violation_date AS own_date, s.created_at
+    FROM staff_deductions s
+   WHERE s.month = ANY(${monthsParam}::date[])
+     AND (${employeeIdsParam}::int[] IS NULL OR s.employee_id = ANY(${employeeIdsParam}::int[]))
+  UNION ALL
+  SELECT planned.employee_id, planned.month, planned.kind_id, planned.amount, NULL::date AS own_date, pd.created_at
+    FROM (${plannedDeductionMonthsSql(monthsParam, employeeIdsParam)}) planned
+    JOIN payroll_planned_deductions pd ON pd.id = planned.planned_id`;

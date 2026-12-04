@@ -25,6 +25,7 @@ import {
   type PayrollReturn,
 } from '../../utils/payrollViews';
 import { EmployeePayrollDetails } from '../../components/salary/EmployeePayrollDetails';
+import { PayrollLiveCounter } from '../../components/salary/liveCounter/PayrollLiveCounter';
 import styles from './PaymentsTab.module.css';
 
 const CompensationTermsPage = lazy(() => import('./CompensationTermsPage').then(m => ({ default: m.CompensationTermsPage })));
@@ -214,6 +215,7 @@ export const PaymentsTab: FC = () => {
                 monthFilter={calcMonthFilter}
                 onMonthFilterChange={setCalcMonthFilter}
                 onOpenEmployee={openEmployee}
+                actionsExtra={<PayrollLiveCounter active={view === 'terms'} />}
               />
             </Suspense>
           </div>
