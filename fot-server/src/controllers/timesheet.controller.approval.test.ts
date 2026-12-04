@@ -89,8 +89,11 @@ const QUOTA_SQL_RE = /status = 'manual' AND hours_override > 0/i;
  */
 function mockResolve(opts: {
   approvedWork?: boolean; approvedWorkId?: number; worked?: string[]; skud?: string[];
+  /** Согласованная заявка work на дату без строки work (approved-work-request.service). */
+  approvedRequest?: boolean;
 } = {}): void {
   pgQuery.mockImplementation(async (sql: string, params?: unknown[]) => {
+    if (/FROM\s+leave_requests/i.test(sql)) return opts.approvedRequest ? [{ id: 11098 }] : [];
     if (/FROM\s+employees/i.test(sql)) return [{ id: EMP, org_department_id: 'D1' }];
     if (/SELECT\s+id\s+FROM\s+attendance_adjustments/i.test(sql)) {
       if (!opts.approvedWork) return [];
@@ -314,6 +317,29 @@ describe('resolveAdjustmentApprovalStatus — поверх согласован�
     expect(await resolveAdjustmentApprovalStatus(EMP, '2026-05-09', 'manual', 8, false, 999)).toBe('auto_approved');
   });
 
+  it('строку work сняли (сверка с ЗУП), заявка work согласована → правка auto_approved (кейс Пашаевой)', async () => {
+    mockResolve({ approvedWork: false, approvedRequest: true, worked: ['2026-05-02', '2026-05-09'] });
+    expect(await resolveAdjustmentApprovalStatus(EMP, '2026-05-17', 'manual', 8)).toBe('auto_approved');
+    expect(await resolveAdjustmentApprovalStatus(EMP, '2026-05-17', 'remote')).toBe('auto_approved');
+  });
+
+  it('ни строки work, ни согласованной заявки — по-прежнему pending', async () => {
+    mockResolve({ approvedWork: false, approvedRequest: false, worked: ['2026-05-02', '2026-05-09'] });
+    expect(await resolveAdjustmentApprovalStatus(EMP, '2026-05-17', 'manual', 8)).toBe('pending');
+  });
+
+  it('заявку смотрим, только если строки-основания нет; дата и сотрудник — те же', async () => {
+    mockResolve({ approvedWork: true, approvedRequest: true, worked: ['2026-05-02', '2026-05-09'] });
+    await resolveAdjustmentApprovalStatus(EMP, '2026-05-16', 'remote');
+    expect(pgQuery.mock.calls.some(c => /FROM\s+leave_requests/i.test(String(c[0])))).toBe(false);
+
+    pgQuery.mockClear();
+    mockResolve({ approvedWork: false, approvedRequest: false, worked: ['2026-05-02', '2026-05-09'] });
+    await resolveAdjustmentApprovalStatus(EMP, '2026-05-16', 'remote');
+    const requestCall = pgQuery.mock.calls.find(c => /FROM\s+leave_requests/i.test(String(c[0])));
+    expect(requestCall?.[1]).toEqual([EMP, '2026-05-16']);
+  });
+
   it('согласованным выходом не считается work с нулём часов (фильтр в SQL)', async () => {
     mockResolve({ approvedWork: false, worked: ['2026-05-02', '2026-05-09'] });
     await resolveAdjustmentApprovalStatus(EMP, '2026-05-16', 'remote');
@@ -334,8 +360,11 @@ function mockReapprove(opts: {
   skud?: Array<{ employee_id: number; date: string }>;
   /** Закрытые (сотрудник, дата) — единый замок timesheet-lock.service. По умолчанию — поданные. */
   locks?: Array<{ employee_id: number; work_date: string; status?: 'submitted' | 'approved' }>;
+  /** Дни согласованных заявок work без строки work (approved-work-request.service). */
+  approvedRequestDays?: Array<{ employee_id: number; work_date: string }>;
 }): void {
   pgQuery.mockImplementation(async (sql: string) => {
+    if (/FROM\s+leave_requests/i.test(sql)) return opts.approvedRequestDays ?? [];
     if (QUOTA_SQL_RE.test(sql)) return opts.quotaCandidates ?? [];
     if (/FROM\s+skud_daily_summary/i.test(sql)) return opts.skud ?? [];
     // Единый замок закрытого табеля: один запрос на весь набор пар. Ловим его ПЕРВЫМ —
@@ -376,6 +405,26 @@ describe('reapproveAdjustmentsForRange — воскресенья и remote (б�
     });
     expect(await reapproveAdjustmentsForRange([EMP], '2026-05-01', '2026-05-31')).toHaveLength(0);
     expect(pgExecute).not.toHaveBeenCalled();
+  });
+
+  it('строки work нет, заявка work согласована — правка дня остаётся auto_approved (нет UPDATE)', async () => {
+    mockReapprove({
+      rows: [remoteRow('auto_approved'), {
+        id: 64, employee_id: EMP, work_date: '2026-05-17', status: 'manual',
+        hours_override: 8, approval_status: 'auto_approved', created_by: 'MGR-UUID',
+      }],
+      approvedRequestDays: [{ employee_id: EMP, work_date: '2026-05-17' }],
+    });
+    expect(await reapproveAdjustmentsForRange([EMP], '2026-05-01', '2026-05-31')).toHaveLength(0);
+    expect(pgExecute).not.toHaveBeenCalled();
+  });
+
+  it('заявка на другой день не согласует правку этого дня', async () => {
+    mockReapprove({
+      rows: [remoteRow('auto_approved')],
+      approvedRequestDays: [{ employee_id: EMP, work_date: '2026-05-16' }],
+    });
+    expect(await reapproveAdjustmentsForRange([EMP], '2026-05-01', '2026-05-31')).toHaveLength(1);
   });
 
   it('без согласованного выхода удалёнка пересчитывается в pending (UPDATE)', async () => {

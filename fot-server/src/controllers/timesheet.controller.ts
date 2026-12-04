@@ -17,6 +17,7 @@ import { exportTimesheetMass, exportTimesheetMassUnified } from './timesheet-mas
 import { exportTimesheetAssigned, exportTimesheetAssignedUnified, listAssignedEmployees, emailTimesheetAssigned, getDepartmentSupervisor, listBrigadeSupervisorEmployeeIds } from './timesheet-assigned-export.controller.js';
 import { exportTimesheetDepartmentUnified } from './timesheet-department-export.controller.js';
 import { generateWeekendMemo, getWeekendMemoPreview } from './timesheet-weekend-memo.controller.js';
+import { hasApprovedWorkRequestWithoutRow, listApprovedWorkRequestDaysWithoutRow } from '../services/approved-work-request.service.js';
 import { resolveSchedulesForPeriod, isWorkingDay, isHolidayOnWorkday, getEffectiveLateThreshold, getDayNormHours, getCorrectionCapHours, computeCappedFactHours, loadCalendarMonth, NON_WORKING_STATUSES } from '../services/schedule.service.js';
 import {
   getSelfHistoryLimitForUser,
@@ -815,6 +816,9 @@ async function loadWorkedSaturdaysForQuota(
  * excludeAdjustmentId — строка, которую вызывающий прямо сейчас переписывает (UPSERT/UPDATE).
  * Без исключения резолвер увидел бы её саму (в старой, ещё work-версии) как «основание» и
  * ошибочно выдал auto_approved.
+ *
+ * Строки work на дату нет вовсе (её сняла запись часов на весь день или сверка с ЗУП) —
+ * основание сама согласованная заявка work на эту дату (approved-work-request.service).
  */
 export async function hasApprovedWorkOnDate(
   employeeId: number,
@@ -832,7 +836,8 @@ export async function hasApprovedWorkOnDate(
       LIMIT 1`,
     [employeeId, workDate, excludeAdjustmentId],
   );
-  return rows.length > 0;
+  if (rows.length > 0) return true;
+  return hasApprovedWorkRequestWithoutRow(employeeId, workDate, exec);
 }
 
 /** Контекст квотной части резолвера: график и календарь уже загружены (см. precheck). */
@@ -1171,6 +1176,12 @@ export async function computeReapprovalTransitions(
     );
     for (const r of workRows) {
       approvedWorkKeys.add(rowKey(Number(r.employee_id), String(r.work_date).slice(0, 10)));
+    }
+    // Строки work на дату нет вовсе — согласованным выходом считается согласованная заявка
+    // (как в hasApprovedWorkOnDate).
+    const requestDays = await listApprovedWorkRequestDaysWithoutRow(employeeIds, startDate, endDate, exec);
+    for (const r of requestDays) {
+      approvedWorkKeys.add(rowKey(r.employee_id, r.work_date));
     }
   }
 
