@@ -3,7 +3,8 @@ import { Pool } from 'pg';
 
 /**
  * Согласованная заявка «Работа в выходной» без строки work — на НАСТОЯЩЕМ PostgreSQL: даты заявки
- * (selected_dates, у старых — диапазон) и «строки work на дату нет вовсе» проверяет только SQL.
+ * (selected_dates, у старых — диапазон), «строки work на дату нет вовсе» и «согласовал ответственный
+ * за выходные» (по сотруднику, иначе по отделу) проверяет только SQL.
  *
  * Запуск: FOT_TEST_PG_URL=postgres://... npx vitest run src/services/approved-work-request.pg.test.ts
  * Без переменной набор скипается. БД — пустая тестовая: срез таблиц пересоздаётся.
@@ -17,7 +18,16 @@ import {
 } from './approved-work-request.service.js';
 
 const SLICE_SQL = `
-DROP TABLE IF EXISTS attendance_adjustments, leave_requests CASCADE;
+DROP TABLE IF EXISTS attendance_adjustments, leave_requests, weekend_approval_assignments, user_profiles, employees CASCADE;
+CREATE TABLE employees (id integer PRIMARY KEY, org_department_id uuid);
+CREATE TABLE user_profiles (id uuid PRIMARY KEY, employee_id integer);
+CREATE TABLE weekend_approval_assignments (
+  id bigserial PRIMARY KEY,
+  responsible_employee_id integer NOT NULL,
+  target_department_id uuid,
+  target_employee_id integer,
+  is_active boolean NOT NULL DEFAULT true
+);
 CREATE TABLE leave_requests (
   id bigserial PRIMARY KEY,
   employee_id integer NOT NULL,
@@ -25,7 +35,8 @@ CREATE TABLE leave_requests (
   status text NOT NULL,
   start_date date NOT NULL,
   end_date date,
-  selected_dates date[]
+  selected_dates date[],
+  reviewer_id uuid
 );
 CREATE TABLE attendance_adjustments (
   id bigserial PRIMARY KEY,
@@ -40,6 +51,13 @@ CREATE TABLE attendance_adjustments (
 
 const EMP = 2394;
 const OTHER = 2507;
+const DEPT = 'd7f04fb9-5d99-4801-b0ee-9fee076cace6';
+const OTHER_DEPT = '27ffc623-042e-4290-a6da-42f652eeb8dd';
+/** Масеева (4) — ответственная за выходные отдела; Боюкян (351) — руководитель, не ответственный. */
+const RESPONSIBLE_USER = '44444444-4444-4444-4444-444444444444';
+const MANAGER_USER = '35135135-1351-3513-5135-135135135135';
+const RESPONSIBLE_EMP = 4;
+const MANAGER_EMP = 351;
 
 describeIf('approved-work-request (реальный PG)', () => {
   let pool: Pool;
@@ -50,12 +68,23 @@ describeIf('approved-work-request (реальный PG)', () => {
   });
 
   afterAll(async () => {
-    await pool?.query('DROP TABLE IF EXISTS attendance_adjustments, leave_requests CASCADE');
+    await pool?.query(
+      'DROP TABLE IF EXISTS attendance_adjustments, leave_requests, weekend_approval_assignments, user_profiles, employees CASCADE',
+    );
     await pool?.end();
   });
 
   beforeEach(async () => {
-    await pool.query('TRUNCATE attendance_adjustments, leave_requests RESTART IDENTITY');
+    await pool.query(
+      'TRUNCATE attendance_adjustments, leave_requests, weekend_approval_assignments, user_profiles, employees RESTART IDENTITY',
+    );
+    await pool.query(`INSERT INTO employees (id, org_department_id) VALUES ($1, $3), ($2, $3)`, [EMP, OTHER, DEPT]);
+    await pool.query(`INSERT INTO user_profiles (id, employee_id) VALUES ($1, $2), ($3, $4)`,
+      [RESPONSIBLE_USER, RESPONSIBLE_EMP, MANAGER_USER, MANAGER_EMP]);
+    await pool.query(
+      `INSERT INTO weekend_approval_assignments (responsible_employee_id, target_department_id) VALUES ($1, $2)`,
+      [RESPONSIBLE_EMP, DEPT],
+    );
   });
 
   const request = async (opts: {
@@ -65,12 +94,14 @@ describeIf('approved-work-request (реальный PG)', () => {
     start: string;
     end?: string | null;
     dates?: string[] | null;
+    reviewer?: string | null;
   }): Promise<void> => {
     await pool.query(
-      `INSERT INTO leave_requests (employee_id, request_type, status, start_date, end_date, selected_dates)
-       VALUES ($1, $2, $3, $4, $5, $6::date[])`,
+      `INSERT INTO leave_requests (employee_id, request_type, status, start_date, end_date, selected_dates, reviewer_id)
+       VALUES ($1, $2, $3, $4, $5, $6::date[], $7)`,
       [opts.employeeId ?? EMP, opts.requestType ?? 'work', opts.status ?? 'approved', opts.start,
-        opts.end === undefined ? opts.start : opts.end, opts.dates === undefined ? [opts.start] : opts.dates],
+        opts.end === undefined ? opts.start : opts.end, opts.dates === undefined ? [opts.start] : opts.dates,
+        opts.reviewer === undefined ? RESPONSIBLE_USER : opts.reviewer],
     );
   };
 
@@ -145,6 +176,36 @@ describeIf('approved-work-request (реальный PG)', () => {
     expect(await list([OTHER])).toEqual([]);
     expect(await list(null)).toEqual([{ employee_id: EMP, work_date: '2026-10-25' }]);
     expect(await list([])).toEqual([{ employee_id: EMP, work_date: '2026-10-25' }]);
+  });
+
+  it('заявку согласовал не ответственный за выходные (1-й этап) — не основание: день мог ждать 2-го этапа', async () => {
+    await request({ start: '2026-10-25', reviewer: MANAGER_USER });
+    await request({ start: '2026-10-26', reviewer: null });
+    expect(await has('2026-10-25')).toBe(false);
+    expect(await has('2026-10-26')).toBe(false);
+    expect(await list([EMP])).toEqual([]);
+  });
+
+  it('ответственный по сотруднику важнее ответственного по отделу; неактивное назначение не в счёт', async () => {
+    await request({ start: '2026-10-25' });
+    await pool.query(
+      `INSERT INTO weekend_approval_assignments (responsible_employee_id, target_employee_id) VALUES ($1, $2)`,
+      [MANAGER_EMP, EMP],
+    );
+    expect(await has('2026-10-25')).toBe(false);
+    await request({ start: '2026-10-24', reviewer: MANAGER_USER });
+    expect(await has('2026-10-24')).toBe(true);
+
+    await pool.query(`UPDATE weekend_approval_assignments SET is_active = false WHERE target_employee_id = $1`, [EMP]);
+    expect(await has('2026-10-25')).toBe(true);
+    expect(await has('2026-10-24')).toBe(false);
+  });
+
+  it('у сотрудника нет ответственного за выходные — не основание', async () => {
+    await pool.query(`UPDATE employees SET org_department_id = $2 WHERE id = $1`, [EMP, OTHER_DEPT]);
+    await request({ start: '2026-10-25' });
+    expect(await has('2026-10-25')).toBe(false);
+    expect(await list([EMP])).toEqual([]);
   });
 
   it('две согласованные заявки на один день — одна дата в пересчёте', async () => {

@@ -818,7 +818,8 @@ async function loadWorkedSaturdaysForQuota(
  * ошибочно выдал auto_approved.
  *
  * Строки work на дату нет вовсе (её сняла запись часов на весь день или сверка с ЗУП) —
- * основание сама согласованная заявка work на эту дату (approved-work-request.service).
+ * основание сама заявка work на эту дату, если её согласовал ответственный за выходные
+ * сотрудника (approved-work-request.service).
  */
 export async function hasApprovedWorkOnDate(
   employeeId: number,
@@ -1177,8 +1178,8 @@ export async function computeReapprovalTransitions(
     for (const r of workRows) {
       approvedWorkKeys.add(rowKey(Number(r.employee_id), String(r.work_date).slice(0, 10)));
     }
-    // Строки work на дату нет вовсе — согласованным выходом считается согласованная заявка
-    // (как в hasApprovedWorkOnDate).
+    // Строки work на дату нет вовсе — согласованным выходом считается заявка, согласованная
+    // ответственным за выходные (как в hasApprovedWorkOnDate).
     const requestDays = await listApprovedWorkRequestDaysWithoutRow(employeeIds, startDate, endDate, exec);
     for (const r of requestDays) {
       approvedWorkKeys.add(rowKey(r.employee_id, r.work_date));

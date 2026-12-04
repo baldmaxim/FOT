@@ -15,10 +15,12 @@
 --                payslip in the personal cabinet says "not ready yet".
 --
 -- The portal rule: an edit of a weekend day with an approved request is counted at once
--- (auto_approved). This file sets exactly that on 1146670. Only approval_status and updated_at
+-- (auto_approved). Request 11098 was approved by Maseeva herself, the weekend responsible of the
+-- department, so no second stage was due. This file sets exactly that on 1146670. Only approval_status and updated_at
 -- change; hours, object, reason and authors stay. metadata.weekend_request_fix keeps the previous
 -- status and updated_at for the rollback. One audit_logs row (UPDATE_TIMESHEET_ENTRY).
--- The server fix of the same commit makes the portal do this by itself next time.
+-- The server fix makes the portal do this by itself next time (request approved by the weekend
+-- responsible, its 'work' row gone).
 --
 -- Nothing else is touched: approval 2801 stays 'submitted'; HR approves it in the portal after
 -- COMMIT (approval rebuilds the timesheet version itself). The portal sends HR the notification

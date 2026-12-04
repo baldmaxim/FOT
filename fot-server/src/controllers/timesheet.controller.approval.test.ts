@@ -317,7 +317,7 @@ describe('resolveAdjustmentApprovalStatus — поверх согласован�
     expect(await resolveAdjustmentApprovalStatus(EMP, '2026-05-09', 'manual', 8, false, 999)).toBe('auto_approved');
   });
 
-  it('строку work сняли (сверка с ЗУП), заявка work согласована → правка auto_approved (кейс Пашаевой)', async () => {
+  it('строку work сняли (сверка с ЗУП), заявку согласовала ответственная → правка auto_approved (кейс Пашаевой)', async () => {
     mockResolve({ approvedWork: false, approvedRequest: true, worked: ['2026-05-02', '2026-05-09'] });
     expect(await resolveAdjustmentApprovalStatus(EMP, '2026-05-17', 'manual', 8)).toBe('auto_approved');
     expect(await resolveAdjustmentApprovalStatus(EMP, '2026-05-17', 'remote')).toBe('auto_approved');
