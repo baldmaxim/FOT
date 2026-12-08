@@ -17,6 +17,7 @@ describe('startMonthOptions', () => {
 
   it('строку править нельзя (уволен, отдел неактивен) — null; январь — прошлый месяц в прошлом году', () => {
     expect(startMonthOptions('2026-12-01', '2026-12', false)).toBeNull();
+    expect(startMonthOptions(null, '2026-12')).toBeNull();
     expect(startMonthOptions('2027-01-01', '2027-01')).toEqual(['2026-12', '2027-01']);
   });
 });

@@ -40,14 +40,11 @@ export const TimesheetOfficeStartSelect: FC<ITimesheetOfficeStartSelectProps> = 
     <select
       className={`sc-schedule-filter ${styles.startSelect}`}
       value={value ?? ''}
-      onChange={event => {
-        if (event.target.value) onChange(event.target.value);
-      }}
+      onChange={event => onChange(event.target.value)}
       disabled={disabled}
       aria-label={`Начало: ${subject}`}
       title={value ? `С ${formatPeriodMonth(value).toLowerCase()}` : undefined}
     >
-      {!value && <option value="" disabled>с …</option>}
       {options.map(month => <option key={month} value={month}>с {shortPeriodMonth(month)}</option>)}
     </select>
   );

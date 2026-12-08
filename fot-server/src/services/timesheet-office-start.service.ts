@@ -236,10 +236,12 @@ async function employeeStart(
       FOR UPDATE`,
     [employeeId],
   )).rows[0] ?? null;
-  if (period && period.valid_from < previous) throw closedMonthError();
-  if (period?.valid_from === from) return { result: NOOP, changedIds: [] };
+  // Без строки периода начало неизвестно: откат прошлого месяца мог бы снять настоящее назначение.
+  if (!period) throw new TimesheetOfficeError(409, 'TIMESHEET_OFFICE_CHANGED', 'У назначения нет периода — обновите окно', [employeeId]);
+  if (period.valid_from < previous) throw closedMonthError();
+  if (period.valid_from === from) return { result: NOOP, changedIds: [] };
   context.guardPrevious();
-  if (period) assertPeriodFits(period, from);
+  assertPeriodFits(period, from);
 
   const audit: IOfficeAuditEntry[] = [];
   let changedIds: number[] = [];
@@ -275,14 +277,10 @@ async function employeeStart(
     audit.push(...reverted.audit);
   }
 
-  const after = { valid_from: from, valid_to: period?.valid_to ?? null };
+  const after = { valid_from: from, valid_to: period.valid_to };
   await client.query(
-    `INSERT INTO timesheet_window_pin_periods AS p (employee_id, valid_from, valid_to)
-     VALUES ($1::int, $2::date, $3::date)
-     ON CONFLICT (employee_id) DO UPDATE
-       SET valid_from = EXCLUDED.valid_from,
-           updated_at = now()`,
-    [employeeId, after.valid_from, after.valid_to],
+    'UPDATE timesheet_window_pin_periods SET valid_from = $2::date, updated_at = now() WHERE employee_id = $1::int',
+    [employeeId, from],
   );
   audit.push(periodAudit('employee', { id: String(employeeId), before: period, after }, locked.full_name));
   await writeOfficeAudit(client, audit, { req, userId: req.user.id });

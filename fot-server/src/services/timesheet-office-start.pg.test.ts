@@ -51,9 +51,10 @@ vi.mock('./employee-timesheet-object.service.js', async importOriginal => ({
 }));
 vi.mock('./attendance.service.js', () => ({ loadAttendanceAdjustments: vi.fn() }));
 vi.mock('./timesheet-object.service.js', () => ({ buildObjectAttendanceData: vi.fn() }));
+const scope = vi.hoisted(() => ({ employee: vi.fn(async () => true) }));
 vi.mock('./data-scope.service.js', () => ({
   canWriteDepartmentInScope: vi.fn(async () => true),
-  canWriteEmployeeInScope: vi.fn(async () => true),
+  canWriteEmployeeInScope: scope.employee,
   resolveAccessibleDepartmentIds: vi.fn(async () => 'all'),
   resolveWritableScopedDepartmentIds: vi.fn(async (_req: unknown, ids: string[] = []) => ids),
 }));
@@ -240,6 +241,7 @@ describe.skipIf(!PG_URL)('правка начала в «Назначено» (�
   beforeEach(async () => {
     await q(`TRUNCATE employee_schedule_timesheet_periods, timesheet_approval_employees, timesheet_approvals,
              employee_timesheet_object_months, timesheet_office_departments, timesheet_window_pin_periods, audit_logs`);
+    await q('DELETE FROM user_profiles WHERE employee_id IS NOT NULL');
     await q('DELETE FROM employees');
     await q(`UPDATE timesheet_object_auto_state
                 SET enabled = true, frozen_month = $1::date, objects_rebuilt_month = $1::date, applied_date = NULL`, [previous]);
@@ -349,6 +351,46 @@ describe.skipIf(!PG_URL)('правка начала в «Назначено» (�
       await expect(updateTimesheetOfficeStart(req, { kind: 'employee', id: 413, from: ym(nextMonthStart(current)) }, now))
         .rejects.toMatchObject({ status: 400 });
       expect(await auditCount()).toBe(0);
+    });
+
+    it('назначение без строки периода — 409: начало неизвестно, прошлый месяц не трогается', async () => {
+      await pin(418, D_OWN, null, previous);
+      await freeze(418, previous, 'current_activity', null, true);
+      await q('DELETE FROM timesheet_window_pin_periods WHERE employee_id = 418');
+      await expect(updateTimesheetOfficeStart(req, { kind: 'employee', id: 418, from: ym(current) }, now))
+        .rejects.toMatchObject({ status: 409, code: 'TIMESHEET_OFFICE_CHANGED' });
+      expect(await frozen(previous, [418])).toEqual([
+        { employee_id: 418, mode: 'current_activity', object_id: null, set_by: null, author: U_HR },
+      ]);
+      expect(await auditCount()).toBe(0);
+    });
+
+    it('вне доступа — 403 до записи', async () => {
+      await pin(415, D_OWN, null, current);
+      await freeze(415, previous, 'object', DOM);
+      scope.employee.mockResolvedValueOnce(false);
+      await expect(updateTimesheetOfficeStart(req, { kind: 'employee', id: 415, from: ym(previous) }, now))
+        .rejects.toMatchObject({ status: 403, code: 'TIMESHEET_OFFICE_FORBIDDEN' });
+      expect(await pinFrom(415)).toBe(current);
+      expect(await auditCount()).toBe(0);
+    });
+
+    it('рабочий: позже — прошлый месяц «По СКУД», как ночью; обратно раньше — 409 (закрытый месяц рабочему не переписывается)', async () => {
+      await q(`INSERT INTO system_roles (id, code, name) VALUES ('00000000-0000-0000-0000-0000000000e1', 'worker', 'Рабочий')
+               ON CONFLICT (id) DO NOTHING`);
+      await pin(417, D_OWN, null, previous);
+      await q(`INSERT INTO user_profiles (id, full_name, employee_id, system_role_id)
+               VALUES ('00000000-0000-0000-0000-00000000b417', 'Рабочий', 417, '00000000-0000-0000-0000-0000000000e1')`);
+      await freeze(417, previous, 'current_activity', null, true);
+      hours.byEmployee.set(417, [{ value: ZIL, label: 'ЖК Зил', objectId: ZIL, hours: 120 }]);
+
+      await updateTimesheetOfficeStart(req, { kind: 'employee', id: 417, from: ym(current) }, now);
+      expect(await frozen(previous, [417])).toEqual([
+        { employee_id: 417, mode: 'skud', object_id: null, set_by: 'auto', author: null },
+      ]);
+      await expect(updateTimesheetOfficeStart(req, { kind: 'employee', id: 417, from: ym(previous) }, now))
+        .rejects.toMatchObject({ status: 409 });
+      expect(await pinFrom(417)).toBe(current);
     });
   });
 

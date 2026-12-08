@@ -10,12 +10,12 @@ import { formatPeriodMonth, periodFromOptions, shortPeriodMonth } from './timesh
 
 /**
  * Варианты месяца «с …»: прошлый и текущий. null — начало раньше прошлого месяца (месяц
- * закрыт, только «Снять») или строку править нельзя.
+ * закрыт, только «Снять»), периода нет (начало неизвестно) или строку править нельзя.
  */
 export const startMonthOptions = (stored: string | null, current: string, editable = true): string[] | null => {
-  if (!editable) return null;
+  if (!editable || stored === null) return null;
   const options = periodFromOptions(current);
-  return stored !== null && stored < options[0] ? null : options;
+  return stored < options[0] ? null : options;
 };
 
 /** Последний день месяца YYYY-MM. */
