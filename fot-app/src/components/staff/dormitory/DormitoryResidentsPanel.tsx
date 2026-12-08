@@ -11,6 +11,7 @@ import {
 import { formatDate } from '../../../utils/formatMoney';
 import { housingPeriodLabel, mergeMonthResidents } from '../../../utils/housingMonths';
 import {
+  archiveMoveNote,
   buildDormitoryArchiveExport,
   buildDormitoryResidentsExport,
   closedInAnyMonth,
@@ -43,7 +44,8 @@ interface IDormitoryResidentsPanelProps {
 
 type Editor =
   | { mode: 'add' }
-  | { mode: 'edit'; stay: IDormitoryResident }
+  // archived — открыта из «Архива»: без «Переселить» (уже выехал), после сохранения — куда ушла строка.
+  | { mode: 'edit'; stay: IDormitoryResident; archived: boolean }
   | { mode: 'move'; stay: IDormitoryResident }
   | null;
 
@@ -66,11 +68,14 @@ const sameAddress = (a: string | null, b: string): boolean => (a ?? '').trim().t
  * «Общежитие»), поиск по ФИО — по всем; №, Подразделение организации, Сотрудник (ссылка на карточку), Дата въезда,
  * Дата выезда, Паспорт (полный — с правкой «Реквизитов» или «Проживания»), Крайний проход (до конца месяца), Крайний проход на объекте,
  * Начальник участка, Комментарий; ширина столбцов — как в Excel. «Архив» (24.11.2026, было «История» — все
- * закончившиеся) — выехавшие в выбранных месяцах, с комментарием. «История взысканий» (миграция 378) — отдельный список
+ * закончившиеся) — выехавшие в выбранных месяцах, с комментарием; с правом правки (08.12.2026) — клик по строке и ✎
+ * (даты, общежитие, комментарий; без «Переселить»), 🗑; запись ушла из архива — тост, где она теперь.
+ * «История взысканий» (миграция 378) — отдельный список
  * и «Чёрный список» пропусков. «Справочник» — справочник общежитий (миграция 377): при заселении и переселении
  * общежитие выбирают из него. С правом правки — «Заселить» (с комментарием и предупреждением о взысканиях), клик по
  * строке и ✎ (даты, выезд, комментарий, «Переселить в другое общежитие…»), 🗑 — ошибочная запись. Уволенные подсвечены, галочка
- * «Уволенные» в фильтре «Сотрудника» их скрывает. Режим, общежитие, поиск и фильтры переживают уход в карточку.
+ * «Уволенные» в фильтре «Сотрудника» их скрывает, «Только уволенные» (08.12.2026) оставляет только их. Режим, общежитие,
+ * поиск и фильтры переживают уход в карточку.
  */
 export const DormitoryResidentsPanel: FC<IDormitoryResidentsPanelProps> = ({
   canEdit, addresses, months, cardBackPath, onChanged,
@@ -125,6 +130,7 @@ export const DormitoryResidentsPanel: FC<IDormitoryResidentsPanelProps> = ({
   const title = place === ALL ? 'Общежития' : place;
   const columns = useMemo(() => (archive ? DORMITORY_ARCHIVE_COLUMNS : dormitoryResidentColumns(withPlace)), [archive, withPlace]);
   const toggleMode = (next: ResidentsMode) => setMode(prev => (prev === next ? 'current' : next));
+  const openEditor = (resident: IDormitoryResident) => setEditor({ mode: 'edit', stay: resident, archived: archive });
 
   const remove = async (resident: IDormitoryResident) => {
     if (busyId !== null) return;
@@ -202,10 +208,11 @@ export const DormitoryResidentsPanel: FC<IDormitoryResidentsPanelProps> = ({
           sendExport={dormitoryService.exportTable}
           onAdd={canEdit && !archive ? () => setEditor({ mode: 'add' }) : undefined}
           addLabel="Заселить"
-          onEdit={canEdit && !archive ? resident => setEditor({ mode: 'edit', stay: resident }) : undefined}
+          // ✎, клик по строке и 🗑 — и в «Архиве» (08.12.2026); «Заселить» — только в списке месяца.
+          onEdit={canEdit ? openEditor : undefined}
           // Клик по строке — то же окно, что ✎ (26.11.2026, как «Компенсация аренды»).
-          onRowClick={canEdit && !archive ? resident => setEditor({ mode: 'edit', stay: resident }) : undefined}
-          onDelete={canEdit && !archive ? resident => { void remove(resident); } : undefined}
+          onRowClick={canEdit ? openEditor : undefined}
+          onDelete={canEdit ? resident => { void remove(resident); } : undefined}
           busyKey={busyId}
           rowTone={resident => dismissedTone(resident, today)}
         />
@@ -227,10 +234,17 @@ export const DormitoryResidentsPanel: FC<IDormitoryResidentsPanelProps> = ({
           stay={editor.stay}
           addresses={addresses}
           withComment
-          onMove={() => setEditor({ mode: 'move', stay: editor.stay })}
-          moveLabel="Переселить в другое общежитие…"
+          // Из «Архива» — без «Переселить»: сотрудник уже выехал.
+          {...(editor.archived ? {} : {
+            onMove: () => setEditor({ mode: 'move', stay: editor.stay }),
+            moveLabel: 'Переселить в другое общежитие…',
+          })}
           onClose={() => setEditor(prev => (prev?.mode === 'edit' ? null : prev))}
-          onSaved={onChanged}
+          onSaved={saved => {
+            onChanged();
+            const note = editor.archived ? archiveMoveNote(saved, months, today) : null;
+            if (note) toast.info(note);
+          }}
         />
       )}
       {editor?.mode === 'move' && (

@@ -24,6 +24,7 @@ import {
   type ITableView,
 } from '../../../utils/tableView';
 import { autofitColumnWidth, clampColumnWidth, COLUMN_WIDTH_STEP, type ColumnWidths } from '../../../utils/columnWidths';
+import { isDismissedFilterActive, type IDismissedFilter } from '../../../utils/dismissedFilter';
 import styles from './RegistryTable.module.css';
 
 /** Подпись заголовка: 12px, 600, ПРОПИСНЫЕ, letter-spacing 0.04em (RegistryTable.module.css). */
@@ -36,7 +37,7 @@ const HEADER_MEASURE_SLACK = 4;
 const TOUCH_QUERY = '(max-width: 768px)';
 /** Ширина столбца тянется только мышью: на сенсоре жест прокручивает таблицу. */
 const FINE_POINTER_QUERY = '(pointer: fine)';
-/** Ключ столбца сотрудника — у его фильтра галочка «Уволенные». */
+/** Ключ столбца сотрудника — у его фильтра галочки «Уволенные» и «Только уволенные». */
 const EMPLOYEE_COLUMN_KEY = 'full_name';
 
 const NO_WIDTHS: ColumnWidths = {};
@@ -106,8 +107,10 @@ export interface IRegistryTableProps<Row> {
    * тексту, ← / → и Enter на ручке.
    */
   onColumnWidth?: (columnKey: string, width: number) => void;
-  /** Передана — галочка «Уволенные» в фильтре столбца «Сотрудник» (снята — воронка подсвечена). */
-  employeeToggle?: { label: string; checked: boolean; onApply: (checked: boolean) => void };
+  /**
+   * Передан — галочки «Уволенные» и «Только уволенные» в фильтре столбца «Сотрудник» (не «все» — воронка подсвечена).
+   */
+  dismissedFilter?: IDismissedFilter & { onApply: (next: IDismissedFilter) => void };
   /** «—» и пустые — первыми в списке фильтра столбца («Проживание»: сначала «—», затем даты). */
   emptyFilterFirst?: boolean;
 }
@@ -121,7 +124,7 @@ export interface IRegistryTableProps<Row> {
 export const RegistryTable = <Row,>({
   columns, rows, sizeRows = rows, visibleRows, view, onViewChange, loading, label, rowKey, rowLabel,
   onEdit, onDelete, deleteLabel = 'Удалить', canEditRow, canDeleteRow, busyKey = null, raisedFilters = false, onFilterOpenChange,
-  onRowClick, footer = null, groupRows, cellRenderers, rowTone, headerLeads, columnWidths = NO_WIDTHS, onColumnWidth, employeeToggle,
+  onRowClick, footer = null, groupRows, cellRenderers, rowTone, headerLeads, columnWidths = NO_WIDTHS, onColumnWidth, dismissedFilter,
   emptyFilterFirst = false,
 }: IRegistryTableProps<Row>): ReactElement => {
   const [filterFor, setFilterFor] = useState<{ key: string; anchor: HTMLElement } | null>(null);
@@ -290,7 +293,8 @@ export const RegistryTable = <Row,>({
                 onSort={key => onViewChange(toggleSort(view, key))}
                 onOpenFilter={(key, anchor) => setFilterFor({ key, anchor })}
                 filterActive={isColumnFiltered(view, column.key)
-                  || (column.key === EMPLOYEE_COLUMN_KEY && employeeToggle !== undefined && !employeeToggle.checked)}
+                  || (column.key === EMPLOYEE_COLUMN_KEY && dismissedFilter !== undefined
+                    && isDismissedFilterActive(dismissedFilter))}
               />
             ))}
             {withActions && <th aria-label="Действия" />}
@@ -427,7 +431,7 @@ export const RegistryTable = <Row,>({
           onApply={values => onViewChange(setColumnFilter(view, filterColumn.key, values))}
           onClose={() => setFilterFor(null)}
           raised={raisedFilters}
-          {...(filterColumn.key === EMPLOYEE_COLUMN_KEY && employeeToggle ? { toggle: employeeToggle } : {})}
+          {...(filterColumn.key === EMPLOYEE_COLUMN_KEY && dismissedFilter ? { dismissed: dismissedFilter } : {})}
         />
       )}
     </div>

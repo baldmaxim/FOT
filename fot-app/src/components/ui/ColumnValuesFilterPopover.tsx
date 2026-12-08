@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type CSSProperties, type FC } from 'react
 import { createPortal } from 'react-dom';
 
 import { useOverlayDismiss } from '../../hooks/useOverlayDismiss';
+import { DISMISSED_FILTER_DEFAULT, type IDismissedFilter } from '../../utils/dismissedFilter';
 import styles from './ColumnValuesFilterPopover.module.css';
 
 const POPOVER_WIDTH = 320;
@@ -26,10 +27,10 @@ interface IColumnValuesFilterPopoverProps {
   /** Таблица внутри модального окна: подложка и окно фильтра — над ним. */
   raised?: boolean;
   /**
-   * Галочка над списком («Уволенные» у столбца «Сотрудник» «Проживания»): применяется вместе с «Применить»,
-   * «Сбросить» её включает.
+   * Галочки над списком у столбца «Сотрудник» «Проживания»: «Уволенные» и «Только уволенные» (отмечена — «Уволенные»
+   * включена и заблокирована). Применяются вместе с «Применить», «Сбросить» возвращает «все».
    */
-  toggle?: { label: string; checked: boolean; onApply: (checked: boolean) => void };
+  dismissed?: IDismissedFilter & { onApply: (next: IDismissedFilter) => void };
 }
 
 /**
@@ -37,10 +38,11 @@ interface IColumnValuesFilterPopoverProps {
  * серверу: все строки таблицы уже на клиенте. Применяется только по «Применить».
  */
 export const ColumnValuesFilterPopover: FC<IColumnValuesFilterPopoverProps> = ({
-  label, options, selected: initialSelected, anchor, onApply, onClose, raised = false, toggle,
+  label, options, selected: initialSelected, anchor, onApply, onClose, raised = false, dismissed,
 }) => {
   const [selected, setSelected] = useState<string[]>(initialSelected);
-  const [toggleChecked, setToggleChecked] = useState(toggle?.checked ?? true);
+  const [showDismissed, setShowDismissed] = useState(dismissed?.show ?? DISMISSED_FILTER_DEFAULT.show);
+  const [onlyDismissed, setOnlyDismissed] = useState(dismissed?.only ?? DISMISSED_FILTER_DEFAULT.only);
   const [search, setSearch] = useState('');
   const dismiss = useOverlayDismiss(onClose);
 
@@ -75,12 +77,12 @@ export const ColumnValuesFilterPopover: FC<IColumnValuesFilterPopoverProps> = ({
 
   const apply = () => {
     onApply(selected.length > 0 ? selected : null);
-    toggle?.onApply(toggleChecked);
+    dismissed?.onApply({ show: showDismissed || onlyDismissed, only: onlyDismissed });
     onClose();
   };
   const reset = () => {
     onApply(null);
-    toggle?.onApply(true);
+    dismissed?.onApply(DISMISSED_FILTER_DEFAULT);
     onClose();
   };
 
@@ -95,11 +97,23 @@ export const ColumnValuesFilterPopover: FC<IColumnValuesFilterPopoverProps> = ({
         aria-label={`Фильтр: ${label}`}
       >
         <div className={styles.title}>{label}</div>
-        {toggle && (
-          <label className={`${styles.option} ${styles.toggle}`}>
-            <input type="checkbox" checked={toggleChecked} onChange={event => setToggleChecked(event.target.checked)} />
-            <span className={styles.optionLabel}>{toggle.label}</span>
-          </label>
+        {dismissed && (
+          <>
+            {/* «Только уволенные» включает «Уволенные»: снять её, не сняв вторую, нельзя. */}
+            <label className={`${styles.option} ${styles.toggle}${onlyDismissed ? ` ${styles.toggleLocked}` : ''}`}>
+              <input
+                type="checkbox"
+                checked={showDismissed || onlyDismissed}
+                disabled={onlyDismissed}
+                onChange={event => setShowDismissed(event.target.checked)}
+              />
+              <span className={styles.optionLabel}>Уволенные</span>
+            </label>
+            <label className={`${styles.option} ${styles.toggle}`}>
+              <input type="checkbox" checked={onlyDismissed} onChange={event => setOnlyDismissed(event.target.checked)} />
+              <span className={styles.optionLabel}>Только уволенные</span>
+            </label>
+          </>
         )}
         <input
           className={styles.input}

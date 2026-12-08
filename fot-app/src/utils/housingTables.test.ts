@@ -4,6 +4,7 @@ import type { ICompensationMonthRow, IDormitoryStay } from '../services/dormitor
 import {
   APARTMENT_ARCHIVE_COLUMNS,
   apartmentTitle,
+  archiveMoveNote,
   buildCompensationExport,
   closedInAnyMonth,
   closedInMonth,
@@ -276,5 +277,28 @@ describe('справочник общежитий (377)', () => {
     expect(texts(svobody)[3]).toMatch(/^550,00/);
     expect(texts({ id: 1, address: 'Общ. База Мытищи', doc_date: null, doc_number: null, place_price: null }))
       .toEqual(['—', '—', 'Общ. База Мытищи', '—']);
+  });
+});
+
+describe('«Общежитие»: правка из «Архива» (08.12.2026)', () => {
+  const today = '2026-12-08';
+
+  it('осталась в архиве выбранных месяцев — без подсказки', () => {
+    expect(archiveMoveNote({ check_out: '2026-12-03' }, ['2026-12'], today)).toBeNull();
+    expect(archiveMoveNote({ check_out: '2026-12-08' }, ['2026-12'], today)).toBeNull();
+    expect(archiveMoveNote({ check_out: '2026-11-28' }, ['2026-11', '2026-12'], today)).toBeNull();
+  });
+
+  it('выезд снят или ещё не наступил — запись в списке «Общежития»', () => {
+    expect(archiveMoveNote({ check_out: null }, ['2026-12'], today)).toBe('Дата выезда снята — запись в списке «Общежития»');
+    expect(archiveMoveNote({ check_out: '2026-12-15' }, ['2026-12'], today))
+      .toBe('Выезд 15.12.2026 ещё не наступил — запись в списке «Общежития»');
+  });
+
+  it('выезд в другом месяце — архив месяца выезда (месяц не называется)', () => {
+    expect(archiveMoveNote({ check_out: '2026-11-28' }, ['2026-12'], today))
+      .toBe('Выезд 28.11.2026 — запись теперь в архиве месяца выезда');
+    expect(archiveMoveNote({ check_out: '2026-08-31' }, ['2026-12'], today))
+      .toBe('Выезд 31.08.2026 — запись теперь в архиве месяца выезда');
   });
 });

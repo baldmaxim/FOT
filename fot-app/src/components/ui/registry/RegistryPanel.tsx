@@ -4,6 +4,7 @@ import { Download, UserPlus, type LucideIcon } from 'lucide-react';
 import { useColumnWidths } from '../../../hooks/useColumnWidths';
 import { useSessionState } from '../../../hooks/useSessionState';
 import { useSnapshotExport } from '../../../hooks/useSnapshotExport';
+import { DISMISSED_FILTER_DEFAULT, filterByDismissed, type IDismissedFilter } from '../../../utils/dismissedFilter';
 import { searchRowsByFio } from '../../../utils/fioSearch';
 import {
   applyTableView, matchesNameSearch, parseTableView, type IRegistryColumn, type ITableExportSnapshot, type ITableView,
@@ -15,19 +16,25 @@ import styles from './RegistryPanel.module.css';
 
 const DEFAULT_VIEW: ITableView = { sort: 'full_name', dir: 'asc', filters: {} };
 
-/** Что переживает уход в карточку сотрудника (viewKey): сортировка, фильтры столбцов, поиск, галочка «Уволенные». */
+/**
+ * Что переживает уход в карточку сотрудника (viewKey): сортировка, фильтры столбцов, поиск, галочки «Уволенные» и
+ * «Только уволенные».
+ */
 interface IRegistryPanelState {
   view: ITableView;
   search: string;
   showDismissed: boolean;
+  onlyDismissed: boolean;
 }
 
+/** Сохранённое до «Только уволенные» (08.12.2026) — без onlyDismissed: читается как «не только уволенные». */
 const parsePanelState = (raw: unknown): IRegistryPanelState | null => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const { view, search, showDismissed } = raw as Record<string, unknown>;
+  const { view, search, showDismissed, onlyDismissed = false } = raw as Record<string, unknown>;
   const parsedView = parseTableView(view);
   if (!parsedView || typeof search !== 'string' || typeof showDismissed !== 'boolean') return null;
-  return { view: parsedView, search, showDismissed };
+  if (typeof onlyDismissed !== 'boolean') return null;
+  return { view: parsedView, search, showDismissed, onlyDismissed };
 };
 
 /** Итог видимых строк: текст в строке «Итого» таблицы и значения той же строки в xlsx (ключ — столбец). */
@@ -57,7 +64,7 @@ export interface IRegistryMonths {
 interface IRegistryPanelProps<Row, Snapshot = ITableExportSnapshot>
   extends Omit<
     IRegistryTableProps<Row>,
-    'rows' | 'visibleRows' | 'view' | 'onViewChange' | 'loading' | 'footer' | 'columnWidths' | 'onColumnWidth' | 'employeeToggle'
+    'rows' | 'visibleRows' | 'view' | 'onViewChange' | 'loading' | 'footer' | 'columnWidths' | 'onColumnWidth' | 'dismissedFilter'
   > {
   /** undefined — ещё не загружены. */
   rows: Row[] | undefined;
@@ -91,7 +98,10 @@ interface IRegistryPanelProps<Row, Snapshot = ITableExportSnapshot>
    * запоминается в localStorage по этому ключу («Проживание»). Не передан — ширины подгоняет таблица.
    */
   columnWidthsKey?: string;
-  /** Передан — в фильтре столбца «Сотрудник» галочка «Уволенные» (по умолчанию показаны): уволен ли сотрудник строки. */
+  /**
+   * Передан — в фильтре столбца «Сотрудник» галочки «Уволенные» (по умолчанию показаны) и «Только уволенные»: уволен
+   * ли сотрудник строки.
+   */
   isDismissed?: (row: Row) => boolean;
   /**
    * Передан — сортировка, фильтры столбцов, поиск и «Уволенные» хранятся в sessionStorage по этому ключу (у каждой
@@ -114,25 +124,28 @@ export const RegistryPanel = <Row, Snapshot = ITableExportSnapshot>({
   const { widths: columnWidths, setWidth: setColumnWidth } = useColumnWidths(columnWidthsKey);
   const [panelState, setPanelState] = useSessionState<IRegistryPanelState>(
     viewKey ? `registry-view:${viewKey}` : null,
-    () => ({ view: initialView, search: '', showDismissed: true }),
+    () => ({
+      view: initialView, search: '', showDismissed: DISMISSED_FILTER_DEFAULT.show, onlyDismissed: DISMISSED_FILTER_DEFAULT.only,
+    }),
     { parse: parsePanelState },
   );
-  const { view, search, showDismissed } = panelState;
+  const { view, search, showDismissed, onlyDismissed } = panelState;
   const setSearch = useCallback((next: string) => setPanelState(prev => ({ ...prev, search: next })), [setPanelState]);
   const setView = useCallback((next: ITableView) => setPanelState(prev => ({ ...prev, view: next })), [setPanelState]);
-  const setShowDismissed = useCallback(
-    (next: boolean) => setPanelState(prev => ({ ...prev, showDismissed: next })),
+  const setDismissedFilter = useCallback(
+    (next: IDismissedFilter) => setPanelState(prev => ({ ...prev, showDismissed: next.show, onlyDismissed: next.only })),
     [setPanelState],
   );
   // Итог считается из тех же строк, что уходят в снимок, — экран и xlsx не расходятся.
   const buildSnapshot = (exported: ReadonlyArray<Row>) => buildExport(exported, totals?.(exported)?.export);
   const { exporting, exportRows } = useSnapshotExport(buildSnapshot, sendExport);
 
-  // Все строки — для ширин столбцов (не прыгают); без уволенных, если их скрыли, — для поиска, фильтров и итога.
+  // Все строки — для ширин столбцов (не прыгают); по галочкам «Уволенные» / «Только уволенные» — для поиска, фильтров,
+  // итога и «Экспорта».
   const sizeRows = useMemo(() => rows ?? [], [rows]);
   const allRows = useMemo(
-    () => (isDismissed && !showDismissed ? sizeRows.filter(row => !isDismissed(row)) : sizeRows),
-    [isDismissed, showDismissed, sizeRows],
+    () => filterByDismissed(sizeRows, isDismissed, { show: showDismissed, only: onlyDismissed }),
+    [isDismissed, showDismissed, onlyDismissed, sizeRows],
   );
   const searchRows = useCallback((list: ReadonlyArray<Row>, listColumns: ReadonlyArray<IRegistryColumn<Row>>) => {
     const finalize = (found: Row[]) => applyTableView(found, listColumns, view);
@@ -200,8 +213,8 @@ export const RegistryPanel = <Row, Snapshot = ITableExportSnapshot>({
           {...tableProps}
           columnWidths={columnWidths}
           onColumnWidth={setColumnWidth}
-          employeeToggle={isDismissed
-            ? { label: 'Уволенные', checked: showDismissed, onApply: setShowDismissed }
+          dismissedFilter={isDismissed
+            ? { show: showDismissed, only: onlyDismissed, onApply: setDismissedFilter }
             : undefined}
           rows={searchedRows}
           sizeRows={sizeRows}

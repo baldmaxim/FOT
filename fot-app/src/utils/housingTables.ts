@@ -87,6 +87,21 @@ export const closedInAnyMonth = (
   today: string,
 ): boolean => months.some(month => closedInMonth(stay, month, today));
 
+/**
+ * Правка записи из «Архива» «Общежития» (08.12.2026): запись больше не в архиве выбранных месяцев — куда она ушла
+ * (строка пропадает из таблицы); осталась в архиве — null. Месяц выезда не называется: он может быть вне выбора.
+ */
+export const archiveMoveNote = (
+  stay: Pick<IDormitoryStay, 'check_out'>,
+  months: ReadonlyArray<string>,
+  today: string,
+): string | null => {
+  if (closedInAnyMonth(stay, months, today)) return null;
+  if (stay.check_out === null) return 'Дата выезда снята — запись в списке «Общежития»';
+  if (stay.check_out > today) return `Выезд ${formatDate(stay.check_out)} ещё не наступил — запись в списке «Общежития»`;
+  return `Выезд ${formatDate(stay.check_out)} — запись теперь в архиве месяца выезда`;
+};
+
 /** Вкладки «Проживания». */
 export type HousingTab = 'apartment' | 'dormitory' | 'compensation';
 

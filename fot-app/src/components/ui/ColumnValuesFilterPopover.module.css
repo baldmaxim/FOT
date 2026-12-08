@@ -102,11 +102,15 @@
   accent-color: var(--primary);
 }
 
-/* Галочка над списком («Уволенные»): тап-цель 44px на телефоне. */
+/* Галочки над списком («Уволенные», «Только уволенные»): тап-цель 44px на телефоне. */
 .toggle { min-height: 44px; margin: 0 -4px; font-weight: 500; }
 @media (min-width: 769px) {
   .toggle { min-height: 32px; }
 }
+/* «Уволенные» включена «Только уволенными» и не снимается. */
+.toggleLocked { cursor: default; }
+.toggleLocked:hover { background: transparent; }
+.toggleLocked .optionLabel { color: var(--text-muted); }
 
 .optionLabel {
   flex: 1 1 auto;
