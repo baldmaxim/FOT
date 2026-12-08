@@ -117,6 +117,8 @@ export interface ITimesheetOfficeDepartment extends ITimesheetOfficePeriod {
   id: string;
   name: string;
   employees_count: number;
+  /** Отдел активен — начало «Офиса» правится в строке «Назначено». */
+  is_active: boolean;
 }
 
 export interface ITimesheetOfficeEmployee {
@@ -134,6 +136,8 @@ export interface ITimesheetOfficeAssignedEmployee extends ITimesheetOfficeEmploy
   /** Период; null — периода нет. */
   valid_from: string | null;
   valid_to: string | null;
+  /** Работает — начало правится в строке «Назначено». */
+  active: boolean;
 }
 
 export interface ITimesheetOfficeObject {
@@ -214,6 +218,20 @@ export interface ITimesheetOfficeResult {
   /** Строк фиксации прошлого месяца переписано. */
   previous_month_changed: number;
   /** Рабочие по проходам — прошлый месяц у них не переписан. */
+  previous_month_skipped: Array<{ id: number; full_name: string | null }>;
+}
+
+/** Правка начала в строке «Назначено»: желаемое начало (месяц YYYY-MM или день YYYY-MM-DD «По графику»). */
+export type TimesheetOfficeStartUpdate =
+  | { kind: 'employee'; id: number; from: string }
+  | { kind: 'department'; id: string; from: string }
+  | { kind: 'schedule'; id: number; date_from: string };
+
+export interface ITimesheetOfficeStartResult {
+  changed: boolean;
+  /** Переписан прошлый месяц (YYYY-MM), иначе null. */
+  previous_month: string | null;
+  previous_month_changed: number;
   previous_month_skipped: Array<{ id: number; full_name: string | null }>;
 }
 
@@ -649,6 +667,11 @@ export const adminService = {
 
   async updateTimesheetOffice(payload: ITimesheetOfficeUpdate): Promise<ITimesheetOfficeResult> {
     const response = await apiClient.put<ApiResponse<ITimesheetOfficeResult>>('/admin/timesheet-office', payload);
+    return response.data;
+  },
+
+  async updateTimesheetOfficeStart(payload: TimesheetOfficeStartUpdate): Promise<ITimesheetOfficeStartResult> {
+    const response = await apiClient.put<ApiResponse<ITimesheetOfficeStartResult>>('/admin/timesheet-office/start', payload);
     return response.data;
   },
 

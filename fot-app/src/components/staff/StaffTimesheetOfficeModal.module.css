@@ -191,11 +191,11 @@
 }
 
 /* «Назначено» — одна сетка на все группы (subgrid по цепочке группа → список → строка): ФИО | галочка
-   «По графику» | что назначено | «Снять». Столбцы общие — назначение и «Снять» во всех группах стоят
-   ровно друг под другом, галочки — тоже. */
+   и дата «По графику» | что назначено | начало «с …» | «Снять». Столбцы общие — назначение, начало и
+   «Снять» во всех группах стоят ровно друг под другом, галочки — тоже. */
 .assigned {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  grid-template-columns: minmax(0, 1fr) auto auto auto auto;
   column-gap: 12px;
   row-gap: 12px;
   min-width: 0;
@@ -218,7 +218,7 @@
   display: grid;
   grid-column: 1 / -1;
   /* Без subgrid (старый Safari) — свои столбцы на каждом уровне. */
-  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  grid-template-columns: minmax(0, 1fr) auto auto auto auto;
   grid-template-columns: subgrid;
   column-gap: 12px;
 }
@@ -280,25 +280,60 @@
   overflow-wrap: anywhere;
 }
 
-/* Строка «Сотрудников»: ФИО | галочка | назначение | «Снять». На телефоне ФИО — первой строкой,
-   галочка, назначение и «Снять» — справа ниже. */
+/* Строка: ФИО | галочка и дата «По графику» | назначение | начало «с …» | «Снять». На телефоне
+   (до 600 px) — ФИО первой строкой, контролы справа ниже, переносятся по ширине. */
+.row.rowWrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  column-gap: 8px;
+  row-gap: 4px;
+}
+
 .rowWrap .rowText {
-  grid-column: 1 / -1;
+  flex: 1 0 100%;
   padding-top: 8px;
 }
 
-.row .scheduleToggle {
+.row .scheduleCell {
   grid-column: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
-.rowWrap .scheduleToggle,
-.rowWrap .assignedLabel,
-.rowWrap .removeButton {
-  grid-row: 2;
+.row .startCell {
+  grid-column: 4;
+  display: flex;
+  justify-content: flex-end;
 }
 
 .row .removeButton {
-  grid-column: 4;
+  grid-column: 5;
+}
+
+/* Назначение, «с …» и «Снять» на телефоне переносятся одной группой; с 600 px группы нет —
+   ячейки встают в столбцы сетки строки. */
+.rowActions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.rowActions .assignedLabel {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* Строка правки даты «По графику» — под строкой, на всю ширину. */
+.row > .editCell {
+  flex: 1 0 100%;
+  grid-column: 1 / -1;
+  grid-row: 2;
+  min-width: 0;
 }
 
 .removeButton {
@@ -541,16 +576,29 @@
   visibility: visible;
 }
 
-/* С 600 px (iPad, большие телефоны в альбомной) строка «Сотрудников» — в одну линию, как у отделов. */
+/* С 600 px (iPad, большие телефоны в альбомной) — общая сетка, строка в одну линию. */
 @media (min-width: 600px) {
+  .row.rowWrap {
+    display: grid;
+    column-gap: 12px;
+    row-gap: 0;
+  }
+
   .rowWrap .rowText {
     grid-column: 1;
     padding-top: 0;
   }
 
-  .rowWrap .scheduleToggle,
-  .rowWrap .assignedLabel,
-  .rowWrap .removeButton {
+  /* Без галочки «По графику» (отделы, группа «По графику») ФИО занимает и её столбец. */
+  .rowWrap.rowSpan .rowText {
+    grid-column: 1 / 3;
+  }
+
+  .rowActions {
+    display: contents;
+  }
+
+  .rowActions > * {
     grid-row: 1;
   }
 }

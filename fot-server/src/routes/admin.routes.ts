@@ -193,6 +193,7 @@ router.get('/timesheet-office/employees', requirePageAccess('/staff-control/time
 router.get('/timesheet-office/employees/:id', requirePageAccess('/staff-control/timesheet-office', 'edit'), noStore, timesheetOfficeController.getEmployee);
 router.get('/timesheet-office/departments/:id/employees', requirePageAccess('/staff-control/timesheet-office', 'edit'), noStore, timesheetOfficeController.getDepartmentMembers);
 router.put('/timesheet-office', requirePageAccess('/staff-control/timesheet-office', 'edit'), timesheetOfficeController.update);
+router.put('/timesheet-office/start', requirePageAccess('/staff-control/timesheet-office', 'edit'), timesheetOfficeController.updateStart);
 
 // Начальник участка — это роль site_supervisor (миграция 133); прямые назначения сотрудников ниже (миграция 090).
 router.put('/users/:id/employee-access', requirePageAccess('/admin/users/access', 'edit'), adminController.updateUserEmployeeAccess);

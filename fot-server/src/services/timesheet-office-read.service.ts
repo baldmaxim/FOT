@@ -46,6 +46,8 @@ export interface ITimesheetOfficeDepartment extends ITimesheetOfficePeriod {
   id: string;
   name: string;
   employees_count: number;
+  /** Отдел активен — начало «Офиса» можно править в строке «Назначено». */
+  is_active: boolean;
 }
 
 export interface ITimesheetOfficeEmployee {
@@ -60,6 +62,8 @@ export interface ITimesheetOfficeAssignedEmployee extends ITimesheetOfficeEmploy
   /** Период; null — строки периода нет (назначено до 392 и не перечитано). */
   valid_from: string | null;
   valid_to: string | null;
+  /** Работает и не в архиве — начало можно править в строке «Назначено». */
+  active: boolean;
 }
 
 export interface ITimesheetOfficeObject {
@@ -146,6 +150,7 @@ export async function getTimesheetOfficeState(req: AuthenticatedRequest): Promis
   const departments = (await query<ITimesheetOfficeDepartment>(
     `SELECT d.id::text AS id,
             d.name,
+            d.is_active,
             to_char(tod.valid_from, 'YYYY-MM') AS valid_from,
             to_char(tod.valid_to, 'YYYY-MM') AS valid_to,
             (SELECT count(*)::int
@@ -164,11 +169,13 @@ export async function getTimesheetOfficeState(req: AuthenticatedRequest): Promis
       object_id: string | null;
       valid_from: string | null;
       valid_to: string | null;
+      active: boolean;
     }>(
       `SELECT e.id,
               e.full_name,
               e.org_department_id::text AS department_id,
               d.name AS department,
+              (e.employment_status = 'active') AS active,
               CASE WHEN e.timesheet_export_mode = 'object' THEN e.timesheet_export_object_id::text END AS object_id,
               to_char(p.valid_from, 'YYYY-MM') AS valid_from,
               to_char(p.valid_to, 'YYYY-MM') AS valid_to
@@ -205,6 +212,7 @@ export async function getTimesheetOfficeState(req: AuthenticatedRequest): Promis
       label: row.object_id ? (objectsById.get(row.object_id)?.name ?? row.object_id) : OFFICE_LABEL,
       valid_from: row.valid_from ?? null,
       valid_to: row.valid_to ?? null,
+      active: row.active === true,
     }));
 
   return {

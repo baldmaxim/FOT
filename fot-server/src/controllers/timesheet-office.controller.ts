@@ -18,6 +18,7 @@ import {
   getTimesheetOfficeState,
   searchTimesheetOfficeEmployees,
 } from '../services/timesheet-office-read.service.js';
+import { updateTimesheetOfficeStart } from '../services/timesheet-office-start.service.js';
 
 const idList = <T extends z.ZodTypeAny>(item: T) => z.array(item).max(TIMESHEET_OFFICE_BATCH_LIMIT).default([]);
 const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Месяц — YYYY-MM');
@@ -44,6 +45,17 @@ const updateSchema = z.object({
     to: monthSchema.nullable(),
   }).optional(),
 });
+
+// Правка начала в строке «Назначено» (08.12.2026): желаемое начало, повтор — без изменений.
+const startSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('employee'), id: z.number().int().positive(), from: monthSchema }),
+  z.object({ kind: z.literal('department'), id: z.string().uuid(), from: monthSchema }),
+  z.object({
+    kind: z.literal('schedule'),
+    id: z.number().int().positive(),
+    date_from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Дата — YYYY-MM-DD'),
+  }),
+]);
 
 const searchSchema = z.object({
   search: z.string().trim().max(64).default(''),
@@ -130,6 +142,21 @@ export const timesheetOfficeController = {
       res.json({ success: true, changed: result.changed, data: result });
     } catch (err) {
       handleError(res, err, 'update');
+    }
+  },
+
+  /** PUT /api/admin/timesheet-office/start { kind: 'employee' | 'department', id, from } | { kind: 'schedule', id, date_from } */
+  async updateStart(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const parsed = startSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ success: false, error: 'Некорректные данные', details: parsed.error.issues });
+      return;
+    }
+    try {
+      const result = await updateTimesheetOfficeStart(req, parsed.data);
+      res.json({ success: true, changed: result.changed, data: result });
+    } catch (err) {
+      handleError(res, err, 'updateStart');
     }
   },
 };

@@ -509,12 +509,15 @@ describe('чтение', () => {
     h.query.mockImplementation(async (sql: string) => {
       if (sql.includes('FROM org_departments') && sql.includes('is_active = true')) return [{ id: DEPT }, { id: DEPT2 }];
       if (sql.includes('FROM timesheet_office_departments tod')) {
-        return [{ id: DEPT, name: 'Бухгалтерия', employees_count: 16 }, { id: DEPT2, name: 'Чужой', employees_count: 3 }];
+        return [
+          { id: DEPT, name: 'Бухгалтерия', employees_count: 16, is_active: true },
+          { id: DEPT2, name: 'Чужой', employees_count: 3, is_active: true },
+        ];
       }
       if (sql.includes('FROM employees e')) {
         return [
-          { id: 20, full_name: 'Шупта', department_id: DEPT, department: 'Бухгалтерия' },
-          { id: 21, full_name: 'Чужой', department_id: DEPT2, department: 'Чужой' },
+          { id: 20, full_name: 'Шупта', department_id: DEPT, department: 'Бухгалтерия', active: true },
+          { id: 21, full_name: 'Чужой', department_id: DEPT2, department: 'Чужой', active: true },
         ];
       }
       return [];
@@ -523,8 +526,10 @@ describe('чтение', () => {
     expect(h.writable).toHaveBeenCalledWith(req, [DEPT, DEPT2]);
     expect(state).toEqual({
       allowed_department_ids: [DEPT],
-      departments: [{ id: DEPT, name: 'Бухгалтерия', employees_count: 16 }],
-      employees: [{ id: 20, full_name: 'Шупта', department: 'Бухгалтерия', label: 'Офис', valid_from: null, valid_to: null }],
+      departments: [{ id: DEPT, name: 'Бухгалтерия', employees_count: 16, is_active: true }],
+      employees: [{
+        id: 20, full_name: 'Шупта', department: 'Бухгалтерия', label: 'Офис', valid_from: null, valid_to: null, active: true,
+      }],
       objects: [{ id: O_DOM, name: 'ЖК Дом 56' }, { id: O_METRO, name: 'ЖК Метрополия' }],
       schedule_employees: [],
     });

@@ -5,6 +5,8 @@ export type TimesheetOfficeErrorCode =
   | 'TIMESHEET_OFFICE_FORBIDDEN'
   | 'TIMESHEET_OFFICE_MONTH_NOT_FROZEN'
   | 'TIMESHEET_OFFICE_CHANGED'
+  /** Правка «По графику» задела согласованную неоткрытую подачу. */
+  | 'TIMESHEET_OFFICE_APPROVED_DAYS'
   | 'TIMESHEET_OFFICE_BUSY';
 
 export class TimesheetOfficeError extends Error {

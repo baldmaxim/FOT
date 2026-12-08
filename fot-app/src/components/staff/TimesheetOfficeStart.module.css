@@ -1,0 +1,118 @@
+/* Правка начала в строке «Назначено» окна «Режим табелирования». Mobile-first: тап-цели 44 px,
+   шрифт полей 16 px (без автозума iOS/Android); с мышью на десктопе — плотнее. Двойной класс
+   перебивает глобальный .sc-schedule-filter (FilterBar.css). */
+
+.startSelect.startSelect {
+  width: auto;
+  min-width: 112px;
+  height: auto;
+  min-height: 44px;
+  font-size: 16px;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.startSelect.startSelect:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.startText {
+  display: inline-block;
+  min-width: 112px;
+  font-size: 13px;
+  color: var(--text-muted);
+  text-align: center;
+  white-space: nowrap;
+}
+
+/* Дата «По графику» у галочки — кнопка, открывает строку правки. */
+.dateButton {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition: border-color 150ms ease-out, color 150ms ease-out;
+}
+
+.dateButton:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.dateButton:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Строка правки даты — под сотрудником, на всю ширину строки. */
+.editLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 0 8px;
+}
+
+.editLabel {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.dateInput {
+  min-height: 44px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 16px;
+  color-scheme: light dark;
+}
+
+/* «OK» и «Отмена» переносятся парой. */
+.editButtons {
+  display: inline-flex;
+  gap: 8px;
+}
+
+.editButton.editButton {
+  min-width: 64px;
+  min-height: 44px;
+  padding: 0 14px;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+@media (min-width: 769px) and (pointer: fine) {
+  .startSelect.startSelect {
+    min-height: 34px;
+    font-size: 13px;
+  }
+
+  .dateButton,
+  .dateInput,
+  .editButton.editButton {
+    min-height: 34px;
+  }
+
+  .dateInput {
+    font-size: 13px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dateButton {
+    transition: none;
+  }
+}

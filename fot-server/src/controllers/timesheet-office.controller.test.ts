@@ -8,12 +8,14 @@ const h = vi.hoisted(() => ({
   members: vi.fn(),
   employee: vi.fn(),
   update: vi.fn(),
+  start: vi.fn(),
 }));
 
 vi.mock('../services/timesheet-office.service.js', async importOriginal => ({
   ...(await importOriginal<typeof import('../services/timesheet-office.service.js')>()),
   updateTimesheetOffice: h.update,
 }));
+vi.mock('../services/timesheet-office-start.service.js', () => ({ updateTimesheetOfficeStart: h.start }));
 vi.mock('../services/timesheet-office-read.service.js', () => ({
   getTimesheetOfficeState: h.getState,
   searchTimesheetOfficeEmployees: h.search,
@@ -108,6 +110,48 @@ describe('timesheetOfficeController.update', () => {
     const res = mockRes();
     await timesheetOfficeController.update({ body: { employees: { add: [7] } } } as never, res as never);
     expect(res.statusCode).toBe(500);
+  });
+});
+
+describe('timesheetOfficeController.updateStart', () => {
+  it('сотрудник, отдел, «По графику» — тело уходит в сервис как есть', async () => {
+    h.start.mockResolvedValue({ changed: true, previous_month: null, previous_month_changed: 0, previous_month_skipped: [] });
+    for (const body of [
+      { kind: 'employee', id: 7, from: '2026-11' },
+      { kind: 'department', id: DEPT, from: '2026-12' },
+      { kind: 'schedule', id: 7, date_from: '2026-12-05' },
+    ]) {
+      const res = mockRes();
+      await timesheetOfficeController.updateStart({ body } as never, res as never);
+      expect(h.start).toHaveBeenLastCalledWith(expect.anything(), body);
+      expect(res.body).toMatchObject({ success: true, changed: true });
+    }
+  });
+
+  it('неизвестный вид, не uuid, не месяц, не дата — 400 без вызова сервиса', async () => {
+    for (const body of [
+      { kind: 'other', id: 7, from: '2026-11' },
+      { kind: 'department', id: 'not-uuid', from: '2026-11' },
+      { kind: 'employee', id: '7', from: '2026-11' },
+      { kind: 'employee', id: 7, from: '2026-11-01' },
+      { kind: 'schedule', id: 7, date_from: '05.12.2026' },
+      { kind: 'schedule', id: 0, date_from: '2026-12-05' },
+    ]) {
+      const res = mockRes();
+      await timesheetOfficeController.updateStart({ body } as never, res as never);
+      expect(res.statusCode).toBe(400);
+    }
+    expect(h.start).not.toHaveBeenCalled();
+  });
+
+  it('согласованные дни — 409 с номерами подач', async () => {
+    h.start.mockRejectedValue(new TimesheetOfficeError(409, 'TIMESHEET_OFFICE_APPROVED_DAYS', 'Табель согласован', { approvals: [12] }));
+    const res = mockRes();
+    await timesheetOfficeController.updateStart({ body: { kind: 'schedule', id: 7, date_from: '2026-12-05' } } as never, res as never);
+    expect(res.statusCode).toBe(409);
+    expect(res.body).toEqual({
+      success: false, code: 'TIMESHEET_OFFICE_APPROVED_DAYS', error: 'Табель согласован', details: { approvals: [12] },
+    });
   });
 });
 

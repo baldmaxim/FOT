@@ -12,14 +12,17 @@ interface ITimesheetOfficePeriodFieldsProps {
   onFromChange: (value: string) => void;
   onToChange: (value: string | null) => void;
   disabled?: boolean;
+  /** Начало открытого назначения — меняется в «Назначено», здесь только видно. */
+  fromLocked?: boolean;
 }
 
 /**
  * Период назначения окна «Режим табелирования» (миграция 392): «с» — прошлый или текущий месяц,
  * «по» — месяц или «бессрочно». Сохранённое начало старше прошлого месяца видно, но не выбирается.
+ * У открытого назначения «с» заблокировано: начало правится в строке «Назначено».
  */
 export const TimesheetOfficePeriodFields: FC<ITimesheetOfficePeriodFieldsProps> = ({
-  current, from, to, onFromChange, onToChange, disabled = false,
+  current, from, to, onFromChange, onToChange, disabled = false, fromLocked = false,
 }) => {
   const fromOptions = periodFromOptions(current);
   const toOptions = periodToOptions(current);
@@ -36,8 +39,9 @@ export const TimesheetOfficePeriodFields: FC<ITimesheetOfficePeriodFieldsProps> 
             className={`sc-schedule-filter ${styles.select}`}
             value={from}
             onChange={event => onFromChange(event.target.value)}
-            disabled={disabled}
+            disabled={disabled || fromLocked}
             aria-label="Начало периода"
+            title={fromLocked ? 'Начало меняется в списке «Назначено»' : undefined}
           >
             {storedFrom && <option value={storedFrom} disabled>{formatPeriodMonth(storedFrom)}</option>}
             {fromOptions.map(month => <option key={month} value={month}>{formatPeriodMonth(month)}</option>)}

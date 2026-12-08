@@ -9,12 +9,13 @@ import {
   adminService,
   type ITimesheetOfficeEmployee,
   type ITimesheetOfficeMember,
-  type ITimesheetOfficeUpdate,
+  type ITimesheetOfficeResult,
+  type ITimesheetOfficeStartResult,
   type TimesheetOfficeAssignment,
+  type TimesheetOfficeStartUpdate,
 } from '../../services/adminService';
 import type { OrgDepartmentNode } from '../../types/organization';
 import { filterDepartmentTreeByIds } from '../../utils/departmentUtils';
-import { formatDate } from '../../utils/formatMoney';
 import { moscowCurrentMonth, shiftMonth } from '../../utils/moscowDate';
 import { selectableTimesheetOfficeDepartmentIds } from '../../utils/timesheetOfficeDeptFilter';
 import {
@@ -29,8 +30,9 @@ import {
   type ITimesheetOfficeDraft,
   type ITimesheetOfficeDraftSource,
 } from '../../utils/timesheetOfficeDraft';
-import { formatPeriodLabel, formatPeriodMonth, type ITimesheetOfficePeriodChoice } from '../../utils/timesheetOfficePeriod';
+import { formatPeriodMonth, type ITimesheetOfficePeriodChoice } from '../../utils/timesheetOfficePeriod';
 import { DepartmentTreeSelect } from './DepartmentTreeSelect';
+import { TimesheetOfficeAssignedList } from './TimesheetOfficeAssignedList';
 import { TimesheetOfficeAssignTable, type ITimesheetOfficeTableRow } from './TimesheetOfficeAssignTable';
 import { TimesheetOfficeEmployeeSearch } from './TimesheetOfficeEmployeeSearch';
 import { TimesheetOfficePeriodFields } from './TimesheetOfficePeriodFields';
@@ -55,12 +57,6 @@ type Target = 'department' | 'employee';
 /** Поля «с/по» не трогали. */
 const UNTOUCHED_PERIOD: ITimesheetOfficePeriodChoice = { from: null };
 
-/** « · с 11.2026» для строки «Назначено»; периода нет — пусто. */
-const periodSuffix = (from: string | null, to: string | null): string => {
-  const label = formatPeriodLabel(from, to);
-  return label ? ` · ${label}` : '';
-};
-
 /** Выбирать можно только разрешённые отделы; их предки остаются серыми заголовками. */
 const markAllowed = (nodes: OrgDepartmentNode[], allowed: ReadonlySet<string>): OrgDepartmentNode[] =>
   nodes.map(node => ({
@@ -80,8 +76,10 @@ interface IStaffTimesheetOfficeModalProps {
  * Кому объект поставлен здесь, тому ночной пересчёт объект по часам не ставит.
  * «По графику» (миграция 358): сотруднику в табеле — норма дня по графику без СКУД.
  * Клики по «Офис», выбор в списке и галочки — отметки; записывает их одна кнопка «Сохранить» внизу.
- * Блок «Назначено» пишет сразу: «Снять» и галочка «По графику» в строке сотрудника.
+ * Блок «Назначено» (TimesheetOfficeAssignedList) пишет сразу: «Снять», галочка «По графику»,
+ * начало «с …» и день «По графику» (PUT /start).
  * Период «с … по …» (миграция 392) — месяцами: «с прошлого месяца» переписывает его фиксацию.
+ * У открытого назначения начало вверху не меняется — только в «Назначено» (там же и «позже»).
  */
 export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({ deptTree, onClose }) => {
   const toast = useToast();
@@ -182,10 +180,14 @@ export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({
     }));
   }, [source, subjectRows, draft, busy]);
 
-  const payload = source ? buildTimesheetOfficePayload(draft, source, periodChoice) : null;
   // Поля «с/по»: выбор, иначе период открытого назначения, иначе «с текущего, бессрочно».
   const subjectPeriod = source ? draftSubjectPeriod(draft, source) : null;
-  const periodFrom = periodChoice.from ?? subjectPeriod?.valid_from ?? currentMonth;
+  // У открытого назначения «с» вверху не меняется: начало правится в «Назначено» (и позже — тоже).
+  const fromLocked = subjectPeriod !== null;
+  const payload = source
+    ? buildTimesheetOfficePayload(draft, source, fromLocked ? { ...periodChoice, from: null } : periodChoice)
+    : null;
+  const periodFrom = fromLocked ? subjectPeriod.valid_from : (periodChoice.from ?? currentMonth);
   const periodTo = periodChoice.to !== undefined ? periodChoice.to : (subjectPeriod?.valid_to ?? null);
   const setPeriod = (change: Partial<ITimesheetOfficePeriodChoice>): void => {
     setPeriodState({ key: draftKey, choice: { ...periodChoice, ...change } });
@@ -215,12 +217,18 @@ export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({
     await queryClient.invalidateQueries({ queryKey: TIMESHEET_OFFICE_QUERY_KEY });
   };
 
-  const submit = async (update: ITimesheetOfficeUpdate, successText: string): Promise<boolean> => {
+  const submit = async (
+    run: () => Promise<ITimesheetOfficeResult | ITimesheetOfficeStartResult>,
+    successText: string,
+  ): Promise<boolean> => {
     setBusy(true);
     try {
-      const result = await adminService.updateTimesheetOffice(update);
-      if (result.changed) toast.success(successText);
-      else toast.info('Без изменений');
+      const result = await run();
+      if (!result.changed) toast.info('Без изменений');
+      else if (result.previous_month && result.previous_month_changed > 0) {
+        toast.success(`${successText}. ${formatPeriodMonth(result.previous_month)}: переписано `
+          + `${result.previous_month_changed} — новая редакция табеля для 1С`);
+      } else toast.success(successText);
       const skipped = result.previous_month_skipped ?? [];
       if (result.previous_month && skipped.length > 0) {
         toast.info(`${formatPeriodMonth(result.previous_month)}: рабочие по проходам не переписаны — `
@@ -245,7 +253,7 @@ export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({
         + `${month.toLowerCase()} нужно выгрузить заново. Продолжить?`)) return;
     }
     // При ошибке отметки остаются — можно поправить и сохранить ещё раз.
-    if (await submit(payload, 'Сохранено')) {
+    if (await submit(() => adminService.updateTimesheetOffice(payload), 'Сохранено')) {
       setDraftState({ key: '', draft: EMPTY_TIMESHEET_OFFICE_DRAFT });
       setPeriodState({ key: '', choice: UNTOUCHED_PERIOD });
     }
@@ -253,36 +261,28 @@ export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({
 
   const removeDepartment = (id: string, name: string): void => {
     if (!window.confirm(`Снять «Офис» с отдела «${name}»?`)) return;
-    void submit({ departments: { remove: [id] } }, 'Снято');
+    void submit(() => adminService.updateTimesheetOffice({ departments: { remove: [id] } }), 'Снято');
   };
 
   const removeEmployee = (id: number, fullName: string, label: string): void => {
     if (!window.confirm(`Снять «${label}» с сотрудника «${fullName}»?`)) return;
-    void submit({ employees: { remove: [id] } }, 'Снято');
+    void submit(() => adminService.updateTimesheetOffice({ employees: { remove: [id] } }), 'Снято');
   };
 
   const removeSchedule = (id: number, fullName: string): void => {
     if (!window.confirm(`Снять «По графику» с сотрудника «${fullName}»?`)) return;
-    void submit({ schedule: { remove: [id] } }, 'Снято');
+    void submit(() => adminService.updateTimesheetOffice({ schedule: { remove: [id] } }), 'Снято');
   };
 
   /** Галочка в строке «Сотрудников»: поставить — сразу, снять — с подтверждением, как «Снять». */
   const toggleListedSchedule = (id: number, fullName: string, checked: boolean): void => {
-    if (checked) void submit({ schedule: { add: [id] } }, 'Сохранено');
+    if (checked) void submit(() => adminService.updateTimesheetOffice({ schedule: { add: [id] } }), 'Сохранено');
     else removeSchedule(id, fullName);
   };
 
-  // «По графику»: у кого есть личное назначение — галочкой в строке «Сотрудников», остальные — своей группой.
-  const scheduleFrom = useMemo(
-    () => new Map((state?.schedule_employees ?? []).map(item => [item.id, item.date_from])),
-    [state?.schedule_employees],
-  );
-  const scheduleOnly = useMemo(() => {
-    const listed = new Set((state?.employees ?? []).map(item => item.id));
-    return (state?.schedule_employees ?? []).filter(item => !listed.has(item.id));
-  }, [state?.employees, state?.schedule_employees]);
-
-  const assignedCount = (state?.departments.length ?? 0) + (state?.employees.length ?? 0) + scheduleOnly.length;
+  /** Начало в строке «Назначено» (подтверждение — в строке): записано или без изменений — true. */
+  const changeStart = (update: TimesheetOfficeStartUpdate): Promise<boolean> =>
+    submit(() => adminService.updateTimesheetOfficeStart(update), 'Сохранено');
 
   return (
     <div className="sc-overlay" {...dismiss}>
@@ -349,6 +349,7 @@ export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({
                 onFromChange={value => setPeriod({ from: value })}
                 onToChange={value => setPeriod({ to: value })}
                 disabled={busy}
+                fromLocked={fromLocked}
               />
             )}
           </section>
@@ -369,106 +370,18 @@ export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({
             />
           )}
 
-          <section className={styles.assigned} aria-labelledby="timesheet-office-assigned">
-            <h4 id="timesheet-office-assigned" className={styles.sectionTitle}>Назначено</h4>
-            {stateQuery.isLoading && <div className={styles.muted}>Загрузка…</div>}
-            {stateQuery.isError && <div className={styles.muted}>Не удалось загрузить</div>}
-            {state && assignedCount === 0 && <div className={styles.muted}>Нет назначений</div>}
-
-            {state && state.departments.length > 0 && (
-              <div className={styles.group}>
-                <div className={styles.groupTitle}>Отделы</div>
-                <ul className={styles.list}>
-                  {state.departments.map(dept => (
-                    <li key={dept.id} className={styles.row}>
-                      <span className={styles.rowText}>
-                        {dept.name}
-                        <span className={styles.muted}>
-                          {` · ${dept.employees_count} чел.${periodSuffix(dept.valid_from, dept.valid_to)}`}
-                        </span>
-                      </span>
-                      <span className={styles.assignedLabel}>Офис</span>
-                      <button
-                        type="button"
-                        className={styles.removeButton}
-                        onClick={() => removeDepartment(dept.id, dept.name)}
-                        disabled={busy}
-                      >
-                        Снять
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {state && state.employees.length > 0 && (
-              <div className={styles.group}>
-                <div className={styles.groupTitle}>Сотрудники</div>
-                <ul className={styles.list}>
-                  {state.employees.map(item => {
-                    const scheduleDate = scheduleFrom.get(item.id);
-                    return (
-                      <li key={item.id} className={`${styles.row} ${styles.rowWrap}`}>
-                        <span className={styles.rowText}>
-                          {item.full_name}
-                          <span className={styles.muted}>
-                            {`${item.department ? ` · ${item.department}` : ''}${periodSuffix(item.valid_from, item.valid_to)}`}
-                          </span>
-                        </span>
-                        <label
-                          className={styles.scheduleToggle}
-                          data-tooltip={scheduleDate ? `По графику с ${formatDate(scheduleDate)}` : 'По графику'}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={scheduleDate !== undefined}
-                            onChange={event => toggleListedSchedule(item.id, item.full_name, event.target.checked)}
-                            disabled={busy}
-                            aria-label={`«По графику»: ${item.full_name}`}
-                          />
-                        </label>
-                        <span className={styles.assignedLabel}>{item.label}</span>
-                        <button
-                          type="button"
-                          className={styles.removeButton}
-                          onClick={() => removeEmployee(item.id, item.full_name, item.label)}
-                          disabled={busy}
-                        >
-                          Снять
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            )}
-
-            {scheduleOnly.length > 0 && (
-              <div className={styles.group}>
-                <div className={styles.groupTitle}>По графику</div>
-                <ul className={styles.list}>
-                  {scheduleOnly.map(item => (
-                    <li key={item.id} className={styles.row}>
-                      <span className={styles.rowText}>
-                        {item.full_name}
-                        {item.department && <span className={styles.muted}> · {item.department}</span>}
-                      </span>
-                      <span className={styles.assignedLabel}>с {formatDate(item.date_from)}</span>
-                      <button
-                        type="button"
-                        className={styles.removeButton}
-                        onClick={() => removeSchedule(item.id, item.full_name)}
-                        disabled={busy}
-                      >
-                        Снять
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </section>
+          <TimesheetOfficeAssignedList
+            state={state}
+            isLoading={stateQuery.isLoading}
+            isError={stateQuery.isError}
+            busy={busy}
+            currentMonth={currentMonth}
+            onRemoveDepartment={removeDepartment}
+            onRemoveEmployee={removeEmployee}
+            onToggleSchedule={toggleListedSchedule}
+            onRemoveSchedule={removeSchedule}
+            onChangeStart={changeStart}
+          />
         </div>
 
         <div className={`sc-modal-footer ${styles.footer}`}>
