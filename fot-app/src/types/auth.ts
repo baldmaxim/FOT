@@ -1,8 +1,11 @@
 export type EmployeePositionType = string;
 export type ChatInboundMode = 'open' | 'requests_only' | 'disabled';
 export type EmployeeVariant = 'object' | 'office' | 'contractor';
-/** Вкладки «Управления кадрами», которые выдаются сотруднику персональной галочкой (миграция 351). */
-export type StaffTab = 'dormitory' | 'deductions';
+/**
+ * Вкладки «Управления кадрами», которые выдаются сотруднику персональной галочкой (миграция 351);
+ * «Приём на работу» (миграция 399) — бланки приёма без зарплаты, только просмотр.
+ */
+export type StaffTab = 'dormitory' | 'deductions' | 'onboarding';
 
 export type UserRole = EmployeePositionType;
 

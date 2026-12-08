@@ -49,15 +49,15 @@ interface IEmployeeAssignmentPanelProps {
 }
 
 type Tab = 'department' | 'brigade' | 'person' | 'object' | 'weekend' | 'timesheet_view' | 'brigade_output'
-  | 'dormitory_access' | 'deductions_access';
+  | 'dormitory_access' | 'deductions_access' | 'onboarding_access';
 
 const ALL_TABS: readonly Tab[] = [
   'department', 'brigade', 'person', 'object', 'weekend', 'timesheet_view', 'brigade_output',
-  'dormitory_access', 'deductions_access',
+  'dormitory_access', 'deductions_access', 'onboarding_access',
 ];
 
 /** Вкладки из одной галочки: строка поиска им не нужна. */
-const SINGLE_CHECKBOX_TABS: ReadonlySet<Tab> = new Set(['brigade_output', 'dormitory_access', 'deductions_access']);
+const SINGLE_CHECKBOX_TABS: ReadonlySet<Tab> = new Set(['brigade_output', 'dormitory_access', 'deductions_access', 'onboarding_access']);
 
 const normalizeText = (value: string | null | undefined): string => (
   String(value || '')
@@ -116,13 +116,16 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
   // включает и персональную галочку, а раздавать её дальше получивший не может (сервер ответит 403).
   const canGrantDormitory = profile?.can_grant_staff_tabs?.dormitory === true;
   const canGrantDeductions = profile?.can_grant_staff_tabs?.deductions === true;
+  // «Приём на работу» (миграция 399): галочка ИТ — бланки приёма без зарплаты, только просмотр.
+  const canGrantOnboarding = profile?.can_grant_staff_tabs?.onboarding === true;
   const tabAllowed = useCallback(
     (tab: Tab) => allowedTabs.includes(tab)
       && (tab !== 'weekend' || isAdmin)
       && (tab !== 'brigade_output' || canGrantBrigadeOutput)
       && (tab !== 'dormitory_access' || canGrantDormitory)
-      && (tab !== 'deductions_access' || canGrantDeductions),
-    [allowedTabs, isAdmin, canGrantBrigadeOutput, canGrantDormitory, canGrantDeductions],
+      && (tab !== 'deductions_access' || canGrantDeductions)
+      && (tab !== 'onboarding_access' || canGrantOnboarding),
+    [allowedTabs, isAdmin, canGrantBrigadeOutput, canGrantDormitory, canGrantDeductions, canGrantOnboarding],
   );
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -210,6 +213,11 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
     tab: 'deductions',
     employeeId: employee?.employee_id ?? null,
     enabled: isOpen && tabAllowed('deductions_access'),
+  });
+  const onboardingAccess = useStaffTabAccessDraft({
+    tab: 'onboarding',
+    employeeId: employee?.employee_id ?? null,
+    enabled: isOpen && tabAllowed('onboarding_access'),
   });
 
   const initialDepartmentIds = useMemo(
@@ -390,7 +398,7 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
     || !numbersEqual(draftWeekendEmpIds, initialWeekendEmpIds);
   const hasChanges = hasDepartmentChanges || hasViewOnlyChanges || hasDeputyChanges || hasDirectChanges
     || hasObjectChanges || hasWeekendChanges || timesheetView.hasChanges || brigadeOutput.hasChanges
-    || dormitoryAccess.hasChanges || deductionsAccess.hasChanges;
+    || dormitoryAccess.hasChanges || deductionsAccess.hasChanges || onboardingAccess.hasChanges;
 
   const handleRequestClose = useCallback(() => {
     if (hasChanges) {
@@ -466,6 +474,7 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
     brigadeOutput.reset();
     dormitoryAccess.reset();
     deductionsAccess.reset();
+    onboardingAccess.reset();
     setSearchQuery('');
   };
 
@@ -546,6 +555,9 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
       }
       if (deductionsAccess.hasChanges) {
         await deductionsAccess.save();
+      }
+      if (onboardingAccess.hasChanges) {
+        await onboardingAccess.save();
       }
       toast.success('Назначения сохранены');
       // Панель не закрываем: сбрасываем только поиск, добавленный человек остаётся
@@ -704,6 +716,15 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
               onClick={() => { setActiveTab('deductions_access'); setSearchQuery(''); }}
             >
               Удержания ({deductionsAccess.granted ? 1 : 0})
+            </button>
+          )}
+          {tabAllowed('onboarding_access') && (
+            <button
+              type="button"
+              className={`${styles.assignmentPanelTab} ${activeTab === 'onboarding_access' ? styles.assignmentPanelTabActive : ''}`}
+              onClick={() => { setActiveTab('onboarding_access'); setSearchQuery(''); }}
+            >
+              Приём на работу ({onboardingAccess.granted ? 1 : 0})
             </button>
           )}
         </nav>
@@ -872,6 +893,16 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
               onToggle={deductionsAccess.toggle}
               loading={deductionsAccess.isLoading}
               error={deductionsAccess.isError}
+            />
+          )}
+
+          {activeTab === 'onboarding_access' && (
+            <StaffTabAccessTab
+              label="Приём на работу (бланки без зарплаты)"
+              checked={onboardingAccess.granted}
+              onToggle={onboardingAccess.toggle}
+              loading={onboardingAccess.isLoading}
+              error={onboardingAccess.isError}
             />
           )}
         </div>

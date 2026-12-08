@@ -1,4 +1,5 @@
 import { apiClient } from '../api/client';
+import type { OnboardingStatus } from './hiringOnboardingService';
 
 export type HiringStage = 'new' | 'in_progress' | 'interview' | 'offer' | 'closed' | 'cancelled' | 'rework';
 export type CandidateStatus = 'new' | 'screening' | 'interview' | 'offer' | 'accepted' | 'reserve' | 'reject';
@@ -78,6 +79,14 @@ export interface IHiringEvent {
   author_name: string | null;
 }
 
+/** Живой (не отменённый) бланк приёма кандидата (миграция 399). */
+export interface IHiringCandidateOnboardingForm {
+  candidate_id: number;
+  form_id: number;
+  status: OnboardingStatus;
+  start_date: string;
+}
+
 export interface IHiringRequestDetail extends IHiringRequest {
   candidates: IHiringCandidate[];
   files: IHiringFile[];
@@ -87,6 +96,9 @@ export interface IHiringRequestDetail extends IHiringRequest {
   is_applicant: boolean;
   /** Утверждение кандидата и набора: HR/админ, начальник отдела или автор, но не заместитель. */
   can_approve: boolean;
+  /** Бланки приёма включены (флаг hiring_onboarding_enabled): «Принят» открывает окно бланка. */
+  onboarding_enabled?: boolean;
+  onboarding_forms?: IHiringCandidateOnboardingForm[];
 }
 
 /** Отдел, от имени которого пользователь может подать заявку (начальник или заместитель). */
@@ -97,6 +109,8 @@ export interface IHiringCaps {
   is_recruiter: boolean;
   can_create: boolean;
   applicant_departments?: IHiringApplicantDepartment[];
+  /** Бланки приёма включены (миграция 399). */
+  onboarding_enabled?: boolean;
 }
 
 export interface IRecruiter {

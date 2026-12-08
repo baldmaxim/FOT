@@ -1,0 +1,228 @@
+/* 14 пунктов бланка. Mobile-first: колонка, тап-цели 44px; с 768px — суммы и время в ряд. */
+.items {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.item {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.itemMissing {
+  border-color: var(--error);
+  box-shadow: 0 0 0 2px var(--error-muted);
+}
+
+.itemNum {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.itemMissing .itemNum {
+  background: var(--error-muted);
+  color: var(--error);
+}
+
+.itemBody {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.itemTitle {
+  margin: 4px 0 0;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.itemNote {
+  font-weight: 400;
+  color: var(--text-tertiary);
+}
+
+.readValue {
+  font-size: 15px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.readMuted {
+  color: var(--text-tertiary);
+}
+
+.readList {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+/* ─── Варианты (radio) ─────────────────────────────────────────────────────── */
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.choicesColumn {
+  flex-direction: column;
+}
+
+.choice {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color 0.15s ease-out, background-color 0.15s ease-out, color 0.15s ease-out;
+}
+
+.choice:hover {
+  border-color: var(--border-light);
+  color: var(--text-primary);
+}
+
+.choice:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.choiceActive,
+.choiceActive:hover {
+  border-color: var(--accent);
+  background: var(--accent-muted);
+  color: var(--text-primary);
+}
+
+.choiceInput {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+
+/* ─── Время, суммы, условия ───────────────────────────────────────────────── */
+.timeRow,
+.moneyRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.timeLunch {
+  grid-column: 1 / -1;
+}
+
+.moneyRow {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.checks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.35;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.check input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
+.checkActive {
+  border-color: var(--accent);
+  background: var(--accent-muted);
+}
+
+@media (min-width: 768px) {
+  .item {
+    grid-template-columns: 32px minmax(0, 1fr);
+    gap: 14px;
+    padding: 14px 16px;
+  }
+
+  .itemNum {
+    width: 32px;
+    height: 32px;
+  }
+
+  .moneyRow {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .timeRow {
+    grid-template-columns: 150px 150px minmax(0, 1fr);
+  }
+
+  .timeLunch {
+    grid-column: auto;
+  }
+}
+
+/* Компактнее — только с мышью: на iPad в альбомной тап-цели остаются 44px. */
+@media (min-width: 769px) and (pointer: fine) {
+  .choice,
+  .check {
+    min-height: 38px;
+    font-size: 13px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .choice {
+    transition: none;
+  }
+}

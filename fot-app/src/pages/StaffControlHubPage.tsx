@@ -1,6 +1,6 @@
 import { lazy, useMemo, type FC } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Users, Briefcase, CalendarOff, ClipboardCheck, UserPlus, BedDouble, CircleMinus } from 'lucide-react';
+import { Users, Briefcase, CalendarOff, ClipboardCheck, UserPlus, BedDouble, CircleMinus, FileSignature } from 'lucide-react';
 import { HubShell, type IHubTab } from '../components/hub/HubShell';
 import { useAuth } from '../contexts/AuthContext';
 import { hrProfileService } from '../services/hrProfileService';
@@ -10,6 +10,7 @@ import '../styles/FilterBar.css';
 
 const StaffControlPage = lazy(() => import('./StaffControlPage').then(m => ({ default: m.StaffControlPage })));
 const HiringRequestsBoard = lazy(() => import('../components/staff/hiring/HiringRequestsBoard').then(m => ({ default: m.HiringRequestsBoard })));
+const OnboardingBoard = lazy(() => import('../components/staff/onboarding/OnboardingBoard').then(m => ({ default: m.OnboardingBoard })));
 const WeekendsTab = lazy(() => import('../components/staff/weekends/WeekendsTab').then(m => ({ default: m.WeekendsTab })));
 const CorrectionsTab = lazy(() => import('../components/staff/corrections/CorrectionsTab').then(m => ({ default: m.CorrectionsTab })));
 const NewEmployeeTab = lazy(() => import('../components/staff/hr/NewEmployeeTab').then(m => ({ default: m.NewEmployeeTab })));
@@ -51,6 +52,14 @@ export const StaffControlHubPage: FC = () => {
       accessPath: '/staff-control/hiring',
       icon: Briefcase,
       render: () => <HiringRequestsBoard />,
+    },
+    {
+      // Бланки заявок на приём (миграция 399). Ключ решает сервер (флаг + охват), админу он не открывается сам.
+      key: 'onboarding',
+      label: 'Приём на работу',
+      accessPath: '/staff-control/onboarding',
+      icon: FileSignature,
+      render: () => <OnboardingBoard />,
     },
     {
       key: 'weekends',

@@ -121,6 +121,20 @@ const navGroups: INavGroup[] = [
           </svg>
         ),
       },
+      {
+        // Бланки заявок на приём (миграция 399): ключ приходит только при включённом флаге.
+        id: 'onboarding',
+        path: '/employee/onboarding',
+        label: 'Приём на работу',
+        requiredPage: '/staff-control/onboarding',
+        icon: (
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <rect x="5" y="3" width="14" height="18" rx="2"/>
+            <path d="M9 3h6v3H9z"/>
+            <path d="M9 13l2 2 4-4"/>
+          </svg>
+        ),
+      },
     ],
   },
   {

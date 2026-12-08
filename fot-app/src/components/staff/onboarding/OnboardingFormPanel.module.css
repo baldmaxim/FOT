@@ -1,0 +1,352 @@
+/*
+ * Панель бланка. Mobile-first: на телефоне — на весь экран (100dvh, safe-area), с 768px — шторка справа.
+ * Скролл — внутри .body, шапка и кнопки на месте.
+ */
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(0, 0, 0, 0.5);
+  animation: overlay-in var(--panel-open-dur, 200ms) ease-out;
+}
+
+.panel {
+  position: fixed;
+  inset: 0;
+  z-index: 1001;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: 100%;
+  height: 100dvh;
+  background: var(--bg-secondary);
+  box-shadow: var(--shadow-xl);
+  animation: panel-in var(--panel-open-dur, 200ms) ease-out;
+}
+
+@keyframes overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes panel-in {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes drawer-in {
+  from { opacity: 0; transform: translateX(24px); }
+  to { opacity: 1; transform: none; }
+}
+
+.head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: calc(10px + env(safe-area-inset-top)) 6px 12px calc(16px + env(safe-area-inset-left));
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-elevated);
+}
+
+.headText {
+  flex: 1;
+  min-width: 0;
+  padding-top: 4px;
+}
+
+.headKicker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+
+.title {
+  margin: 4px 0 0;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.headMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.headMeta b {
+  color: var(--text-primary);
+}
+
+.headPos {
+  overflow-wrap: anywhere;
+}
+
+.close {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.close:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px calc(12px + env(safe-area-inset-right)) 16px calc(12px + env(safe-area-inset-left));
+}
+
+.people {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px 14px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.people dt {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+
+.people dd {
+  margin: 2px 0 0;
+  font-size: 14px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+/* ─── История ──────────────────────────────────────────────────────────────── */
+.history {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.sectionTitle {
+  margin: 0 0 10px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+
+.historyEmpty {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-tertiary);
+}
+
+.timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0 0 0 14px;
+  list-style: none;
+  border-left: 2px solid var(--border-light);
+}
+
+.event {
+  position: relative;
+  font-size: 13px;
+}
+
+.event::before {
+  content: '';
+  position: absolute;
+  left: -20px;
+  top: 4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--surface);
+  background: var(--border-light);
+}
+
+.event[data-kind='returned']::before,
+.event[data-kind='cancelled']::before {
+  background: var(--error);
+}
+
+.event[data-kind='approved']::before,
+.event[data-kind='completed']::before {
+  background: var(--success);
+}
+
+.event[data-kind='submitted']::before {
+  background: var(--accent);
+}
+
+.eventHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+}
+
+.eventTitle {
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.eventTime {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.eventAuthor {
+  margin-top: 1px;
+  color: var(--text-secondary);
+}
+
+.eventBody {
+  margin-top: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ─── Кнопки ───────────────────────────────────────────────────────────────── */
+.foot {
+  padding: 10px calc(12px + env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left));
+  border-top: 1px solid var(--border);
+  background: var(--surface-elevated);
+}
+
+.actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.actionsMain,
+.actionsMore {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.actionsMain > button {
+  flex: 1 1 110px;
+}
+
+.actionsMore > button {
+  flex: 1 1 auto;
+}
+
+.actionsMain > .moreToggle {
+  flex: 0 0 44px;
+  padding: 0;
+}
+
+.actionsMoreCollapsed {
+  display: none;
+}
+
+@media (min-width: 768px) {
+  .panel {
+    left: auto;
+    width: min(760px, 100vw);
+    border-left: 1px solid var(--border);
+    animation-name: drawer-in;
+  }
+
+  .head {
+    padding: calc(14px + env(safe-area-inset-top)) 12px 14px 20px;
+  }
+
+  .title {
+    font-size: 20px;
+  }
+
+  .body {
+    gap: 14px;
+    padding: 16px 20px 20px;
+  }
+
+  .people {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    padding: 14px 16px;
+  }
+
+  .history {
+    padding: 14px 16px;
+  }
+
+  .foot {
+    padding: 12px 20px calc(12px + env(safe-area-inset-bottom));
+  }
+
+  .actions {
+    flex-direction: row;
+    flex-wrap: wrap-reverse;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .actionsMain {
+    order: 2;
+  }
+
+  .actionsMain > button,
+  .actionsMore > button {
+    flex: 0 0 auto;
+  }
+
+  .actionsMain > .moreToggle {
+    display: none;
+  }
+
+  .actionsMoreCollapsed {
+    display: flex;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overlay,
+  .panel {
+    animation: none;
+  }
+}

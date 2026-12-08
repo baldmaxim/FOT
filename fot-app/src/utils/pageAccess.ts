@@ -25,9 +25,15 @@ export const isPayrollSectionPage = (pagePath: string): boolean => PAYROLL_SECTI
  */
 export const EMPLOYEE_PAYSLIP_PAGE = '/employee/payslip';
 
+/**
+ * «Приём на работу» (миграция 399): ключ решают флаг hiring_onboarding_enabled и охват — сервер кладёт его в page_access
+ * и убирает у остальных, в том числе у администраторов (флаг выключен — раздела нет ни у кого).
+ */
+export const HIRING_ONBOARDING_PAGE = '/staff-control/onboarding';
+
 /** Ключ, который администратору не открывается автоматически: смотрим page_access, как у всех. */
 const isListOnlyPage = (pagePath: string): boolean => (
-  isPayrollSectionPage(pagePath) || pagePath === EMPLOYEE_PAYSLIP_PAGE
+  isPayrollSectionPage(pagePath) || pagePath === EMPLOYEE_PAYSLIP_PAGE || pagePath === HIRING_ONBOARDING_PAGE
 );
 
 type ProfileAccess = Pick<UserProfile, 'is_admin' | 'page_access'>;

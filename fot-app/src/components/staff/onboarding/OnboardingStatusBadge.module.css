@@ -1,0 +1,47 @@
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 9px;
+  border: 1px solid currentColor;
+  border-radius: 20px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.badge[data-status='awaiting_manager'] {
+  color: var(--warning);
+  background: var(--warning-muted);
+}
+
+.badge[data-status='submitted'] {
+  color: var(--accent);
+  background: var(--accent-muted);
+}
+
+.badge[data-status='returned'] {
+  color: var(--error);
+  background: var(--error-muted);
+}
+
+.badge[data-status='approved'] {
+  color: var(--purple);
+  background: color-mix(in srgb, var(--purple) 12%, transparent);
+}
+
+.badge[data-status='completed'] {
+  color: var(--success);
+  background: var(--success-muted);
+}
+
+.badge[data-status='cancelled'] {
+  color: var(--text-tertiary);
+  background: var(--bg-tertiary);
+}

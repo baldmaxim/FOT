@@ -1,0 +1,263 @@
+/*
+ * Список бланков приёма. Mobile-first: карточки в колонку; с 768px — карточки в две колонки;
+ * с 1280px — таблица со строкой заголовков.
+ */
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* Отступы в ЛК (EmployeeLayout не пэддит контент). */
+.padded {
+  padding: 12px 12px calc(24px + env(safe-area-inset-bottom));
+}
+
+.toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color 0.15s ease-out, background-color 0.15s ease-out, color 0.15s ease-out;
+}
+
+.chip:hover {
+  border-color: var(--border-light);
+  color: var(--text-primary);
+}
+
+.chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.chipActive,
+.chipActive:hover {
+  border-color: var(--accent);
+  background: var(--accent-muted);
+  color: var(--text-primary);
+}
+
+.chipCount {
+  font-weight: 800;
+  color: var(--text-tertiary);
+}
+
+.chipActive .chipCount {
+  color: var(--accent);
+}
+
+.search {
+  width: 100%;
+}
+
+/* ─── Список / таблица ────────────────────────────────────────────────────── */
+.list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.headRow {
+  display: none;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 6px 12px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.15s ease-out, border-color 0.15s ease-out;
+}
+
+.row:hover {
+  border-color: var(--border-light);
+  background: var(--surface-hover);
+}
+
+.row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.cellMain {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.name {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.mine {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--accent-muted);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  vertical-align: 2px;
+  white-space: nowrap;
+}
+
+.position {
+  font-size: 13px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.cellStatus {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  max-width: 46vw;
+}
+
+.cell {
+  grid-column: 1 / -1;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.cell::before {
+  content: attr(data-caption) ': ';
+  color: var(--text-tertiary);
+}
+
+@media (min-width: 768px) {
+  .padded {
+    padding: 20px 24px 32px;
+  }
+
+  .toolbar {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .search {
+    width: 320px;
+  }
+
+  .list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .cellStatus {
+    max-width: none;
+  }
+}
+
+/* Компактнее — только с мышью: на iPad в альбомной тап-цели остаются 44px. */
+@media (min-width: 769px) and (pointer: fine) {
+  .chip {
+    min-height: 36px;
+    font-size: 13px;
+  }
+}
+
+@media (min-width: 1280px) {
+  .list {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    background: var(--surface);
+  }
+
+  .headRow,
+  .row {
+    display: grid;
+    grid-template-columns: minmax(220px, 2fr) minmax(140px, 1.3fr) 104px minmax(150px, 1.3fr) minmax(150px, 1.3fr) 160px;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 16px;
+  }
+
+  .headRow {
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-secondary);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--text-tertiary);
+  }
+
+  .row {
+    border: 0;
+    border-bottom: 1px solid var(--border-subtle);
+    border-radius: 0;
+  }
+
+  .row:last-child {
+    border-bottom: 0;
+  }
+
+  .cell,
+  .cellStatus {
+    grid-column: auto;
+    grid-row: auto;
+    justify-self: start;
+  }
+
+  .cell::before {
+    content: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chip,
+  .row {
+    transition: none;
+  }
+}

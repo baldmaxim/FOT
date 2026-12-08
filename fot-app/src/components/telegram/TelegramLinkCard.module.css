@@ -1,0 +1,115 @@
+/* Строка «Подключить Telegram» под заголовком колокольчика. Mobile-first: тап-цели 44px. */
+.card {
+  flex-shrink: 0;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-tertiary);
+}
+
+.row,
+.confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.confirm {
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  flex-shrink: 0;
+  color: var(--accent);
+  background: var(--accent-muted);
+}
+
+.text,
+.confirmText {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.text b {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.action {
+  flex-shrink: 0;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color 0.15s ease-out, color 0.15s ease-out;
+}
+
+.action:hover:not(:disabled) {
+  border-color: var(--border-light);
+  color: var(--text-primary);
+}
+
+.action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.primary {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.danger {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+.hint {
+  margin: 4px 0 2px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-tertiary);
+}
+
+.link {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* Десктоп с мышью — компактнее, как остальная шапка колокольчика. */
+@media (min-width: 769px) and (pointer: fine) {
+  .action {
+    min-height: 30px;
+    font-size: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .action {
+    transition: none;
+  }
+}

@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { FC } from 'react';
 import type { INotification } from '../../services/notificationService';
 import { useOverlayDismiss } from '../../hooks/useOverlayDismiss';
+import { TelegramLinkCard } from '../telegram/TelegramLinkCard';
 import styles from './NotificationDropdown.module.css';
 
 interface INotificationDropdownProps {
@@ -55,6 +56,17 @@ const TypeIcon: FC<{ type: string }> = ({ type }) => {
       <div className={`${styles.itemIcon} ${styles.iconChat}`}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+        </svg>
+      </div>
+    );
+  }
+  if (type.startsWith('hiring_onboarding_')) {
+    return (
+      <div className={`${styles.itemIcon} ${styles.iconOnboarding}`}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <rect x="5" y="3" width="14" height="18" rx="2" />
+          <path d="M9 3h6v3H9z" />
+          <path d="M9 13l2 2 4-4" />
         </svg>
       </div>
     );
@@ -141,6 +153,7 @@ export const NotificationDropdown: FC<INotificationDropdownProps> = ({
             </button>
           )}
         </div>
+        <TelegramLinkCard />
         <div className={styles.list}>
           {loading && <div className={styles.loading}>Загрузка...</div>}
           {!loading && notifications.length === 0 && (

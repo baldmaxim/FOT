@@ -98,6 +98,7 @@ const ApprovalsPage = lazy(() => import('./pages/approvals/ApprovalsPage').then(
 // Staff Control
 const StaffControlHubPage = lazy(() => import('./pages/StaffControlHubPage').then(m => ({ default: m.StaffControlHubPage })));
 const HiringRequestsBoard = lazy(() => import('./components/staff/hiring/HiringRequestsBoard').then(m => ({ default: m.HiringRequestsBoard })));
+const OnboardingBoard = lazy(() => import('./components/staff/onboarding/OnboardingBoard').then(m => ({ default: m.OnboardingBoard })));
 
 // Employee portal
 const EmployeeDashboardPage = lazy(() => import('./pages/employee/EmployeeDashboardPage').then(m => ({ default: m.EmployeeDashboardPage })));
@@ -366,6 +367,20 @@ const AppRoutes = () => {
           />
         </Route>
 
+        {/* «Приём на работу» в ЛК — бланки заявок на приём (миграция 399): отдел кадров, ИТ по галочке, участники
+            бланка (руководитель, ответственный, создатель). Ключ кладёт сервер только при включённом флаге; сюда ведут
+            уведомления колокольчика (?form=<id>). */}
+        <Route element={<ProtectedRoute requiredPage="/staff-control/onboarding" />}>
+          <Route
+            path="/employee/onboarding"
+            element={
+              <EmployeeLayout title="Приём на работу">
+                <OnboardingBoard padded />
+              </EmployeeLayout>
+            }
+          />
+        </Route>
+
         <Route element={<ProtectedRoute requiredPage="/dashboard" />}>
           <Route
             path="/dashboard"
@@ -491,7 +506,7 @@ const AppRoutes = () => {
 {/* Хаб сам фильтрует вкладки по правам (HubShell), поэтому пускаем и тех, у кого
             есть только «Заявки на поиск сотрудников» или «Вводный инструктаж» (роль ОТиТБ)
             — иначе пункт меню виден, а страница 403. */}
-        <Route element={<ProtectedRoute requiredPage={['/staff-control', '/staff-control/hiring', '/staff-control/weekends', '/staff-control/corrections', '/staff-control/dormitory', '/staff-control/deductions']} />}>
+        <Route element={<ProtectedRoute requiredPage={['/staff-control', '/staff-control/hiring', '/staff-control/onboarding', '/staff-control/weekends', '/staff-control/corrections', '/staff-control/dormitory', '/staff-control/deductions']} />}>
           <Route
             path="/staff-control"
             element={

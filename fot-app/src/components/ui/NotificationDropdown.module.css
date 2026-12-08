@@ -142,6 +142,14 @@
   color: var(--success);
 }
 
+.iconOnboarding {
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+}
+
+.iconOnboarding svg {
+  color: var(--success);
+}
+
 .iconChat {
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }

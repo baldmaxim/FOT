@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { UserProfile } from '../types/auth';
 import {
   EMPLOYEE_PAYSLIP_PAGE,
+  HIRING_ONBOARDING_PAGE,
   PAYROLL_SECTION_PAGES,
   isPayrollSectionPage,
   profileCanEditPage,
@@ -91,5 +92,20 @@ describe('расчётный лист в ЛК — только по page_access,
   it('сотрудник без ключа — нет; прочие страницы ЛК админу открыты как раньше', () => {
     expect(profileCanViewPage(office(), EMPLOYEE_PAYSLIP_PAGE)).toBe(false);
     expect(profileCanViewPage(admin(), '/employee/sim')).toBe(true);
+  });
+});
+
+describe('«Приём на работу» — только по page_access, даже у администратора (миграция 399)', () => {
+  it('флаг выключен (ключа нет) — админ вкладку не видит', () => {
+    expect(HIRING_ONBOARDING_PAGE).toBe('/staff-control/onboarding');
+    expect(profileCanViewPage(admin(), HIRING_ONBOARDING_PAGE)).toBe(false);
+    expect(profileCanEditPage(admin(), HIRING_ONBOARDING_PAGE)).toBe(false);
+  });
+
+  it('флаг включён (ключ пришёл) — видят админ и участник, правки по ключу нет', () => {
+    const access = { [HIRING_ONBOARDING_PAGE]: { can_view: true, can_edit: false } };
+    expect(profileCanViewPage(admin(access), HIRING_ONBOARDING_PAGE)).toBe(true);
+    expect(profileCanViewPage(office(access), HIRING_ONBOARDING_PAGE)).toBe(true);
+    expect(profileCanEditPage(office(access), HIRING_ONBOARDING_PAGE)).toBe(false);
   });
 });
