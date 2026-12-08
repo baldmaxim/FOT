@@ -365,16 +365,17 @@ router.post(
 );
 
 // «Организации заказчиков» экрана «Сотрудники на объектах» (миграция 397): какие подрядные организации
-// показывать отдельной строкой. Только показ; отмечает тот, кто правит «Настройки СКУД» (администраторы).
+// показывать отдельной строкой. Только показ; отмечает тот, у кого правка отдельного права
+// «Сотрудники на объектах — Организации заказчиков» в «Ролях» (миграция 398), «Настройки СКУД» не нужны.
 router.get(
   '/presence-customer-orgs',
-  requirePageAccess('/skud-settings', 'edit'),
+  requirePageAccess('/skud-presence/customer-orgs', 'edit'),
   noStore,
   skudPresenceCustomerOrgsController.list
 );
 router.put(
   '/presence-customer-orgs',
-  requirePageAccess('/skud-settings', 'edit'),
+  requirePageAccess('/skud-presence/customer-orgs', 'edit'),
   requireCritical2FA,
   noStore,
   skudPresenceCustomerOrgsController.save

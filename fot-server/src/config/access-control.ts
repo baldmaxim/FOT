@@ -108,6 +108,7 @@ export const PAGE_PATHS = {
   MTS_BUSINESS: '/mts-business',
   SKUD_PRESENCE: '/skud-presence',
   SKUD_PRESENCE_ALL_OBJECTS: '/skud-presence/all-objects',
+  SKUD_PRESENCE_CUSTOMER_ORGS: '/skud-presence/customer-orgs',
   CONTRACTOR: '/contractor',
   ADMIN_CONTRACTOR_APPROVALS: '/admin/contractor-approvals',
   ADMIN_CONTRACTOR_APPROVALS_SUBMISSIONS: '/admin/contractor-approvals/submissions',
@@ -170,6 +171,9 @@ export const DEFAULT_ACCESS_PAGE_CATALOG: PageCatalogItem[] = [
   // Все объекты на «Сотрудниках на объектах» и в их выгрузке. Действует только вместе с /skud-presence;
   // назначения объектов сотрудникам и общий скоуп объектов не меняет.
   { key: '/skud-presence/all-objects',  label: 'Сотрудники на объектах — все объекты (только просмотр)', group_code: 'overview', group_label: 'Обзор и заявления', area: 'admin', surface: 'technical', supports_edit: false, sort_order: 41, is_active: true },
+  // Кнопка «Организации заказчиков» на «Сотрудниках на объектах»: какие подрядные организации показывать
+  // отдельной строкой (миграции 397, 398). Только показ; «Настройки СКУД» не открывает.
+  { key: '/skud-presence/customer-orgs', label: 'Сотрудники на объектах — Организации заказчиков', group_code: 'overview', group_label: 'Обзор и заявления', area: 'admin', surface: 'technical', supports_edit: true, sort_order: 42, is_active: true },
   // ── Админка: управление ──
   { key: '/staff-control',              label: 'Управление кадрами',                   group_code: 'work',  group_label: 'Управление',           area: 'admin',    surface: 'page',      supports_edit: true,  sort_order: 100, is_active: true },
   // Вся организация в «Управлении кадрами» на чтение. Действует только у роли «Табельщица» и

@@ -107,9 +107,9 @@ export const SkudPresencePage: FC = () => {
   const [detailsBucket, setDetailsBucket] = useState<IFilteredBucket | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [customerOrgsOpen, setCustomerOrgsOpen] = useState(false);
-  // «Организации заказчиков» отмечает тот, кто правит «Настройки СКУД» (сервер проверяет то же право).
+  // «Организации заказчиков» отмечает тот, у кого правка отдельного права в «Ролях» (сервер проверяет то же).
   const { canEditPage } = useAuth();
-  const canEditCustomerOrgs = canEditPage('/skud-settings');
+  const canEditCustomerOrgs = canEditPage('/skud-presence/customer-orgs');
 
   // Прямой эфир: socket `presence_updated` (как на дашборде) → мгновенный
   // refetch. 30-сек polling в usePresenceByObjectQuery остаётся как fallback.
