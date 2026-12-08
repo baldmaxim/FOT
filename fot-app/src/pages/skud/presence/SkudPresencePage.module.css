@@ -150,6 +150,46 @@
   }
 }
 
+/* «Организации заказчиков» (только правка «Настроек СКУД») — рядом с экспортом, справа. */
+.customerOrgsBtn {
+  margin-left: auto;
+  align-self: center;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: var(--accent-muted);
+  color: var(--accent);
+  font-size: 0.85rem;
+  cursor: pointer;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition: background-color 150ms ease-out;
+}
+
+.customerOrgsBtn:hover {
+  background: var(--primary-light);
+}
+
+.customerOrgsBtn + .exportBtn {
+  margin-left: 0;
+}
+
+@media (max-width: 430px) {
+  .customerOrgsBtn {
+    margin-left: 0;
+    width: 100%;
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .customerOrgsBtn {
+    transition: none;
+  }
+}
+
 .companyFilter {
   display: flex;
   flex-wrap: wrap;

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { skudController } from '../controllers/skud.controller.js';
+import { skudPresenceCustomerOrgsController } from '../controllers/skud-presence-customer-orgs.controller.js';
 import { authenticate, requireAnyPageAccess, requirePageAccess, requireCritical2FA } from '../middleware/auth.js';
 import { importLimiter } from '../middleware/rateLimit.js';
 import { registerCache, invalidateCaches } from '../middleware/cacheResponse.js';
@@ -361,6 +362,22 @@ router.post(
   '/access-point-settings/zone',
   requirePageAccess('/skud-settings', 'edit'),
   skudController.changeAccessPointZone
+);
+
+// «Организации заказчиков» экрана «Сотрудники на объектах» (миграция 397): какие подрядные организации
+// показывать отдельной строкой. Только показ; отмечает тот, кто правит «Настройки СКУД» (администраторы).
+router.get(
+  '/presence-customer-orgs',
+  requirePageAccess('/skud-settings', 'edit'),
+  noStore,
+  skudPresenceCustomerOrgsController.list
+);
+router.put(
+  '/presence-customer-orgs',
+  requirePageAccess('/skud-settings', 'edit'),
+  requireCritical2FA,
+  noStore,
+  skudPresenceCustomerOrgsController.save
 );
 
 // PUT /api/skud/access-point-settings - прежнее сохранение без дат, отключено (409)

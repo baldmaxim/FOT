@@ -2,6 +2,8 @@
  * СКУД: общие хелперы и кэши, используемые несколькими сервисами.
  */
 import { query } from '../config/postgres.js';
+import { getContractorRootId } from '../config/contractor.js';
+import { CUSTOMER_GROUP_ID, CUSTOMER_GROUP_NAME } from './skud-customer-group.js';
 import { normalizeMatchName } from './name-match.utils.js';
 import { buildInternalPoints, type IAccessPointZonePeriod, type IInternalPoints } from '../utils/accessPointZones.js';
 
@@ -54,6 +56,22 @@ export function invalidateDeptTreeCache(): void {
 const COMPANY_RESOLVE_CACHE_TTL = 5 * 60_000;
 const OBJECT_ROOT_NAME = 'Объект';
 
+/**
+ * Отмеченные «Организации заказчиков» (миграция 397, см. skud-customer-group.ts). Таблицы ещё нет (бэкенд выкатили раньше 397) — пусто: экран работает как до 397,
+ * а не падает.
+ */
+async function loadCustomerOrgIds(): Promise<string[]> {
+  try {
+    const rows = await query<{ org_department_id: string }>(
+      'SELECT org_department_id FROM skud_presence_customer_orgs',
+    );
+    return (rows || []).map(row => row.org_department_id);
+  } catch (error) {
+    if ((error as { code?: string } | null)?.code === '42P01') return [];
+    throw error;
+  }
+}
+
 export interface ICompanyResolveMeta {
   id: string;
   name: string;
@@ -62,6 +80,7 @@ export interface ICompanyResolveMeta {
 
 interface ICompanyResolveIndex {
   rootId: string | null;
+  /** Отдел → «компания»: прямой ребёнок «Объекта» либо CUSTOMER_GROUP_ID для ветки организации заказчика. */
   companyByDeptId: Map<string, string>;
   companyMeta: Map<string, ICompanyResolveMeta>;
   companyBySigurId: Map<number, string>;
@@ -71,6 +90,8 @@ interface ICompanyResolveIndex {
    * `sigur_department_id` у local company пуст или не совпадает с Sigur root.
    */
   companyByNormalizedName: Map<string, string>;
+  /** Sigur-id узлов ветки организаций заказчиков (сама организация и поддерево) — для людей без карточки ФОТ. */
+  customerSigurDeptIds: Set<number>;
 }
 
 let companyResolveCache: { data: ICompanyResolveIndex; expiresAt: number } | null = null;
@@ -78,6 +99,9 @@ let companyResolveCache: { data: ICompanyResolveIndex; expiresAt: number } | nul
 /**
  * Резолвит для каждого отдела ID его «компании» = прямого ребёнка корневого
  * узла «Объект» (parent_id IS NULL AND name='Объект', см. sigur-sync-structure.service.ts).
+ * Исключение — организации заказчиков: отмеченный прямой ребёнок «Подрядных организаций» со всем поддеревом
+ * получает компанию CUSTOMER_GROUP_ID. Отметка на узле вне «Подрядных» (организацию перенесли в Sigur)
+ * не действует — иначе она увела бы в «Заказчики» чужую ветку.
  * Кэш 5 мин, инвалидируется через invalidateDeptTreeCache().
  */
 export async function getCompanyResolveIndex(): Promise<ICompanyResolveIndex> {
@@ -86,17 +110,41 @@ export async function getCompanyResolveIndex(): Promise<ICompanyResolveIndex> {
     return companyResolveCache.data;
   }
 
-  const allDepts = await getAllDepartmentsTree();
+  const [allDepts, contractorRootId, markedOrgIds] = await Promise.all([
+    getAllDepartmentsTree(),
+    getContractorRootId(),
+    loadCustomerOrgIds(),
+  ]);
   const root = allDepts.find(d => d.parent_id === null && d.name === OBJECT_ROOT_NAME) || null;
   const companyByDeptId = new Map<string, string>();
   const companyMeta = new Map<string, ICompanyResolveMeta>();
   const companyBySigurId = new Map<number, string>();
   const companyByNormalizedName = new Map<string, string>();
+  const customerSigurDeptIds = new Set<number>();
 
   if (root) {
     const childrenByParent = buildChildrenIndex(allDepts);
     const directChildren = childrenByParent.get(root.id) || [];
     const metaById = new Map(allDepts.map(d => [d.id, d]));
+
+    // Ветки заказчиков — до компаний: обход компании ниже пропускает уже занятые узлы и в них не зайдёт.
+    const customerOrgIds = contractorRootId
+      ? markedOrgIds.filter(id => metaById.get(id)?.parent_id === contractorRootId)
+      : [];
+    if (customerOrgIds.length > 0) {
+      companyMeta.set(CUSTOMER_GROUP_ID, { id: CUSTOMER_GROUP_ID, name: CUSTOMER_GROUP_NAME, sigur_department_id: null });
+      companyByNormalizedName.set(normalizeMatchName(CUSTOMER_GROUP_NAME), CUSTOMER_GROUP_ID);
+      const stack: string[] = [...customerOrgIds];
+      while (stack.length > 0) {
+        const current = stack.pop()!;
+        if (companyByDeptId.has(current)) continue;
+        companyByDeptId.set(current, CUSTOMER_GROUP_ID);
+        const sigurId = metaById.get(current)?.sigur_department_id;
+        if (sigurId != null) customerSigurDeptIds.add(Number(sigurId));
+        const kids = childrenByParent.get(current);
+        if (kids) stack.push(...kids);
+      }
+    }
 
     for (const companyId of directChildren) {
       const node = metaById.get(companyId);
@@ -132,6 +180,7 @@ export async function getCompanyResolveIndex(): Promise<ICompanyResolveIndex> {
     companyMeta,
     companyBySigurId,
     companyByNormalizedName,
+    customerSigurDeptIds,
   };
   companyResolveCache = { data, expiresAt: now + COMPANY_RESOLVE_CACHE_TTL };
   return data;

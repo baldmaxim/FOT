@@ -9,6 +9,7 @@
  * «Всего» — уникальные люди за день по всем показанным объектам, а не сумма строк.
  */
 import { getCompanyResolveIndex } from './skud-shared.service.js';
+import { CUSTOMER_GROUP_ID } from './skud-customer-group.js';
 import { normalizeMatchName } from './name-match.utils.js';
 import {
   NO_OBJECT_KEY,
@@ -117,11 +118,21 @@ const collator = new Intl.Collator('ru', { sensitivity: 'base' });
 
 export const sumCounts = (counts: number[]): number => counts.reduce((sum, value) => sum + value, 0);
 
-/** Сумма за период ↓, затем имя; «хвостовой» ключ (Без объекта / Без компании) — в конце. */
-function sortRows<T extends IPresenceMonthStatsRow>(rows: T[], tailKey: string): T[] {
+/** Ключ строки «Организации заказчиков» (компания на день — `local:<id компании>`). */
+export const CUSTOMER_COMPANY_KEY = `local:${CUSTOMER_GROUP_ID}`;
+
+/**
+ * Сумма за период ↓, затем имя; «хвостовые» ключи — в конце в своём порядке: у компаний «Организации
+ * заказчиков», за ней «Без компании», у объектов — «Без объекта».
+ */
+function sortRows<T extends IPresenceMonthStatsRow>(rows: T[], tailKeys: readonly string[]): T[] {
+  const tailRank = (key: string): number => {
+    const index = tailKeys.indexOf(key);
+    return index === -1 ? -1 : index;
+  };
   return [...rows].sort((a, b) => {
-    if (a.key === tailKey && b.key !== tailKey) return 1;
-    if (b.key === tailKey && a.key !== tailKey) return -1;
+    const rankDiff = tailRank(a.key) - tailRank(b.key);
+    if (rankDiff !== 0) return rankDiff;
     const diff = sumCounts(b.counts) - sumCounts(a.counts);
     return diff !== 0 ? diff : collator.compare(a.name, b.name);
   });
@@ -182,12 +193,12 @@ export function buildPresenceMonthStats(
 
   const rows: IPresenceMonthStatsObject[] = [...objects.values()].map(({ acc, companies }) => ({
     ...toRow(acc),
-    companies: sortRows([...companies.values()].map(toRow), NO_COMPANY_KEY),
+    companies: sortRows([...companies.values()].map(toRow), [CUSTOMER_COMPANY_KEY, NO_COMPANY_KEY]),
   }));
 
   return {
     dates,
-    objects: sortRows(rows, NO_OBJECT_KEY),
+    objects: sortRows(rows, [NO_OBJECT_KEY]),
     total: total.map(set => set.size),
   };
 }

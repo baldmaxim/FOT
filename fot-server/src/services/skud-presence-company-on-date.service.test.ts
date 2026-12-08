@@ -57,6 +57,7 @@ vi.mock('./skud-shared.service.js', () => ({
     ]),
     companyBySigurId: new Map(),
     companyByNormalizedName: new Map(),
+    customerSigurDeptIds: new Set(),
   })),
 }));
 

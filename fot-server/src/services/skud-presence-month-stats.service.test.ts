@@ -33,10 +33,12 @@ vi.mock('./skud-shared.service.js', () => ({
     companyMeta: new Map([['c-podr', { id: 'c-podr', name: 'Подрядные организации', sigur_department_id: 5 }]]),
     companyBySigurId: new Map(),
     companyByNormalizedName: new Map([['подрядные организации', 'c-podr']]),
+    customerSigurDeptIds: new Set(),
   })),
 }));
 
 const {
+  CUSTOMER_COMPANY_KEY,
   buildExternalCompanyResolver,
   buildPresenceMonthStats,
   computePresenceMonthStats,
@@ -156,6 +158,28 @@ describe('buildPresenceMonthStats', () => {
     expect(stats.objects[0].companies.map(c => c.name)).toEqual(['ЛИНИЯ', 'Без компании']);
   });
 
+  it('«Организации заказчиков» — после компаний и перед «Без компании», при любой численности', () => {
+    const companyOfWithCustomers = (employee: IPresenceExportEmployee, group: { company_name: string | null }) => (
+      group.company_name === 'Организации заказчиков'
+        ? { key: CUSTOMER_COMPANY_KEY, name: 'Организации заказчиков' }
+        : companyOf(employee, group)
+    );
+    const stats = buildPresenceMonthStats([
+      day('2026-09-01', [
+        { key: 'obj-1', name: 'ЖК Wave', groups: [
+          { company: null, employees: [emp(1)] },
+          { company: 'Организации заказчиков', employees: [emp(2), emp(3), emp(4)] },
+          { company: 'СУ-10', employees: [emp(5)] },
+          { company: 'Подрядные организации', employees: [emp(6), emp(7)] },
+        ] },
+      ]),
+    ], dates, companyOfWithCustomers);
+
+    expect(stats.objects[0].companies.map(c => c.name)).toEqual([
+      'Подрядные организации', 'СУ-10', 'Организации заказчиков', 'Без компании',
+    ]);
+  });
+
   it('дни вне периода не учитываются, пустые дни — нули', () => {
     const stats = buildPresenceMonthStats([
       day('2026-08-31', [{ key: 'obj-1', name: 'ЖК Alia', groups: [{ company: 'СУ-10', employees: [emp(1)] }] }]),
@@ -174,6 +198,14 @@ describe('buildExternalCompanyResolver', () => {
 
   it('имя совпало с локальной компанией — сливается с ней', () => {
     expect(resolve(group('ПОДРЯДНЫЕ  организации'))).toEqual({ key: 'local:c-podr', name: 'Подрядные организации' });
+  });
+
+  it('внешний из ветки заказчика (группа «Организации заказчиков») — в той же строке, что люди с карточкой', () => {
+    const withCustomers = buildExternalCompanyResolver(
+      new Map([['организации заказчиков', 'customers']]),
+      id => (id === 'customers' ? 'Организации заказчиков' : undefined),
+    );
+    expect(withCustomers(group('Организации заказчиков'))).toEqual({ key: CUSTOMER_COMPANY_KEY, name: 'Организации заказчиков' });
   });
 
   it('незнакомая Sigur-компания — свой ключ, без компании — «Без компании»', () => {

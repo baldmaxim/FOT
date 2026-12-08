@@ -109,6 +109,7 @@ beforeEach(() => {
     companyMeta: new Map(),
     companyBySigurId: new Map(),
     companyByNormalizedName: new Map(),
+    customerSigurDeptIds: new Set(),
   });
   internalPointsMock.mockResolvedValue(new Set());
   sigurResolveMock.mockResolvedValue(new Map());
@@ -166,6 +167,7 @@ describe('getPresenceByObject', () => {
       ]),
       companyBySigurId: new Map([[100, 'company-1'], [200, 'company-2']]),
       companyByNormalizedName: new Map([['ооо альфа', 'company-1'], ['ооо бета', 'company-2']]),
+      customerSigurDeptIds: new Set(),
     });
 
     const data = await getPresenceByObject();
@@ -212,6 +214,7 @@ describe('getPresenceByObject', () => {
       companyMeta: new Map([['company-1', { id: 'company-1', name: 'ООО Альфа', sigur_department_id: 100 }]]),
       companyBySigurId: new Map([[100, 'company-1']]),
       companyByNormalizedName: new Map([['ооо альфа', 'company-1']]),
+      customerSigurDeptIds: new Set(),
     });
 
     const data = await getPresenceByObject();
@@ -242,6 +245,7 @@ describe('getPresenceByObject', () => {
       companyMeta: new Map([['company-1', { id: 'company-1', name: 'ООО Альфа', sigur_department_id: 100 }]]),
       companyBySigurId: new Map([[100, 'company-1']]),
       companyByNormalizedName: new Map([['ооо альфа', 'company-1']]),
+      customerSigurDeptIds: new Set(),
     });
 
     const data = await getPresenceByObject();
@@ -269,6 +273,7 @@ describe('getPresenceByObject', () => {
       companyMeta: new Map([['company-1', { id: 'company-1', name: 'ООО Альфа', sigur_department_id: 100 }]]),
       companyBySigurId: new Map([[100, 'company-1']]),
       companyByNormalizedName: new Map([['ооо альфа', 'company-1']]),
+      customerSigurDeptIds: new Set(),
     });
 
     const data = await getPresenceByObject();
@@ -386,6 +391,7 @@ describe('getPresenceByObject', () => {
       companyMeta: new Map([['company-1', { id: 'company-1', name: 'ООО Альфа', sigur_department_id: 100 }]]),
       companyBySigurId: new Map([[100, 'company-1']]),
       companyByNormalizedName: new Map([['ооо альфа', 'company-1']]),
+      customerSigurDeptIds: new Set(),
     });
     sigurResolveMock.mockResolvedValue(new Map([
       ['чужой иван', makeSigurMatch(100, 'ООО Альфа', 110, 'Бригада №2')],
@@ -430,6 +436,7 @@ describe('getPresenceByObject', () => {
       companyMeta: new Map([['company-1', { id: 'company-1', name: 'Бригада №2', sigur_department_id: null }]]),
       companyBySigurId: new Map(),
       companyByNormalizedName: new Map(),
+      customerSigurDeptIds: new Set(),
     });
     // Unsynced: Sigur department.name = «Бригада №2» (совпадает с local company-1.name).
     sigurResolveMock.mockResolvedValue(new Map([
@@ -466,6 +473,7 @@ describe('getPresenceByObject', () => {
       companyMeta: new Map([['company-1', { id: 'company-1', name: 'Без компании', sigur_department_id: null }]]),
       companyBySigurId: new Map(),
       companyByNormalizedName: new Map(),
+      customerSigurDeptIds: new Set(),
     });
 
     const data = await getPresenceByObject();
@@ -473,6 +481,87 @@ describe('getPresenceByObject', () => {
     expect(sklad.companies).toHaveLength(2);
     const ids = sklad.companies.map(c => c.company_id).sort();
     expect(ids).toEqual([NO_COMPANY_ID, 'company-1'].sort());
+  });
+
+  it('«Организации заказчиков» — последней строкой, даже когда людей в ней больше', async () => {
+    travelMock.mockResolvedValue([makeTravelObject('obj-1', 'Wave', ['Турникет-1'])]);
+    presenceMock.mockResolvedValue([
+      makePresenceItem({ employee_id: 1, full_name: 'Свой', last_access_point: 'Турникет-1' }),
+      makePresenceItem({ employee_id: 2, full_name: 'Заказчик Один', last_access_point: 'Турникет-1' }),
+      makePresenceItem({ employee_id: 3, full_name: 'Заказчик Два', last_access_point: 'Турникет-1' }),
+    ]);
+    pgQuery.mockImplementation((sql: string) => Promise.resolve(sql.includes('FROM employees')
+      ? [
+        { id: 1, org_department_id: 'dept-su10', sigur_employee_id: null },
+        { id: 2, org_department_id: 'dept-customer', sigur_employee_id: null },
+        { id: 3, org_department_id: 'dept-customer-sub', sigur_employee_id: null },
+      ]
+      : []));
+    companyResolveMock.mockResolvedValue({
+      rootId: 'root',
+      companyByDeptId: new Map([
+        ['dept-su10', 'company-su10'],
+        ['dept-customer', 'customers'],
+        ['dept-customer-sub', 'customers'],
+      ]),
+      companyMeta: new Map([
+        ['company-su10', { id: 'company-su10', name: '(СУ-10) ООО СУ-10', sigur_department_id: 1 }],
+        ['customers', { id: 'customers', name: 'Организации заказчиков', sigur_department_id: null }],
+      ]),
+      companyBySigurId: new Map(),
+      companyByNormalizedName: new Map(),
+      customerSigurDeptIds: new Set([700]),
+    });
+
+    const data = await getPresenceByObject();
+    const wave = data.buckets.find(b => b.object_id === 'obj-1')!;
+    expect(wave.companies.map(c => [c.company_id, c.online_count])).toEqual([
+      ['company-su10', 1],
+      ['customers', 2],
+    ]);
+    expect(wave.online_count).toBe(3);
+  });
+
+  it('человек без карточки из ветки заказчика — в «Организациях заказчиков», а не группой своей папки', async () => {
+    travelMock.mockResolvedValue([makeTravelObject('obj-1', 'Wave', ['Турникет-1'])]);
+    presenceMock.mockResolvedValue([
+      makePresenceItem({ employee_id: 2, full_name: 'Заказчик С Карточкой', last_access_point: 'Турникет-1' }),
+    ]);
+    pgQuery.mockImplementation((sql: string) => {
+      if (sql.includes('FROM skud_events') && sql.includes('employee_id IS NULL')) {
+        return Promise.resolve([
+          { physical_person: 'Гость Заказчика', event_time: '09:00:00', direction: 'entry', access_point: 'Турникет-1' },
+          { physical_person: 'Подрядчик Чужой', event_time: '09:00:00', direction: 'entry', access_point: 'Турникет-1' },
+        ]);
+      }
+      if (sql.includes('FROM employees')) {
+        return Promise.resolve([{ id: 2, org_department_id: 'dept-customer', sigur_employee_id: null }]);
+      }
+      return Promise.resolve([]);
+    });
+    sigurResolveMock.mockResolvedValue(new Map([
+      ['гость заказчика', makeSigurMatch(62585, 'Подрядные организации', 700, 'Стройинвест ООО')],
+      ['подрядчик чужой', makeSigurMatch(62585, 'Подрядные организации', 555, 'Электромонтаж')],
+    ]));
+    companyResolveMock.mockResolvedValue({
+      rootId: 'root',
+      companyByDeptId: new Map([['dept-customer', 'customers']]),
+      companyMeta: new Map([
+        ['customers', { id: 'customers', name: 'Организации заказчиков', sigur_department_id: null }],
+      ]),
+      companyBySigurId: new Map(),
+      companyByNormalizedName: new Map(),
+      customerSigurDeptIds: new Set([700]),
+    });
+
+    const data = await getPresenceByObject();
+    const wave = data.buckets.find(b => b.object_id === 'obj-1')!;
+    const customers = wave.companies.find(c => c.company_id === 'customers')!;
+    expect(customers.company_name).toBe('Организации заказчиков');
+    expect(customers.online_count).toBe(2);
+    expect(customers.employees.find(e => e.is_unsynced)?.department_name).toBe('Стройинвест ООО');
+    // Чужая папка — как раньше, своей группой; заказчики — последней.
+    expect(wave.companies.map(c => c.company_id)).toEqual([`${SIGUR_COMPANY_ID_PREFIX}555`, 'customers']);
   });
 
   it('puts unsynced person into __no_company__ when Sigur did not resolve', async () => {

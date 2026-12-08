@@ -9,6 +9,7 @@
 import { getPresence } from './skud-presence.service.js';
 import { listTravelObjects } from './skud-travel.service.js';
 import { getCompanyResolveIndex, getInternalAccessPoints } from './skud-shared.service.js';
+import { CUSTOMER_GROUP_ID, CUSTOMER_GROUP_NAME } from './skud-customer-group.js';
 import { resolveSigurEmployeesByNames, resolveSigurEmployeesByIds, normalizeMatchName } from './sigur-presence-resolver.service.js';
 import { query } from '../config/postgres.js';
 import { formatDateToISO } from '../utils/date.utils.js';
@@ -386,7 +387,12 @@ async function computePresenceByObject(
     let companyName = 'Без компании';
     let departmentName: string | null = null;
     const sigurMatch = sigurResolved.get(normalizeMatchName(state.physical_person));
-    if (sigurMatch) {
+    if (sigurMatch && companyIndex.customerSigurDeptIds.has(sigurMatch.department.sigur_department_id)) {
+      // Папка в ветке организации заказчика — та же группа, что у людей с карточкой ФОТ.
+      departmentName = sigurMatch.department.name || null;
+      companyId = CUSTOMER_GROUP_ID;
+      companyName = CUSTOMER_GROUP_NAME;
+    } else if (sigurMatch) {
       departmentName = sigurMatch.department.name || null;
       // Группа = непосредственный отдел в Sigur (папка, в которой лежит сотрудник).
       // Не root, не local company из БД: этих компаний в БД может не быть, структуру
@@ -452,7 +458,11 @@ async function computePresenceByObject(
       company.employees.sort(compareEmployees);
       bucketTotal += company.online_count;
     }
-    companies.sort((a, b) => compareByCountThenName(a.online_count, b.online_count, a.company_name, b.company_name));
+    // «Организации заказчиков» — всегда последней строкой, остальные — по численности.
+    companies.sort((a, b) => (
+      Number(a.company_id === CUSTOMER_GROUP_ID) - Number(b.company_id === CUSTOMER_GROUP_ID)
+      || compareByCountThenName(a.online_count, b.online_count, a.company_name, b.company_name)
+    ));
     finalBuckets.push({
       object_id: bucket.object_id,
       object_name: bucket.object_name,

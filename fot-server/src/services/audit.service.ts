@@ -159,6 +159,8 @@ export const AUDIT_ACTIONS = {
   // Тип зоны точки доступа (миграция 305): смена с датой начала и пересборка после неё.
   SKUD_ACCESS_POINT_ZONE_CHANGED: 'SKUD_ACCESS_POINT_ZONE_CHANGED',
   SKUD_ACCESS_POINT_ZONE_RECONCILED: 'SKUD_ACCESS_POINT_ZONE_RECONCILED',
+  // «Организации заказчиков» на экране «Сотрудники на объектах» (миграция 397).
+  SKUD_PRESENCE_CUSTOMER_ORGS_CHANGED: 'SKUD_PRESENCE_CUSTOMER_ORGS_CHANGED',
   // Sigur
   SYNC_SIGUR: 'SYNC_SIGUR',
   SYNC_SIGUR_EMPLOYEE: 'SYNC_SIGUR_EMPLOYEE',

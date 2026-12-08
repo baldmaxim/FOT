@@ -2,22 +2,23 @@ import { useMemo, useState, type FC } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { usePresenceByObjectQuery, presenceByObjectQueryKey } from '../../../hooks/useEmployeeDirectory';
 import { usePresenceRealtime } from '../../../hooks/usePresenceRealtime';
-import { MapPinIcon, UsersIcon, SearchIcon, BuildingIcon } from '../../../components/ui/Icons';
+import { UsersIcon, SearchIcon } from '../../../components/ui/Icons';
+import { useAuth } from '../../../contexts/AuthContext';
 import type {
   IPresenceByObjectResponse,
   IPresenceObjectBucket,
   IPresenceObjectCompany,
   IPresenceObjectEmployee,
 } from '../../../types';
+import { ObjectCard } from './ObjectCard';
 import { ObjectDetailsModal } from './ObjectDetailsModal';
 import { ObjectDetailView } from './ObjectDetailView';
 import { EntityFilter } from './EntityFilter';
 import { PresenceExportModal } from './PresenceExportModal';
+import { PresenceCustomerOrgsModal } from './PresenceCustomerOrgsModal';
 import { isSyncedCompanyId } from './companyId.utils';
 import styles from './SkudPresencePage.module.css';
 import { createFioMatcher, includesText, type FioSearchMode, type IFioMatcher } from '../../../utils/fioSearch';
-
-const TOP_COMPANIES_LIMIT = 5;
 
 /** ФИО — проверкой ФИО (ё = е, раскладка, опечатка — в режиме fuzzy); должность и отдел — вхождением текста. */
 const matchesEmployee = (
@@ -96,72 +97,6 @@ const filterData = (
   return run('fuzzy');
 };
 
-const pluralCompanies = (n: number): string => {
-  const mod10 = n % 10;
-  const mod100 = n % 100;
-  if (mod10 === 1 && mod100 !== 11) return 'компания';
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 'компании';
-  return 'компаний';
-};
-
-const ObjectCard: FC<{
-  bucket: IFilteredBucket;
-  onOpenDetails: (bucket: IFilteredBucket) => void;
-}> = ({ bucket, onOpenDetails }) => {
-  const visibleCompanies = bucket.companies.slice(0, TOP_COMPANIES_LIMIT);
-  const restCompanies = bucket.companies.slice(TOP_COMPANIES_LIMIT);
-  const restEmployees = restCompanies.reduce((sum, c) => sum + c.online_count, 0);
-
-  return (
-    <article
-      className={`${styles.card} ${styles.cardClickable}`}
-      onClick={() => onOpenDetails(bucket)}
-      role="button"
-      tabIndex={0}
-      onKeyDown={e => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onOpenDetails(bucket);
-        }
-      }}
-    >
-      <div className={styles.cardHeader}>
-        <div className={styles.cardTitle}>
-          <MapPinIcon className={styles.cardIcon} />
-          <span>{bucket.object_name}</span>
-        </div>
-        <div className={styles.cardCount}>
-          <span className={styles.cardCountValue}>{bucket.online_count}</span>
-          <span className={styles.cardCountLabel}>{bucket.is_partial ? 'ваши' : 'в моменте'}</span>
-        </div>
-      </div>
-      {bucket.companies.length === 0 ? (
-        <div className={styles.cardEmpty}>Сейчас никого нет</div>
-      ) : (
-        <div className={styles.cardBody}>
-          {visibleCompanies.map(company => (
-            <div key={company.company_id} className={styles.companyStatic}>
-              <span className={styles.companyName}>
-                <BuildingIcon className={styles.companyIcon} />
-                {company.company_name}
-              </span>
-              <span className={styles.companyCount}>
-                {company.online_count}
-                <span className={styles.companyCountLabel}>чел.</span>
-              </span>
-            </div>
-          ))}
-          {restCompanies.length > 0 && (
-            <div className={styles.companyStaticMore}>
-              Прочие — {restCompanies.length} {pluralCompanies(restCompanies.length)}, {restEmployees} чел.
-            </div>
-          )}
-        </div>
-      )}
-    </article>
-  );
-};
-
 export const SkudPresencePage: FC = () => {
   const { data, isLoading, isError, refetch, isFetching } = usePresenceByObjectQuery();
   const queryClient = useQueryClient();
@@ -171,6 +106,10 @@ export const SkudPresencePage: FC = () => {
   const [hideEmpty, setHideEmpty] = useState(false);
   const [detailsBucket, setDetailsBucket] = useState<IFilteredBucket | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
+  const [customerOrgsOpen, setCustomerOrgsOpen] = useState(false);
+  // «Организации заказчиков» отмечает тот, кто правит «Настройки СКУД» (сервер проверяет то же право).
+  const { canEditPage } = useAuth();
+  const canEditCustomerOrgs = canEditPage('/skud-settings');
 
   // Прямой эфир: socket `presence_updated` (как на дашборде) → мгновенный
   // refetch. 30-сек polling в usePresenceByObjectQuery остаётся как fallback.
@@ -309,6 +248,15 @@ export const SkudPresencePage: FC = () => {
             onClear={() => setSelectedObjects(new Set())}
           />
         )}
+        {canEditCustomerOrgs && (
+          <button
+            type="button"
+            className={styles.customerOrgsBtn}
+            onClick={() => setCustomerOrgsOpen(true)}
+          >
+            Организации заказчиков
+          </button>
+        )}
         <button
           type="button"
           className={styles.exportBtn}
@@ -359,6 +307,7 @@ export const SkudPresencePage: FC = () => {
       )}
 
       {exportOpen && <PresenceExportModal onClose={() => setExportOpen(false)} />}
+      {customerOrgsOpen && <PresenceCustomerOrgsModal onClose={() => setCustomerOrgsOpen(false)} />}
     </div>
   );
 };

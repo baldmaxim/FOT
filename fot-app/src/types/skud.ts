@@ -62,6 +62,13 @@ export interface IPresenceObjectCompany {
   employees: IPresenceObjectEmployee[];
 }
 
+/** Подрядная организация в окне «Организации заказчиков» (миграция 397). */
+export interface IPresenceCustomerOrg {
+  id: string;
+  name: string;
+  is_customer: boolean;
+}
+
 export interface IPresenceObjectBucket {
   object_id: string | null;
   object_name: string;

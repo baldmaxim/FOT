@@ -5,6 +5,7 @@ import type {
   SkudDailySummary,
   IEmployeePresence,
   IPresenceByObjectResponse,
+  IPresenceCustomerOrg,
   IPresenceExportFilterOptions,
   IPresenceExportRequest,
   IPresenceMonthStatsRequest,
@@ -390,6 +391,24 @@ export const skudService = {
       { signal },
     );
     return response.data;
+  },
+
+  /** «Организации заказчиков»: подрядные организации с отметкой (только правка «Настроек СКУД»). */
+  async getPresenceCustomerOrgs(signal?: AbortSignal): Promise<IPresenceCustomerOrg[]> {
+    const response = await apiClient.get<ApiResponse<IPresenceCustomerOrg[]>>(
+      '/skud/presence-customer-orgs',
+      { signal },
+    );
+    return response.data || [];
+  },
+
+  /** Заменить набор отметок; повтор того же набора ничего не меняет. Ответ — список после сохранения. */
+  async savePresenceCustomerOrgs(orgIds: string[]): Promise<IPresenceCustomerOrg[]> {
+    const response = await apiClient.put<ApiResponse<IPresenceCustomerOrg[]>>(
+      '/skud/presence-customer-orgs',
+      { org_ids: orgIds },
+    );
+    return response.data || [];
   },
 
   async getPresenceExportFilters(
