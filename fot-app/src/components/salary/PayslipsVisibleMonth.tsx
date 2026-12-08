@@ -29,7 +29,7 @@ interface IPayslipsVisibleMonthProps {
 
 /**
  * «В личном кабинете [август 2026 ▾]»: какой месяц видят сотрудники с доступом. Выбор сразу сохраняется — без кнопок и
- * подтверждений; после — тост, окно переходит на этот месяц («Просмотрен» — кто его уже открыл).
+ * подтверждений; после — тост, окно переходит на этот месяц («Предоставлен» — кто его уже открыл).
  */
 export const PayslipsVisibleMonth: FC<IPayslipsVisibleMonthProps> = ({
   state, canEdit, currentMonth, fallbackFrom, onChanged,

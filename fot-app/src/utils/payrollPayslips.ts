@@ -28,7 +28,7 @@ const BASE_COLUMNS: ReadonlyArray<IRegistryColumn<IPayslipRosterRow>> = [
     text: row => row.full_name, sortValue: row => row.full_name },
   { key: 'department_name', label: 'Подразделение', type: 'text', width: 240,
     text: row => row.department_name ?? '—', sortValue: row => row.department_name },
-  { key: 'viewed_at', label: 'Просмотрен', type: 'text', width: 180, nowrap: true,
+  { key: 'viewed_at', label: 'Предоставлен', type: 'text', width: 180, nowrap: true,
     title: 'Когда сотрудник впервые открыл расчётный лист этого месяца в личном кабинете (МСК)',
     text: viewedText, sortValue: row => row.viewed_at },
 ];
@@ -100,6 +100,6 @@ export const payslipVisibleOptions = (
 export const payslipViewNote = (data: Pick<IAdminPayslip, 'viewed_at' | 'visible_month' | 'employee_access'>, month: string): string => {
   const viewed = data.viewed_at ? formatPayslipViewedAt(data.viewed_at) : null;
   const visible = data.employee_access && data.visible_month === month;
-  if (viewed) return visible ? `Просмотрен ${viewed}` : `Просмотрен ${viewed} · сейчас сотрудник этот месяц не видит`;
-  return visible ? 'Не просматривал' : 'Сотрудник этот месяц не видит';
+  if (viewed) return visible ? `Предоставлен ${viewed}` : `Предоставлен ${viewed} · сейчас сотрудник этот месяц не видит`;
+  return visible ? 'Не предоставлен' : 'Сотрудник этот месяц не видит';
 };

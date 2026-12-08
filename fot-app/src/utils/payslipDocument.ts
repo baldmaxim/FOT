@@ -27,7 +27,7 @@ export interface IPayslipDocumentSection {
   total: IPayslipDocumentRow | null;
 }
 
-/** Расчётный лист для файла: то же, что на экране ЛК (без «Сальдо» и «Просмотрен»). */
+/** Расчётный лист для файла: то же, что на экране ЛК (без «Сальдо» и «Предоставлен»). */
 export interface IPayslipDocument {
   title: string;
   name: string;

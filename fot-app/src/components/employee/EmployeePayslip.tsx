@@ -16,7 +16,7 @@ import styles from './EmployeePayslip.module.css';
 
 interface IEmployeePayslipProps {
   payslip: IEmployeePayslipReady;
-  /** Строка внизу листка: «Просмотрен 03.12.2026 в 14:05» (ЛК) или состояние просмотра (окно «Расчётные листы»). */
+  /** Строка внизу листка: «Предоставлен 03.12.2026 в 14:05» (ЛК) или состояние просмотра (окно «Расчётные листы»). */
   note?: string | null;
 }
 

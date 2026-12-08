@@ -7,11 +7,11 @@ import {
 describe('«Расчётные листы»: строка просмотра и экспорт', () => {
   const viewed = '2026-12-03T11:05:00Z';
 
-  it('видит месяц: просмотрен (МСК) или не просматривал', () => {
+  it('видит месяц: предоставлен (МСК) или не предоставлен', () => {
     expect(payslipViewNote({ viewed_at: viewed, visible_month: '2026-10', employee_access: true }, '2026-10'))
-      .toBe('Просмотрен 03.12.2026 в 14:05');
+      .toBe('Предоставлен 03.12.2026 в 14:05');
     expect(payslipViewNote({ viewed_at: null, visible_month: '2026-10', employee_access: true }, '2026-10'))
-      .toBe('Не просматривал');
+      .toBe('Не предоставлен');
   });
 
   it('не видит: другой показанный месяц или раздел ЛК закрыт; прежний просмотр остаётся', () => {
@@ -20,7 +20,7 @@ describe('«Расчётные листы»: строка просмотра и 
     expect(payslipViewNote({ viewed_at: null, visible_month: '2026-10', employee_access: false }, '2026-10'))
       .toBe('Сотрудник этот месяц не видит');
     expect(payslipViewNote({ viewed_at: viewed, visible_month: '2026-11', employee_access: true }, '2026-10'))
-      .toBe('Просмотрен 03.12.2026 в 14:05 · сейчас сотрудник этот месяц не видит');
+      .toBe('Предоставлен 03.12.2026 в 14:05 · сейчас сотрудник этот месяц не видит');
   });
 
   const rows = [
@@ -33,7 +33,7 @@ describe('«Расчётные листы»: строка просмотра и 
     const snapshot = payslipRosterExport(rows, 'Октябрь 2026', false);
     expect(snapshot.columns.map(column => column.label))
       .toEqual(['№', ...payslipRosterColumns(false).map(column => column.label)]);
-    expect(snapshot.columns.map(column => column.label)).toEqual(['№', 'Сотрудник', 'Доступ в ЛК', 'Подразделение', 'Просмотрен']);
+    expect(snapshot.columns.map(column => column.label)).toEqual(['№', 'Сотрудник', 'Доступ в ЛК', 'Подразделение', 'Предоставлен']);
     expect(snapshot.rows.map(row => row.cells)).toEqual([
       [1, 'Есенов А.', 'Открыт', 'ИТ', '03.12.2026 в 14:05'],
       [2, 'Иванов И.', 'Нет', '—', '—'],

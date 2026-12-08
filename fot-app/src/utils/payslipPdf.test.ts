@@ -42,7 +42,7 @@ const font = (name: string): Uint8Array => readFileSync(fileURLToPath(new URL(`.
 const fonts = { regular: font('LiberationSans-Regular.ttf'), bold: font('LiberationSans-Bold.ttf') };
 
 describe('расчётный лист для файла', () => {
-  it('Есенов, октябрь: строки в порядке экрана, без «Сальдо» и «Просмотрен»', () => {
+  it('Есенов, октябрь: строки в порядке экрана, без «Сальдо» и «Предоставлен»', () => {
     const doc = buildPayslipDocument(yesenov);
     expect(doc.title).toBe('Расчётный лист за октябрь 2026');
     expect(doc.name).toBe('Есенов М.Н.');
@@ -62,7 +62,7 @@ describe('расчётный лист для файла', () => {
       ['Выплачено', '', 'Аванс 03.11.2026 55 000,50', 'Зарплата за месяц 18.11.2026 55 000,50',
         'Премии 27.11.2026 72 729,00', 'Всего выплачено 182 730,00'],
     ]);
-    expect(JSON.stringify(doc)).not.toMatch(/Сальдо|Просмотрен/);
+    expect(JSON.stringify(doc)).not.toMatch(/Сальдо|Просмотрен|Предоставлен/);
   });
 
   it('месяц без ведомостей — без «Выплачено»', () => {

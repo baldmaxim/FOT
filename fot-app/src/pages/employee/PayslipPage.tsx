@@ -31,7 +31,7 @@ const monthQuery = (month: string) => ({
 
 /**
  * Листок месяца: готов / ещё не готов / ошибка. Готовый листок, который сотрудник ещё не открывал, отмечается
- * просмотренным (первый раз — время сохраняет сервер) — и под сальдо появляется «Просмотрен …».
+ * просмотренным (первый раз — время сохраняет сервер) — и под сальдо появляется «Предоставлен …».
  */
 const MonthPayslip: FC<{ month: string }> = ({ month }) => {
   const queryClient = useQueryClient();
@@ -59,7 +59,7 @@ const MonthPayslip: FC<{ month: string }> = ({ month }) => {
     return <p className={styles.empty}>Расчёт за {formatMonthLabel(month).toLowerCase()} ещё не готов</p>;
   }
   const viewedAt = query.data.viewed_at ? formatPayslipViewedAt(query.data.viewed_at) : null;
-  return <EmployeePayslip payslip={query.data} note={viewedAt ? `Просмотрен ${viewedAt}` : null} />;
+  return <EmployeePayslip payslip={query.data} note={viewedAt ? `Предоставлен ${viewedAt}` : null} />;
 };
 
 /**
