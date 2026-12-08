@@ -116,7 +116,8 @@ const closedReasons = (
   }
   if (input.net === null && reasons.size === 0) reasons.add('unknown_amount');
   // Отпускные и больничные в «Сумме» должны быть ровно ведомостями того же вида: сумма «Оплачено» без ведомости (или с
-  // другой суммой) иначе ушла бы в «Премии», а потом пришла бы ещё и ведомостью.
+  // другой суммой) иначе ушла бы в «Премии», а потом пришла бы ещё и ведомостью. Больничный при «РБ» сверяется до снятия
+  // доли РБ (часть sick_worked): её табель уже оплатил, остаток вычитает ведомость целиком — переплаты нет.
   for (const [method, code] of Object.entries(ABSENCE_PAYOUT_METHODS)) {
     const lines = calc.lines.filter(line => line.code === code);
     if (lines.length === 0) continue;
@@ -124,7 +125,9 @@ const closedReasons = (
       reasons.add('absence_payout_mismatch');
       continue;
     }
-    const lineCents = sumCents(lines.map(line => line.amount as string));
+    const sickWorkedCents = sumCents(lines.flatMap(line => (line.parts ?? [])
+      .flatMap(part => (part.kind === 'sick_worked' ? [part.amount] : []))));
+    const lineCents = sumCents(lines.map(line => line.amount as string)) - sickWorkedCents;
     const paidCents = sumCents(input.payouts.filter(payout => payout.method === method).map(payout => payout.amount));
     if (lineCents !== paidCents) reasons.add('absence_payout_mismatch');
   }

@@ -29,10 +29,11 @@ type BrigadePart = Extract<PayrollCalcLinePart, { kind: 'brigade' }>;
 
 /**
  * Часть строки для формулы в ЛК: без служебных полей доли бригады (отдел, ключ объекта, вес) и без частей «начислено
- * в 1С» / «ведомость № …» — в ЛК нет ни источника, ни номеров ведомостей.
+ * в 1С» / «ведомость № …» — в ЛК нет ни источника, ни номеров ведомостей; без доли РБ больничного — минус без
+ * ведомости путал бы, в ЛК остаётся сумма строки.
  */
 export type EmployeePayslipLinePart =
-  | Exclude<PayrollCalcLinePart, { kind: 'brigade' | 'paid_1c' | 'payout_1c' }>
+  | Exclude<PayrollCalcLinePart, { kind: 'brigade' | 'paid_1c' | 'payout_1c' | 'sick_worked' }>
   | Omit<BrigadePart, 'department_id' | 'object_key' | 'weight'>;
 
 /**
@@ -241,7 +242,7 @@ export const salaryPartsOf = (lines: readonly IPayrollCalcLine[]): IEmployeePays
 /** Части строки для ЛК (белый список, см. EmployeePayslipLinePart). */
 export const payslipLineParts = (parts: readonly PayrollCalcLinePart[] | undefined): EmployeePayslipLinePart[] => (
   (parts ?? []).flatMap((part): EmployeePayslipLinePart[] => {
-    if (part.kind === 'paid_1c' || part.kind === 'payout_1c') return [];
+    if (part.kind === 'paid_1c' || part.kind === 'payout_1c' || part.kind === 'sick_worked') return [];
     if (part.kind === 'brigade') {
       const { department_id: _department, object_key: _objectKey, weight: _weight, ...rest } = part;
       return [rest];

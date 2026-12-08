@@ -13,7 +13,7 @@
  * Один вызов на отдел: карточка «Зарплаты» (листок) и вкладка «Табель → Зарплата» (столбец «Сумма») получают одно
  * и то же число. Условия, доплаты, ставки и удержания — из их истории с датами действия; категория для проезда —
  * по объектам тех же закрытых редакций, из которых взяты дни. Отпускные и больничные — суммы 1С месяца
- * (loadAbsencePay1c).
+ * (loadAbsencePay1c); у больничного из ведомостей с ноября 2026 — без дней «РБ» (loadSickWorkedCounts).
  */
 import { performance } from 'node:perf_hooks';
 
@@ -63,6 +63,7 @@ import {
   type IPayslipWorkedDays,
 } from './payroll-payslip.rules.js';
 import { loadRateFacts, type RateFactsRow } from './payroll-rate-facts.service.js';
+import { loadSickWorkedCounts, sickWorkedCandidates } from './payroll-sick-worked.service.js';
 import { resolveMonthStaffCategories } from './payroll-staff-category.js';
 import { PLANNED_SUPPLEMENT_PERIODS_SQL } from './payroll-supplements.service.js';
 import { getTermsForPeriod, type IPayrollTerms, type StaffCategory } from './payroll-terms.service.js';
@@ -516,6 +517,8 @@ const computePayouts = async (
       ? listBrigadeSupervisorsByDepartment(salariedBrigadeIds)
       : Promise.resolve(new Map<string, Set<number>>()),
   ]);
+  // Больничный из ведомостей при «РБ»: Б и РБ больничного подряд — только тем, у кого он есть (единицы на месяц).
+  const sickWorked = await loadSickWorkedCounts(sickWorkedCandidates(extras.absencePay1c), month);
   lap('restMs');
   const plannedByEmployee = groupBy(planned);
   const factsByBrigade = new Map<string, Map<number, IBrigadeShareFact>>();
@@ -600,6 +603,7 @@ const computePayouts = async (
       deductions: extras.deductions.get(employeeId) ?? [],
       brigadeShares: shares,
       absencePay1c: extras.absencePay1c.get(employeeId) ?? [],
+      sickWorked: sickWorked.get(employeeId) ?? null,
       dismissalPay1c: extras.dismissalPay1c.get(employeeId) ?? null,
       ...(options.withHoursByDay ? { hoursByDay: { brigadeDates: [...brigadeDates], paidMinutes: basis.paidMinutes } } : {}),
     };
@@ -708,6 +712,8 @@ export const previewBrigadePayouts = async (
   if (ids.length === 0) return result;
   const { periods } = await loadEmployeePeriods(ids, month);
   const extras = await loadPayoutExtras(ids, month, periods);
+  // Тот же счёт Б и РБ, что в расчёте ФОТ (computePayouts): «Сумма» бригады и карточка рабочего — одно число.
+  const sickWorked = await loadSickWorkedCounts(sickWorkedCandidates(extras.absencePay1c), month);
   for (const employeeId of ids) {
     const facts = extras.rateFacts.get(employeeId);
     const period = periods.get(employeeId);
@@ -733,6 +739,7 @@ export const previewBrigadePayouts = async (
       deductions: extras.deductions.get(employeeId) ?? [],
       brigadeShares: [share],
       absencePay1c: extras.absencePay1c.get(employeeId) ?? [],
+      sickWorked: sickWorked.get(employeeId) ?? null,
       dismissalPay1c: extras.dismissalPay1c.get(employeeId) ?? null,
     }));
   }

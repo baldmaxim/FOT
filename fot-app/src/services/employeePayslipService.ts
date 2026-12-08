@@ -10,11 +10,11 @@ interface ApiResponse<T> {
 }
 
 /**
- * Часть строки для формулы: без «начислено в 1С» и номеров ведомостей; у доли бригады — без отдела, ключа объекта и веса
- * (сервер их не отдаёт).
+ * Часть строки для формулы: без «начислено в 1С», номеров ведомостей и доли РБ больничного; у доли бригады — без отдела,
+ * ключа объекта и веса (сервер их не отдаёт).
  */
 export type EmployeePayslipLinePart =
-  | Exclude<PayrollCalcLinePart, { kind: 'brigade' | 'paid_1c' | 'payout_1c' }>
+  | Exclude<PayrollCalcLinePart, { kind: 'brigade' | 'paid_1c' | 'payout_1c' | 'sick_worked' }>
   | Omit<Extract<PayrollCalcLinePart, { kind: 'brigade' }>, 'department_id' | 'object_key' | 'weight'>;
 
 export interface IEmployeePayslipLine {

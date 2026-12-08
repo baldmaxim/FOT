@@ -529,6 +529,11 @@ export type PayrollCalcLinePart =
   | { kind: 'paid_1c'; amount: string; replaced_one_time?: string }
   /** Отпускные или больничные: ведомость выплаты 1С (перечислено); doc_date — YYYY-MM-DD. */
   | { kind: 'payout_1c'; doc_number: string; doc_date: string; amount: string }
+  /**
+   * Больничный из ведомостей при «РБ» (с ноября 2026): доля ведомости за дни РБ, оплаченные табелем, — с минусом.
+   * days — РБ, sick_days — Б того же больничного подряд.
+   */
+  | { kind: 'sick_worked'; days: number; sick_days: number; amount: string }
   | {
     kind: 'brigade';
     department_id: string;

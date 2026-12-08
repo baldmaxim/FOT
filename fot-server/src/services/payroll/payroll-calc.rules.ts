@@ -26,7 +26,9 @@
  *   доли нет, итог помечен неполным;
  * - «Отпуска» (vacation) и «Больничный» (sick_leave) — суммы из 1С (решение пользователя 30.10.2026): статья
  *   «Оплачено» месяца (начислено ЗУП), а её строки нет — ведомости выплаты «Отпуска» / «Больничные листы» месяца
- *   начисления (перечислено). Источник — по наличию строки, не по сумме; дни отсутствия — в строке;
+ *   начисления (перечислено). Источник — по наличию строки, не по сумме; дни отсутствия — в строке. Больничный из
+ *   ведомостей с ноября 2026 не платит дни «РБ» — они оплачены табелем: остаётся ведомости × Б / (Б + РБ) больничного
+ *   подряд (решения пользователя 08.12.2026, absencePayLine);
  * - «Удержано» — удержания «Справочника» за месяц по видам.
  * Итог «К выплате (ФОТ)» = начислено − удержано, без НДФЛ — как «Выплачено» из 1С. Отпускные и больничные без сумм
  * 1С и учебный отпуск ФОТ не считает: дни есть — итог помечается неполным (missing). Сумму строки посчитать нельзя
@@ -58,6 +60,7 @@ import {
 } from './payroll-calc-money.js';
 import type { IPayslipRateAllowance } from './payroll-payslip.rules.js';
 import { isSalaryByHoursMonth } from './payroll-salary-hours.js';
+import type { ISickWorkedCounts } from './payroll-sick-worked.rules.js';
 import { centsToAmount } from './payroll-summary.attribution.js';
 import type { ProrationRounding } from './payroll-terms.service.js';
 
@@ -160,6 +163,11 @@ export type PayrollCalcLinePart =
   | { kind: 'paid_1c'; amount: string; replaced_one_time?: string }
   /** Отпускные или больничные: ведомость выплаты 1С (перечислено); doc_date — YYYY-MM-DD. */
   | { kind: 'payout_1c'; doc_number: string; doc_date: string; amount: string }
+  /**
+   * Больничный из ведомостей при «РБ» (с ноября 2026): доля ведомости за дни РБ, оплаченные табелем, — со знаком минус.
+   * days — РБ, sick_days — Б того же больничного подряд; строка = ведомости × Б / (Б + РБ).
+   */
+  | { kind: 'sick_worked'; days: number; sick_days: number; amount: string }
   | {
     kind: 'brigade';
     department_id: string;
@@ -463,6 +471,11 @@ export interface IPayrollCalcFacts {
   brigadeShares?: readonly IBrigadeShareFact[];
   /** Отпускные и больничные из 1С месяца. */
   absencePay1c?: readonly IAbsencePay1c[];
+  /**
+   * Больничный подряд, задевающий месяц (с хвостом прошлого месяца), — для больничного из ведомостей при «РБ»:
+   * sick_days — дни Б, worked_days — дни РБ, оплаченные как работа (payroll-sick-worked.rules.ts). Нет — РБ не учитывается.
+   */
+  sickWorked?: ISickWorkedCounts | null;
   /** Увольнение из 1С (API) месяца; нет действующего документа — null. */
   dismissalPay1c?: IDismissalPay1c | null;
   /**
@@ -571,21 +584,48 @@ const ABSENCE_BY_PAY_CODE: Record<IAbsencePay1c['code'], keyof PayrollAbsenceDay
   sick_leave: 'sick',
 };
 
+/** С какого месяца больничный из ведомостей не платит дни «РБ» (решение пользователя 08.12.2026). */
+export const SICK_WORKED_FROM = '2026-11-01';
+
 /**
  * Строка отпускных или больничных из 1С: есть строка «Оплачено» — она (даже 0), нет — ведомости месяца; нет ни
  * того, ни другого — null.
+ *
+ * Больничный из ведомостей с ноября 2026 при «РБ» (решения пользователя 08.12.2026): дни РБ уже оплачены табелем как
+ * рабочие, поэтому от ведомостей остаётся доля дней Б — ведомости × Б / (Б + РБ) больничного подряд, до копейки,
+ * половина вверх, одно округление. Только РБ — 0,00 (строка остаётся: из чего ноль, видно). «Оплачено» ЗУП — как есть.
  */
-const absencePayLine = (pay: IAbsencePay1c, absenceDays: PayrollAbsenceDays): IPayrollCalcLine | null => {
+const absencePayLine = (
+  pay: IAbsencePay1c,
+  absenceDays: PayrollAbsenceDays,
+  monthStart: string,
+  sickWorked: ISickWorkedCounts | null | undefined,
+): IPayrollCalcLine | null => {
   let amount: string;
   let parts: PayrollCalcLinePart[];
   if (pay.paid !== null) {
     amount = centsToAmount(cents(pay.paid));
     parts = [{ kind: 'paid_1c', amount }];
   } else if (pay.payouts.length > 0) {
-    amount = centsToAmount(pay.payouts.reduce((sum, payout) => sum + cents(payout.amount), 0));
+    const payoutCents = pay.payouts.reduce((sum, payout) => sum + cents(payout.amount), 0);
     parts = pay.payouts.map(({ doc_number, doc_date, amount: docAmount }) => ({
       kind: 'payout_1c', doc_number, doc_date, amount: centsToAmount(cents(docAmount)),
     }));
+    const worked = pay.code === 'sick_leave' && monthStart >= SICK_WORKED_FROM && sickWorked && sickWorked.worked_days > 0
+      ? sickWorked
+      : null;
+    if (worked) {
+      const keptCents = prorateMinutesCents(payoutCents, worked.sick_days, worked.sick_days + worked.worked_days);
+      amount = centsToAmount(keptCents);
+      parts.push({
+        kind: 'sick_worked',
+        days: worked.worked_days,
+        sick_days: worked.sick_days,
+        amount: centsToAmount(keptCents - payoutCents),
+      });
+    } else {
+      amount = centsToAmount(payoutCents);
+    }
   } else {
     return null;
   }
@@ -922,7 +962,7 @@ export const buildPayrollCalc = (facts: IPayrollCalcFacts): IPayrollCalcResult =
   const paidAbsences = new Set<keyof PayrollAbsenceDays>();
   for (const code of ['vacation', 'sick_leave'] as const) {
     const pay = facts.absencePay1c?.find(item => item.code === code);
-    const line = pay ? absencePayLine(pay, facts.absenceDays) : null;
+    const line = pay ? absencePayLine(pay, facts.absenceDays, facts.monthStart, facts.sickWorked) : null;
     if (!line) continue;
     lines.push(line);
     paidAbsences.add(ABSENCE_BY_PAY_CODE[code]);

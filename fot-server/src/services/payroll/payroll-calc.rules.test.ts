@@ -634,6 +634,116 @@ describe('«К выплате (ФОТ)»: отпускные и больничн
   });
 });
 
+describe('«К выплате (ФОТ)»: больничный из ведомостей при «РБ» (с ноября 2026)', () => {
+  // Только строка больничного: без условий и дней — сумма месяца = больничный.
+  const november = (over: Partial<IPayrollCalcFacts> = {}): IPayrollCalcFacts => facts({
+    monthStart: '2026-11-01',
+    monthEnd: '2026-11-30',
+    normDays: 20,
+    workdayDates: [],
+    terms: [],
+    ...over,
+  });
+  const sickPayout = (amount: string, doc_number = '0000-003320', doc_date = '2026-12-01') => ({
+    code: 'sick_leave' as const, paid: null, payouts: [{ doc_number, doc_date, amount }],
+  });
+  const sickDays = (sick: number) => ({ vacation: 0, sick, educational_leave: 0, unpaid: 0 });
+  const partsCents = (calcLine: IPayrollCalcLine | undefined): number => (calcLine?.parts ?? [])
+    .reduce((sum, part) => sum + Math.round(Number(part.amount) * 100), 0);
+
+  it('Андрусевич: Б 2 + РБ 2, ведомость 5 216,02 → 2 608,01; части сходятся до копейки', () => {
+    const result = buildPayrollCalc(november({
+      absenceDays: sickDays(2),
+      absencePay1c: [sickPayout('5216.02')],
+      sickWorked: { sick_days: 2, worked_days: 2 },
+    }));
+    const sick = line(result, 'sick_leave');
+    expect(sick).toEqual({
+      code: 'sick_leave',
+      amount: '2608.01',
+      days: { worked: 2, norm: null },
+      parts: [
+        { kind: 'payout_1c', doc_number: '0000-003320', doc_date: '2026-12-01', amount: '5216.02' },
+        { kind: 'sick_worked', days: 2, sick_days: 2, amount: '-2608.01' },
+      ],
+    });
+    expect(partsCents(sick)).toBe(260_801);
+    expect(result.net).toBe('2608.01');
+    expect(result.missing).toEqual([]);
+  });
+
+  it('доля до копейки, половина вверх, одно округление на все ведомости', () => {
+    const amountOf = (payouts: string[], sick: number, worked: number): string | null | undefined => line(buildPayrollCalc(november({
+      absenceDays: sickDays(sick),
+      absencePay1c: [{
+        code: 'sick_leave',
+        paid: null,
+        payouts: payouts.map((amount, index) => ({ doc_number: `0000-00${index}`, doc_date: '2026-11-30', amount })),
+      }],
+      sickWorked: { sick_days: sick, worked_days: worked },
+    })), 'sick_leave')?.amount;
+    expect(amountOf(['10572.72'], 10, 1)).toBe('9611.56'); // Силантьева: 9 611,5636
+    expect(amountOf(['2357.30'], 2, 2)).toBe('1178.65'); // Костромина
+    expect(amountOf(['14001.43'], 2, 1)).toBe('9334.29'); // Баранский: 9 334,2867
+    expect(amountOf(['0.03'], 1, 1)).toBe('0.02'); // 0,015 → 0,02
+    expect(amountOf(['0.01', '0.02'], 1, 1)).toBe('0.02'); // сумма ведомостей 0,03, а не 0,01 + 0,01
+  });
+
+  it('только РБ → 0,00: строка с ведомостью и минусом, без «больничные» в missing', () => {
+    const result = buildPayrollCalc(november({
+      absencePay1c: [sickPayout('3453.84', '0000-003300', '2026-11-30')],
+      sickWorked: { sick_days: 0, worked_days: 8 },
+    }));
+    const sick = line(result, 'sick_leave');
+    expect(sick?.amount).toBe('0.00');
+    expect(sick?.days).toBeUndefined();
+    expect(sick?.parts?.[1]).toEqual({ kind: 'sick_worked', days: 8, sick_days: 0, amount: '-3453.84' });
+    expect(partsCents(sick)).toBe(0);
+    expect(result.net).toBe('0.00');
+    expect(result.missing).toEqual([]);
+  });
+
+  it('без РБ — как раньше: ведомость целиком, без части sick_worked', () => {
+    for (const sickWorked of [undefined, null, { sick_days: 3, worked_days: 0 }]) {
+      const result = buildPayrollCalc(november({ absenceDays: sickDays(3), absencePay1c: [sickPayout('4500.00')], sickWorked }));
+      expect(line(result, 'sick_leave')?.amount).toBe('4500.00');
+      expect(line(result, 'sick_leave')?.parts?.map(part => part.kind)).toEqual(['payout_1c']);
+    }
+  });
+
+  it('октябрь и раньше — как есть, даже при РБ', () => {
+    const result = buildPayrollCalc(november({
+      monthStart: '2026-10-01',
+      monthEnd: '2026-10-31',
+      absencePay1c: [sickPayout('2756.68', '0000-002900', '2026-10-20')],
+      sickWorked: { sick_days: 0, worked_days: 5 },
+    }));
+    expect(line(result, 'sick_leave')?.amount).toBe('2756.68');
+  });
+
+  it('«Оплачено» ЗУП и отпускные — как есть, даже при РБ', () => {
+    const result = buildPayrollCalc(november({
+      absenceDays: { vacation: 5, sick: 0, educational_leave: 0, unpaid: 0 },
+      absencePay1c: [
+        { code: 'sick_leave', paid: '2357.30', payouts: [{ doc_number: '0000-1', doc_date: '2026-11-30', amount: '2357.30' }] },
+        { code: 'vacation', paid: null, payouts: [{ doc_number: '0000-2', doc_date: '2026-11-02', amount: '24860.37' }] },
+      ],
+      sickWorked: { sick_days: 0, worked_days: 5 },
+    }));
+    expect(line(result, 'sick_leave')).toMatchObject({ amount: '2357.30', parts: [{ kind: 'paid_1c', amount: '2357.30' }] });
+    expect(line(result, 'vacation')?.amount).toBe('24860.37');
+  });
+
+  it('повторный расчёт по тем же фактам — то же самое', () => {
+    const input = november({
+      absenceDays: sickDays(10),
+      absencePay1c: [sickPayout('10572.72')],
+      sickWorked: { sick_days: 10, worked_days: 1 },
+    });
+    expect(buildPayrollCalc(input)).toEqual(buildPayrollCalc(input));
+  });
+});
+
 describe('«К выплате (ФОТ)»: бригада', () => {
   const share: IBrigadeShareFact = {
     departmentId: 'b1', amount: '141818.18', ktu: '1.5', countedMinutes: 10560, distribution: 'ok',

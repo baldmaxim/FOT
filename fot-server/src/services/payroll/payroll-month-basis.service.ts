@@ -86,6 +86,11 @@ export interface ICalcMonthBasis {
   normPlan?: IPayrollNormPlan | null;
   /** Дни в бригадах — по бригадам: у закрытой основы — дни подач бригад, у живой — дни в окнах членства. */
   brigades: IMonthBrigadeDays[];
+  /**
+   * Статусы дней живого табеля в периоде: дата → статус (больничный при «РБ», payroll-sick-worked.service). У закрытой
+   * основы нет — статусы там в payload её редакций.
+   */
+  dayStatuses?: Record<string, string>;
 }
 
 export interface IClosedMonthBasis extends ICalcMonthBasis {

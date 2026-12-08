@@ -356,6 +356,23 @@ describe('«К выплате (ФОТ)»: отпускные и больничн
     })).toEqual(['начислено в 1С']);
   });
 
+  it('больничный при «РБ»: дни, ведомость и доля РБ с минусом', () => {
+    // Андрусевич, ноябрь 2026: ведомость 5 216,02, РБ 2 из 4 дн. — в строке 2 608,01.
+    expect(calcLineFormula({
+      code: 'sick_leave',
+      amount: '2608.01',
+      days: { worked: 2, norm: null },
+      parts: [
+        { kind: 'payout_1c', doc_number: '0000-003320', doc_date: '2026-12-01', amount: '5216.02' },
+        { kind: 'sick_worked', days: 2, sick_days: 2, amount: '-2608.01' },
+      ],
+    })).toEqual([
+      '2 дн.',
+      `ведомость № 0000-003320 от 01.12.2026 = ${formatPaidAmount(5_216.02)}`,
+      `РБ 2 из 4 дн. больничного — оплачены по табелю = ${formatPaidAmount(-2_608.01)}`,
+    ]);
+  });
+
   it('статус отсутствия строки: отпускные — отпуск, больничные — больничный, прочие — нет', () => {
     expect(calcLineAbsence('vacation')).toBe('vacation');
     expect(calcLineAbsence('sick_leave')).toBe('sick');

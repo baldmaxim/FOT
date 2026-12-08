@@ -257,6 +257,10 @@ export const loadLiveMonthBases = async (
     };
     for (const date of workdayDates) addBrigadeDay(date, 'workdayDates');
     for (const date of dayoffDates) addBrigadeDay(date, 'dayoffDates');
+    const dayStatuses: Record<string, string> = {};
+    for (const [date, value] of data.dataMap.get(draft.employeeId) ?? []) {
+      if (inPeriod(date) && value.status) dayStatuses[date] = value.status;
+    }
     bases.set(draft.employeeId, {
       normDays: draft.normDays,
       normMinutes: draft.normMinutes,
@@ -269,6 +273,7 @@ export const loadLiveMonthBases = async (
       // Норма по дням — за весь месяц, как и сама норма: табель живой, а норма от даты не зависит.
       normPlan: draft.normPlan ?? null,
       brigades: [...brigades.values()],
+      dayStatuses,
     });
   }
   return { bases, fetched: needLive.length };

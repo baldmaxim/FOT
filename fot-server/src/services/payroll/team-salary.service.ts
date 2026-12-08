@@ -87,6 +87,8 @@ export const toTeamSalaryPart = (part: PayrollCalcLinePart): PayrollCalcLinePart
       return pick(part, ['kind', 'amount', 'replaced_one_time']);
     case 'payout_1c':
       return pick(part, ['kind', 'doc_number', 'doc_date', 'amount']);
+    case 'sick_worked':
+      return pick(part, ['kind', 'days', 'sick_days', 'amount']);
     case 'brigade':
       return pick(part, [
         'kind', 'department_id', 'object_key', 'object_name', 'output', 'ktu_tenths', 'counted_minutes', 'weight',

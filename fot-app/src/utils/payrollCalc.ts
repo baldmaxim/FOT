@@ -231,6 +231,9 @@ const partFormula = (part: PayrollFormulaPart, equals: boolean): string => {
       return 'начислено в 1С';
     case 'payout_1c':
       return `ведомость № ${part.doc_number} от ${fullDate(part.doc_date)}${tail(part.amount)}`;
+    case 'sick_worked':
+      // Дни РБ табель оплатил как рабочие — их доля ведомости в «Больничный» не идёт.
+      return `РБ ${part.days} из ${part.days + part.sick_days} дн. больничного — оплачены по табелю${tail(part.amount)}`;
     case 'brigade': {
       // Выработка по объектам (336): часть — объект; без объекта — нет учтённых часов на объектах (или старый бэкенд).
       const objectName = part.object_name ?? null;

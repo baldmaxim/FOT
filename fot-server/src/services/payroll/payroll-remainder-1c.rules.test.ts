@@ -123,6 +123,60 @@ describe('remainderRow — причины', () => {
     expect(remainderRow(input({ calc, net: '65000.00' })).reasons).toEqual(['absence_payout_mismatch']);
   });
 
+  it('больничный при «РБ» (доля РБ снята) — сверка до снятия: готово, остаток вычитает ведомость целиком', () => {
+    // Андрусевич, ноябрь 2026: ведомость 5 216,02, РБ 2 из 4 дн. — в «Сумме» 2 608,01.
+    const calc = closed({
+      lines: [
+        { code: 'contract', amount: '140000.00' },
+        {
+          code: 'sick_leave',
+          amount: '2608.01',
+          parts: [
+            { kind: 'payout_1c', doc_number: '0000-003320', doc_date: '2026-12-01', amount: '5216.02' },
+            { kind: 'sick_worked', days: 2, sick_days: 2, amount: '-2608.01' },
+          ],
+        },
+      ],
+      net: '142608.01',
+    });
+    const payouts = [pay('Больничные листы', '5216.02'), pay('Аванс', '37800.40')];
+    expect(remainderRow(input({ calc, net: '142608.01', payouts }))).toMatchObject({ ready: true, remainder: '99591.59' });
+    // Ведомости нет или другая сумма — как раньше, mismatch.
+    expect(remainderRow(input({ calc, net: '142608.01', payouts: [pay('Аванс', '37800.40')] })).reasons)
+      .toEqual(['absence_payout_mismatch']);
+    expect(remainderRow(input({ calc, net: '142608.01', payouts: [pay('Больничные листы', '2608.01')] })).reasons)
+      .toEqual(['absence_payout_mismatch']);
+    // Только РБ: строка 0,00, ведомость целиком гасится окладом.
+    const zero = closed({
+      lines: [
+        { code: 'contract', amount: '60000.00' },
+        {
+          code: 'sick_leave',
+          amount: '0.00',
+          parts: [
+            { kind: 'payout_1c', doc_number: '0000-003300', doc_date: '2026-11-30', amount: '3453.84' },
+            { kind: 'sick_worked', days: 8, sick_days: 0, amount: '-3453.84' },
+          ],
+        },
+      ],
+      net: '60000.00',
+    });
+    expect(remainderRow(input({ calc: zero, net: '60000.00', payouts: [pay('Больничные листы', '3453.84')] })))
+      .toMatchObject({ ready: true, remainder: '56546.16' });
+  });
+
+  it('больничный из «Оплачено» — контроль прежний: с той же ведомостью готово, без неё mismatch', () => {
+    const calc = closed({
+      lines: [
+        { code: 'contract', amount: '60000.00' },
+        { code: 'sick_leave', amount: '2357.30', parts: [{ kind: 'paid_1c', amount: '2357.30' }] },
+      ],
+      net: '62357.30',
+    });
+    expect(remainderRow(input({ calc, net: '62357.30', payouts: [pay('Больничные листы', '2357.30')] })).ready).toBe(true);
+    expect(remainderRow(input({ calc, net: '62357.30' })).reasons).toEqual(['absence_payout_mismatch']);
+  });
+
   it('компенсация и пособие увольнения без ведомости «Увольнения» — не готово', () => {
     const calc = closed({
       lines: [{ code: 'contract', amount: '40000.00' }, { code: 'vacation_compensation', amount: '20000.00' }],
