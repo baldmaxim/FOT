@@ -216,6 +216,23 @@ describe('buildSchedulePlanMonths', () => {
     expect(nov.norm_minutes).toBe(159 * 60);
   });
 
+  it('приём 19.11: дни до приёма — по графику дня приёма, а не по умолчанию (Ермаков: 23 / 230, не 22 / 193)', () => {
+    const byDefault: IResolvedSchedule = { ...office8, schedule_id: 'default', source: 'default' };
+    const schedules = scheduleMap(date => (date < '2026-11-19' ? byDefault : line10));
+    const employment = [{ from: '2026-11-19', to: '2026-12-31' }];
+    const mixed = buildSchedulePlanMonths({ year: 2026, schedules, calendars: calendars2026, employment })[10];
+    expect(mixed.days.find(d => d.day === 3)).toEqual({ day: 3, hours: 7, kind: 'pre_holiday' });
+
+    const months = buildSchedulePlanMonths({ year: 2026, schedules, calendars: calendars2026, employment, hireDate: '2026-11-19' });
+    const nov = months[10];
+    expect(nov).toMatchObject({ employed: true, norm_days: 23, norm_minutes: 230 * 60, saturdays: 2 });
+    expect(nov.days.find(d => d.day === 2)).toEqual({ day: 2, hours: 10, kind: 'work' });
+    expect(nov.days.find(d => d.day === 3)).toEqual({ day: 3, hours: 10, kind: 'work' });
+    expect(nov.days.find(d => d.day === 4)).toEqual({ day: 4, hours: 10, kind: 'work' });
+    expect(months[11].norm_minutes).toBe(25 * 600);
+    expect(months[9].employed).toBe(false);
+  });
+
   it('приём 15-го и увольнение 20-го: месяц целиком с полной нормой, соседние — нет', () => {
     const months = buildSchedulePlanMonths({
       year: 2026,

@@ -54,7 +54,7 @@ import type { ITimesheetVersionPayload, IVersionDayValue } from '../timesheet-ve
 import { loadApprovedRemoteDays } from './approved-remote-days.js';
 import { allocateMonthQuota, exportedBasisHours, loadMonthQuotaDays, markOtherApprovalsWithChangedQuota, type IQuotaDayCheck } from './payroll-weekend-quota.js';
 import { isSalaryByHoursMonth, isScheduleRecalcMonth } from './payroll-salary-hours.js';
-import { scheduleMonthNorm, toNormPlan, type IPayrollNormPlan } from './schedule-month-norm.js';
+import { scheduleMonthNorm, toNormPlan, withHireDaySchedule, type IPayrollNormPlan } from './schedule-month-norm.js';
 
 export type PayrollAbsenceStatus = 'vacation' | 'sick' | 'educational_leave' | 'unpaid';
 
@@ -226,8 +226,9 @@ export const classifyBasisDays = (input: IClassifyBasisInput, quota = allocateMo
 
 /**
  * Норма дней месяца: дни, рабочие по графику своего дня (праздники учтены), + плановые Сб/Вс графика последнего
- * дня — как countNormHoursForSchedule. За весь месяц: приём и увольнение норму не режут. Нет графика хоть на один
- * день — норма производственного календаря (по найденным дням она бы занизилась); нет и её — null.
+ * дня — как countNormHoursForSchedule. За весь месяц: приём и увольнение норму не режут (дни до приёма — графиком дня
+ * приёма: withHireDaySchedule у вызывающего). Нет графика хоть на один день — норма производственного календаря (по
+ * найденным дням она бы занизилась); нет и её — null.
  */
 export const countMonthNormDays = (
   schedules: ReadonlyMap<string, IResolvedSchedule> | undefined,
@@ -257,7 +258,8 @@ export const countMonthNormDays = (
  *   С календарём у графика 10 ч почти весь месяц ушёл бы в переработку (решение пользователя 16.11.2026).
  * Норма графика — то же правило, что у нормы дней основы: дневная норма из графика каждой даты (предпраздничный −1,
  * праздники по графику), квота обязательных Сб/Вс и её часы — из графика последнего дня месяца (как
- * countNormHoursForSchedule). За весь месяц: приём и увольнение норму не режут. Нет графика хоть на день — null.
+ * countNormHoursForSchedule). За весь месяц: приём и увольнение норму не режут (дни до приёма — графиком дня приёма:
+ * withHireDaySchedule у вызывающего). Нет графика хоть на день — null.
  */
 export const countMonthNormMinutes = (
   schedules: ReadonlyMap<string, IResolvedSchedule> | undefined,
@@ -372,12 +374,13 @@ export const buildBasisDraftsForDays = async (
   const employeeIds = source.employees.map(employee => employee.employee_id);
   if (employeeIds.length === 0) return [];
   const employeeRows = (await exec.query<Record<string, unknown>>(
-    `SELECT id, employment_status, dismissal_date, excluded_from_timesheet_date
+    `SELECT id, employment_status, dismissal_date, excluded_from_timesheet_date, hire_date::text AS hire_date
        FROM employees WHERE id = ANY($1::int[])`,
     [employeeIds],
   )).rows;
   // Отсечка — та же формула и тот же старт, что у версии (buildTimesheetPayload).
   const cutoffs = buildFiredCutoffMap(employeeRows, source.start_date);
+  const hireDates = new Map(employeeRows.map(row => [Number(row.id), (row.hire_date as string | null) ?? null]));
 
   const drafts: IPayrollBasisDraft[] = [];
   for (const month of monthsInRange(source.start_date, source.end_date)) {
@@ -423,12 +426,14 @@ export const buildBasisDraftsForDays = async (
             in_quota: quota.has(date) || plannedWeekendDays.has(`${employeeId}|${date}`) });
         }
       }
+      // Норма — за весь месяц по графику сотрудника: дни до приёма — графиком дня приёма, а не по умолчанию.
+      const normSchedules = withHireDaySchedule(employeeSchedules, month, hireDates.get(employeeId));
       drafts.push({
         employeeId,
         month: `${month}-01`,
-        normDays: countMonthNormDays(employeeSchedules, month, calendar),
-        normMinutes: countMonthNormMinutes(employeeSchedules, month, calendar),
-        normPlan: countMonthNormPlan(employeeSchedules, month, calendar),
+        normDays: countMonthNormDays(normSchedules, month, calendar),
+        normMinutes: countMonthNormMinutes(normSchedules, month, calendar),
+        normPlan: countMonthNormPlan(normSchedules, month, calendar),
         ...classifyBasisDays(input, quota),
       });
     }

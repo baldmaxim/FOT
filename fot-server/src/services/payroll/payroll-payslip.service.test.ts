@@ -571,6 +571,16 @@ describe('countPayslipNormDays — норма дней графика за ме�
     expect(countPayslipNormDays(data, 60)).toBe(27);
   });
 
+  it('приём в месяце: дни до приёма — по графику дня приёма, а не по умолчанию', () => {
+    // До 16.07 своего назначения нет — график по умолчанию «5+2» без квоты; с 16.07 — «6+0»: весь июль 27, а не 25.
+    const byDefault: IResolvedSchedule = { ...schedule, schedule_id: 'default', expected_saturdays_per_month: 0, source: 'default' };
+    const own: IResolvedSchedule = { ...sixDays, source: 'employee' };
+    const data = makeData({}, { dailySchedulesMap: scheduleMap(date => (date < '2026-07-16' ? byDefault : own)) });
+    expect(countPayslipNormDays(data, 60)).toBe(11 + 14);
+    expect(countPayslipNormDays(data, 60, '2026-07-16')).toBe(27);
+    expect(countPayslipNormDays(data, 60, '2026-06-01')).toBe(11 + 14);
+  });
+
   it('увольнение в месяце норму не режет', () => {
     const data = makeData({}, { cutoffByEmployeeId: new Map([[60, '2026-07-21']]) });
     expect(countPayslipNormDays(data, 60)).toBe(25);

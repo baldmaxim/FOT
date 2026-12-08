@@ -20,6 +20,7 @@ import { isWorkingDay, resolveSchedulesForPeriod } from '../schedule.service.js'
 import { buildEmployeeRowsForOneC } from '../timesheet-excel.service.js';
 import { fetchTimesheetDataForEmployees, type IDepartmentTimesheetData } from '../timesheet-export.service.js';
 import { countMonthNormDays } from './payroll-basis.service.js';
+import { withHireDaySchedule } from './schedule-month-norm.js';
 import {
   getPayoutForEmployees,
   getPreliminaryPayoutForEmployees,
@@ -134,10 +135,18 @@ const workedDatesOf = (data: IDepartmentTimesheetData, employeeId: number): stri
   buildEmployeeRowsForOneC(data).find(candidate => candidate.employeeId === employeeId)?.workedDayNumbers ?? []
 ).map(day => `${data.year}-${pad2(data.mon)}-${pad2(day)}`);
 
-/** Норма дней месяца для проезда и выходных квартиры (countMonthNormDays); нет ни графика, ни календаря — 0. */
-export const countPayslipNormDays = (data: IDepartmentTimesheetData, employeeId: number): number => (
-  countMonthNormDays(data.dailySchedulesMap.get(employeeId), `${data.year}-${pad2(data.mon)}`, data.calendarMonth) ?? 0
-);
+/**
+ * Норма дней месяца для проезда и выходных квартиры (countMonthNormDays) — как в основе: дни месяца до приёма по
+ * графику дня приёма (withHireDaySchedule). Нет ни графика, ни календаря — 0.
+ */
+export const countPayslipNormDays = (
+  data: IDepartmentTimesheetData,
+  employeeId: number,
+  hireDate: string | null = null,
+): number => {
+  const month = `${data.year}-${pad2(data.mon)}`;
+  return countMonthNormDays(withHireDaySchedule(data.dailySchedulesMap.get(employeeId), month, hireDate), month, data.calendarMonth) ?? 0;
+};
 
 /** Категория месяца — как в «Своде»: объект и отдел месяца, режим табелирования месяца. */
 const resolvePayslipCategory = async (
@@ -233,7 +242,7 @@ export const getPayslipInfo = async (
   ]);
 
   const workedDays = splitWorkedDays(data, employeeId);
-  const normDays = countPayslipNormDays(data, employeeId);
+  const normDays = countPayslipNormDays(data, employeeId, employee?.hire_date ?? null);
   // Выходы в выходные проезд считают, как ЗУП: 22 рабочих + 8 выходных при норме 23 — полная ставка.
   const travelDays: IPayslipTravelDays | null = workedDays
     ? { worked: workedDays.workday + workedDays.dayoff, norm: normDays }

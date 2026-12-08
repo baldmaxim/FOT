@@ -3,8 +3,9 @@
  * у месяца «Дней / Часов» нормы и квота суббот, у дня — плановые часы и вид дня.
  *
  * Норма месяца — то же правило, что у зарплаты по часам (countMonthNormDays / scheduleMonthNorm):
- * график каждой даты, квота Сб/Вс — графика последнего дня, приём и увольнение норму не режут. Квота суббот к датам
- * не привязана (в норму идут первые отработанные), поэтому в днях субботы — выходные, а квота — числом.
+ * график каждой даты, квота Сб/Вс — графика последнего дня, приём и увольнение норму не режут, дни до приёма — графиком
+ * дня приёма (withHireDaySchedule). Квота суббот к датам не привязана (в норму идут первые отработанные), поэтому
+ * в днях субботы — выходные, а квота — числом.
  *
  * Месяц показывается, если хоть один его день попал в период работы (buildEmployeeEmploymentPeriods); такой месяц —
  * целиком, с полной нормой.
@@ -19,7 +20,7 @@ import {
   resolveSchedulesForPeriod,
 } from './schedule.service.js';
 import { countMonthNormDays } from './payroll/payroll-basis.service.js';
-import { scheduleMonthNorm } from './payroll/schedule-month-norm.js';
+import { scheduleMonthNorm, withHireDaySchedule } from './payroll/schedule-month-norm.js';
 
 export type SchedulePlanDayKind = 'work' | 'off' | 'holiday' | 'pre_holiday';
 
@@ -173,14 +174,15 @@ export const buildSchedulePlanPeriods = (
   return periods;
 };
 
-/** Чистая сборка года (без БД): месяцы, дни, нормы. */
+/** Чистая сборка года (без БД): месяцы, дни, нормы. hireDate — дни месяца приёма до него по графику дня приёма. */
 export const buildSchedulePlanMonths = (params: {
   year: number;
   schedules: ReadonlyMap<string, IResolvedSchedule>;
   calendars: ReadonlyMap<number, IProductionCalendarMonth>;
   employment: readonly IDateRange[];
+  hireDate?: string | null;
 }): ISchedulePlanMonth[] => {
-  const { year, schedules, calendars, employment } = params;
+  const { year, calendars, employment, hireDate = null } = params;
   const months: ISchedulePlanMonth[] = [];
   for (let month = 1; month <= 12; month++) {
     const monthKey = `${year}-${pad2(month)}`;
@@ -191,7 +193,8 @@ export const buildSchedulePlanMonths = (params: {
       continue;
     }
     const calendar = calendars.get(month) ?? null;
-    // Часы дней, квота и норма — одно правило с зарплатой по часам (scheduleMonthNorm).
+    // Часы дней, квота и норма — одно правило с зарплатой по часам (scheduleMonthNorm, withHireDaySchedule).
+    const schedules = withHireDaySchedule(params.schedules, monthKey, hireDate) ?? params.schedules;
     const norm = scheduleMonthNorm(schedules, monthKey, calendar);
     const days = norm.days.flatMap(({ date, hours }): ISchedulePlanDay[] => {
       const schedule = schedules.get(date);
@@ -268,6 +271,6 @@ export const buildEmployeeSchedulePlan = async (
     employee_id: employeeId,
     year,
     periods: buildSchedulePlanPeriods(schedules, employment, startDate, endDate),
-    months: buildSchedulePlanMonths({ year, schedules, calendars, employment }),
+    months: buildSchedulePlanMonths({ year, schedules, calendars, employment, hireDate: employee.hire_date }),
   };
 };

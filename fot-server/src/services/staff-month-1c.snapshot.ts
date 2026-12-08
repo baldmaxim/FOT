@@ -13,7 +13,7 @@ import { pickMainObject, type ISummaryBreakdownRow } from './payroll/payroll-sum
 import { resolveSummaryObjects, type SummaryObjectStep } from './payroll/payroll-summary-object.service.js';
 import { resolveMonthStaffCategories } from './payroll/payroll-staff-category.js';
 import { countMonthNormDays } from './payroll/payroll-basis.service.js';
-import { scheduleMonthNorm } from './payroll/schedule-month-norm.js';
+import { scheduleMonthNorm, withHireDaySchedule } from './payroll/schedule-month-norm.js';
 import { loadCalendarMonth, resolveSchedulesForPeriod } from './schedule.service.js';
 import { CURRENT_ACTIVITY_KEY } from './timesheet-object-breakdown.service.js';
 import { UNKNOWN_OBJECT_KEY } from './timesheet-object.service.js';
@@ -327,7 +327,8 @@ export const buildStaffMonthSnapshot = async (
       ? 'unknown'
       : step ?? (byHours && byHours.key === object.key ? 'hours' : 'mode');
     const departmentId = attribution.get(key)?.departmentId ?? null;
-    const employeeSchedules = schedules.get(id);
+    // Норма и план дней — как у зарплаты: дни месяца до приёма — по графику дня приёма (withHireDaySchedule).
+    const employeeSchedules = withHireDaySchedule(schedules.get(id), bounds.month, loaded.employees.get(id)?.hire_date);
     const norm = scheduleMonthNorm(employeeSchedules, bounds.month, calendar);
     const normDayHours = new Map(norm.days.map(day => [day.date, day.hours]));
     const employment = buildEmployeeEmploymentPeriods({

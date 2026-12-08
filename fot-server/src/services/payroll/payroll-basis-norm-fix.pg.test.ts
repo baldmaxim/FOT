@@ -3,8 +3,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Норма часов ноябрьских основ (payroll-basis-norm-fix.service) на настоящем PostgreSQL: одна новая revision с нормой
-// графика, остальные поля и качество прежние, повтор — без эффекта, откат к календарю, всё или ничего. Запускается
+// Норма часов и дней ноябрьских основ (payroll-basis-norm-fix.service) на настоящем PostgreSQL: одна новая revision
+// с нормой графика, остальные поля и качество прежние, повтор и повторное закрытие — без эффекта, откат к календарю,
+// всё или ничего (и при сбое записи — одна транзакция на прогон). Запускается
 // только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД (таблицы-заглушки пересоздаются).
 
 const PG_URL = process.env.FOT_TEST_PG_URL;
@@ -147,29 +148,120 @@ describe.skipIf(!PG_URL)('норма часов ноябрьских основ 
     expect(dry).toMatchObject({ mode: 'schedule', candidates: 1, problems: [], written: 0 });
     expect(dry.changes).toEqual([{
       versionId, employeeId: 1566, fullName: 'Джумаев А.Х.', month: '2026-11', before: CALENDAR_NORM, after: SCHEDULE_NORM,
-      schedules: ['2026-11-01..2026-11-02 ЛИНИЯ 10 ч (line-10)'],
+      daysBefore: 24, daysAfter: 23, schedules: ['2026-11-01..2026-11-02 ЛИНИЯ 10 ч (line-10)'],
     }]);
     expect(await rows()).toHaveLength(3);
 
     expect(await fixPayrollBasisNormMinutes({ apply: true, rebuild })).toMatchObject({ written: 1 });
     const after = await rows();
     const november = after.filter(row => row.month === '2026-11');
-    expect(november.map(row => [row.revision, row.norm_minutes, row.reason])).toEqual([
-      [1, CALENDAR_NORM, 'close'], [2, CALENDAR_NORM, 'close'], [3, SCHEDULE_NORM, 'backfill'],
+    expect(november.map(row => [row.revision, row.norm_minutes, row.norm_days, row.reason])).toEqual([
+      [1, CALENDAR_NORM, 23, 'close'], [2, CALENDAR_NORM, 24, 'close'], [3, SCHEDULE_NORM, 23, 'backfill'],
     ]);
     // Кроме нормы и причины — всё как у последней revision.
-    const strip = (row: Record<string, unknown>) => ({ ...row, revision: 0, norm_minutes: 0, reason: '' });
+    const strip = (row: Record<string, unknown>) => ({ ...row, revision: 0, norm_minutes: 0, norm_days: 0, reason: '' });
     expect(strip(november[2])).toEqual(strip(november[1]));
     // Октябрь не тронут.
     expect(after.filter(row => row.month === '2026-10').map(row => row.revision)).toEqual([1]);
 
     expect(await fixPayrollBasisNormMinutes({ apply: false, rebuild })).toMatchObject({ changes: [], problems: [] });
     expect(await fixPayrollBasisNormMinutes({ apply: true, rebuild })).toMatchObject({ written: 0 });
+    // Повторное закрытие с той же основой — тот же хэш, новой revision нет.
+    expect(await insertPayrollBasis(pg.pool!, versionId, await rebuild(), {
+      quality: 'materialized', reason: 'close', mode: 'changed',
+    })).toBe(0);
 
     // Откат бэкенда — норма календаря новой revision.
     expect(await fixPayrollBasisNormMinutes({ apply: true, mode: 'calendar', rebuild })).toMatchObject({ written: 1 });
     expect((await rows()).filter(row => row.month === '2026-11').map(row => row.norm_minutes))
       .toEqual([CALENDAR_NORM, CALENDAR_NORM, SCHEDULE_NORM, CALENDAR_NORM]);
+  });
+
+  it('месяц приёма: минуты и дни по графику дня приёма, все подачи месяца — вместе; повтор — ничего', async () => {
+    // Ермаков: две подачи ноября, у обеих 193 ч / 22 дн. (дни до приёма по графику по умолчанию).
+    const first = await seedVersion();
+    const second = await seedVersion();
+    for (const versionId of [first, second]) {
+      await insertPayrollBasis(pg.pool!, versionId, [draft(1566, { normMinutes: 193 * 60, normDays: 22 })], {
+        quality: 'materialized', reason: 'close', mode: 'changed',
+      });
+    }
+    const rebuild = async () => [draft(1566, { normMinutes: SCHEDULE_NORM, normDays: 23 })];
+    const dry = await fixPayrollBasisNormMinutes({ apply: false, rebuild });
+    expect(dry.changes.map(change => [change.versionId, change.before, change.after, change.daysBefore, change.daysAfter]))
+      .toEqual([[first, 193 * 60, SCHEDULE_NORM, 22, 23], [second, 193 * 60, SCHEDULE_NORM, 22, 23]]);
+    expect(await fixPayrollBasisNormMinutes({ apply: true, rebuild })).toMatchObject({ written: 2 });
+    const latest = await q<{ norm_minutes: number; norm_days: number }>(
+      `SELECT DISTINCT ON (version_id) norm_minutes, norm_days FROM timesheet_version_payroll_basis
+        ORDER BY version_id, revision DESC`,
+    );
+    expect(latest).toEqual([{ norm_minutes: SCHEDULE_NORM, norm_days: 23 }, { norm_minutes: SCHEDULE_NORM, norm_days: 23 }]);
+    expect(await fixPayrollBasisNormMinutes({ apply: true, rebuild })).toMatchObject({ changes: [], written: 0 });
+
+    // Минуты те же, дни другие — тоже новая revision.
+    const daysOnly = async () => [draft(1566, { normMinutes: SCHEDULE_NORM, normDays: 25 })];
+    expect((await fixPayrollBasisNormMinutes({ apply: false, rebuild: daysOnly })).changes).toHaveLength(2);
+  });
+
+  it('заменённая редакция подачи — история, не трогается; действующая — исправляется', async () => {
+    const [approval] = await q<{ id: string }>(
+      `INSERT INTO timesheet_approvals (status, start_date, end_date) VALUES ('approved', '2026-11-16', '2026-11-30') RETURNING id`,
+    );
+    const versions = await q<{ id: string }>(
+      `INSERT INTO timesheet_versions (approval_id, revision, payload)
+       VALUES ($1, 1, '{"employees": []}'::jsonb), ($1, 2, '{"employees": []}'::jsonb) RETURNING id`,
+      [approval.id],
+    );
+    const [old, current] = versions.map(version => Number(version.id));
+    for (const versionId of [old, current]) {
+      await insertPayrollBasis(pg.pool!, versionId, [draft(1566, { normMinutes: 193 * 60, normDays: 22 })], {
+        quality: 'materialized', reason: 'close', mode: 'changed',
+      });
+    }
+    const rebuild = async () => [draft(1566, { normMinutes: SCHEDULE_NORM, normDays: 23 })];
+    const dry = await fixPayrollBasisNormMinutes({ apply: false, rebuild });
+    expect(dry.candidates).toBe(1);
+    expect(dry.changes.map(change => change.versionId)).toEqual([current]);
+    expect(await fixPayrollBasisNormMinutes({ apply: true, rebuild })).toMatchObject({ written: 1 });
+    const latest = await q<{ version_id: string; norm_minutes: number }>(
+      `SELECT DISTINCT ON (version_id) version_id::text, norm_minutes FROM timesheet_version_payroll_basis
+        ORDER BY version_id, revision DESC`,
+    );
+    expect(latest.map(row => [Number(row.version_id), row.norm_minutes])).toEqual([[old, 193 * 60], [current, SCHEDULE_NORM]]);
+  });
+
+  it('--employees: только названные сотрудники, остальные той же подачи не трогаются', async () => {
+    const versionId = await seedVersion();
+    await insertPayrollBasis(pg.pool!, versionId, [draft(1566), draft(72)], {
+      quality: 'materialized', reason: 'close', mode: 'changed',
+    });
+    // У 72 график поменяли задним числом после закрытия — пересборка дала бы и ему новую норму.
+    const rebuild = async () => [draft(1566, { normMinutes: SCHEDULE_NORM }), draft(72, { normMinutes: SCHEDULE_NORM })];
+    expect((await fixPayrollBasisNormMinutes({ apply: false, rebuild })).changes).toHaveLength(2);
+    const only = await fixPayrollBasisNormMinutes({ apply: true, rebuild, employeeIds: [1566] });
+    expect(only).toMatchObject({ candidates: 1, written: 1 });
+    expect(only.changes.map(change => change.employeeId)).toEqual([1566]);
+    expect((await rows()).map(row => [row.employee_id, row.revision, row.norm_minutes])).toEqual([
+      [72, 1, CALENDAR_NORM], [1566, 1, CALENDAR_NORM], [1566, 2, SCHEDULE_NORM],
+    ]);
+  });
+
+  it('сбой записи одной подачи — не записана ни одна (одна транзакция на прогон)', async () => {
+    const first = await seedVersion();
+    const second = await seedVersion();
+    for (const versionId of [first, second]) {
+      await insertPayrollBasis(pg.pool!, versionId, [draft(1566, { normMinutes: 193 * 60, normDays: 22 })], {
+        quality: 'materialized', reason: 'close', mode: 'changed',
+      });
+    }
+    // Вторая подача пересобирается с недопустимой нормой дней — CHECK payroll_basis_norm падает на записи.
+    let calls = 0;
+    const rebuild = async () => {
+      calls += 1;
+      return [draft(1566, { normMinutes: SCHEDULE_NORM, normDays: calls % 2 === 0 ? -1 : 23 })];
+    };
+    await expect(fixPayrollBasisNormMinutes({ apply: true, rebuild })).rejects.toThrow();
+    expect((await rows()).map(row => [row.revision, row.norm_minutes])).toEqual([[1, 193 * 60], [1, 193 * 60]]);
   });
 
   it('всё или ничего: у одного сотрудника не построилась основа — никто не записан', async () => {

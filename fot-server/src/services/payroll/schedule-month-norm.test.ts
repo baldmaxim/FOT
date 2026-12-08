@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { IProductionCalendarMonth, IResolvedSchedule } from '../../types/index.js';
 import { getDayNormHours } from '../schedule.service.js';
-import { scheduleMonthNorm, toNormPlan } from './schedule-month-norm.js';
+import { scheduleMonthNorm, toNormPlan, withHireDaySchedule } from './schedule-month-norm.js';
 
 // «ЛИНИЯ 5дн +2суб с 01.02.22г 10 час»: цикл 7 дн. с якорем в понедельник, праздники РФ не учитывает.
 const line10: IResolvedSchedule = {
@@ -133,5 +133,69 @@ describe('норма графика по дням (scheduleMonthNorm)', () => {
     const shifted = scheduleMonthNorm(scheduleMap('2026-11', tueSat), '2026-11', november);
     expect(shifted.totalMinutes).toBe(line.totalMinutes);
     expect(toNormPlan(shifted)).not.toEqual(toNormPlan(line));
+  });
+});
+
+describe('норма месяца приёма (withHireDaySchedule)', () => {
+  // График по умолчанию — «пятидневка + рос.праздники + пт 7 час»; резолвер ставит его на дни без назначения.
+  const default87: IResolvedSchedule = {
+    ...office8, schedule_id: 'default-87', name: 'пятидневка + рос.праздники + пт 7 час', source: 'default',
+    day_overrides: { '5': { work_hours: 7 } },
+  };
+  /** Ноябрь: до from — по умолчанию, с from — свой график. */
+  const hiredOn = (from: string, own: IResolvedSchedule = line10): Map<string, IResolvedSchedule> => (
+    new Map(monthDates('2026-11').map(date => [date, date < from ? default87 : own]))
+  );
+
+  it('Ермаков: принят 19.11 на ЛИНИЮ 10 ч — норма всего месяца по его графику, 230 ч и 23 дня, а не 193', () => {
+    const schedules = hiredOn('2026-11-19');
+    expect(scheduleMonthNorm(schedules, '2026-11', november).totalMinutes).toBe(11580);
+    const norm = scheduleMonthNorm(withHireDaySchedule(schedules, '2026-11', '2026-11-19'), '2026-11', november);
+    expect(norm.totalMinutes).toBe(13800);
+    expect(norm.days.find(day => day.date === '2026-11-02')?.hours).toBe(10);
+    expect(norm.days.find(day => day.date === '2026-11-04')?.hours).toBe(10);
+  });
+
+  it('вход не мутируется; менять нечего — тот же объект', () => {
+    const schedules = hiredOn('2026-11-19');
+    const filled = withHireDaySchedule(schedules, '2026-11', '2026-11-19');
+    expect(filled).not.toBe(schedules);
+    expect(schedules.get('2026-11-02')).toBe(default87);
+    expect(filled?.get('2026-11-02')).toBe(line10);
+    expect(filled?.get('2026-11-19')).toBe(line10);
+    // Приём 1-го, в другом месяце, без даты, без графиков.
+    const fromFirst = hiredOn('2026-11-01');
+    expect(withHireDaySchedule(fromFirst, '2026-11', '2026-11-01')).toBe(fromFirst);
+    expect(withHireDaySchedule(schedules, '2026-11', '2026-10-15')).toBe(schedules);
+    expect(withHireDaySchedule(schedules, '2026-11', '2026-12-02')).toBe(schedules);
+    expect(withHireDaySchedule(schedules, '2026-11', null)).toBe(schedules);
+    expect(withHireDaySchedule(undefined, '2026-11', '2026-11-19')).toBeUndefined();
+  });
+
+  it('на день приёма график по умолчанию (назначение позже приёма) — норма как есть', () => {
+    // Пардаев: принят 26.11, график с 27.11.
+    const schedules = hiredOn('2026-11-27');
+    expect(withHireDaySchedule(schedules, '2026-11', '2026-11-26')).toBe(schedules);
+  });
+
+  it('своё назначение до приёма не трогается — только даты с графиком по умолчанию', () => {
+    const schedules = hiredOn('2026-11-19');
+    for (const date of ['2026-11-09', '2026-11-10']) schedules.set(date, office8);
+    const filled = withHireDaySchedule(schedules, '2026-11', '2026-11-19');
+    expect(filled?.get('2026-11-09')).toBe(office8);
+    expect(filled?.get('2026-11-10')).toBe(office8);
+    expect(filled?.get('2026-11-11')).toBe(line10);
+  });
+
+  it('карта года: меняется только месяц приёма, даты до приёма', () => {
+    const year = new Map<string, IResolvedSchedule>([
+      ...monthDates('2026-10').map((date): [string, IResolvedSchedule] => [date, default87]),
+      ...hiredOn('2026-11-19'),
+      ...monthDates('2026-12').map((date): [string, IResolvedSchedule] => [date, line10]),
+    ]);
+    const filled = withHireDaySchedule(year, '2026-11', '2026-11-19');
+    expect(filled?.get('2026-10-31')).toBe(default87);
+    expect(filled?.get('2026-11-18')).toBe(line10);
+    expect(withHireDaySchedule(year, '2026-10', '2026-11-19')).toBe(year);
   });
 });

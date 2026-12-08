@@ -669,3 +669,39 @@ describe('buildPayrollBasisDrafts — обёртка над buildBasisDraftsForD
     })]);
   });
 });
+
+describe('основа: норма месяца приёма — по графику дня приёма', () => {
+  const novemberDates = Array.from({ length: 30 }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')}`);
+  const byDefault: IResolvedSchedule = { ...fiveTwo, schedule_id: 'default', source: 'default' };
+  const line10: IResolvedSchedule = {
+    ...fiveTwo, schedule_id: 'line-10', work_hours: 10, respects_holidays: false, expected_saturdays_per_month: 2,
+  };
+  // Как резолвер: до 19.11 своего назначения нет — график по умолчанию.
+  const mixed = () => new Map(novemberDates.map(date => [date, date < '2026-11-19' ? byDefault : line10]));
+
+  it('принят 19.11: норма 230 ч / 23 дня (21 будний × 10 + 2 Сб), а не смесь с графиком по умолчанию; дни — как были', async () => {
+    schedules.resolveSchedulesForPeriod.mockImplementation(async () => new Map([[71, mixed()], [72, mixed()]]));
+    const exec = {
+      query: async () => ({ rows: [
+        { id: 71, employment_status: 'active', dismissal_date: null, excluded_from_timesheet_date: null, hire_date: '2026-11-19' },
+        { id: 72, employment_status: 'active', dismissal_date: null, excluded_from_timesheet_date: null, hire_date: '2025-03-01' },
+      ] }),
+    } as unknown as DbExecutor;
+    const days = { '2026-11-19': day('work', 10), '2026-11-21': day('work', 10) };
+    const drafts = await buildBasisDraftsForDays(exec, {
+      start_date: '2026-11-16',
+      end_date: '2026-11-30',
+      employees: [{ employee_id: 71, days }, { employee_id: 72, days }],
+    });
+    const hired = drafts.find(draft => draft.employeeId === 71);
+    expect(hired).toMatchObject({ normMinutes: 13800, normDays: 23 });
+    expect(hired?.normPlan?.days['2026-11-02']).toBe(600);
+    // Работал до смены графика — норма смешанная, как прежде: 13 будних × 8 + 8 × 10 + 2 Сб × 10.
+    const worked = drafts.find(draft => draft.employeeId === 72);
+    expect(worked).toMatchObject({ normMinutes: (13 * 8 + 8 * 10 + 2 * 10) * 60, normDays: 23 });
+    expect(worked?.normPlan?.days['2026-11-02']).toBe(480);
+    // Дни основы правило не трогает.
+    expect(hired?.workdayDates).toEqual(worked?.workdayDates);
+    expect(hired?.paidMinutes).toEqual(worked?.paidMinutes);
+  });
+});

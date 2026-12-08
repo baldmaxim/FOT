@@ -3,7 +3,8 @@
  * в основе — norm_plan, миграция 368) и для блока «График работы» в табеле «По сотруднику». Норма дня — по графику
  * этой даты (getDayNormHours: выходной и праздник графика — 0, предпраздничный — минус час). Квота обязательных Сб/Вс
  * и её часы берутся из графика последнего дня месяца. Квота к датам не привязана: в норму идут первые отработанные
- * выходы. Приём и увольнение норму не режут. Чистый модуль, без БД.
+ * выходы. Приём и увольнение норму не режут; дни месяца приёма до приёма — по графику дня приёма (withHireDaySchedule).
+ * Чистый модуль, без БД.
  */
 import type { IProductionCalendarMonth, IResolvedSchedule } from '../../types/index.js';
 import { getDayNormHours } from '../schedule.service.js';
@@ -40,6 +41,31 @@ export interface IPayrollNormPlan {
 }
 
 const pad2 = (value: number): string => String(value).padStart(2, '0');
+
+/**
+ * Графики дат для нормы месяца приёма. До приёма своего назначения нет, и резолвер ставит на эти дни график по
+ * умолчанию — норма месяца выходила смешанной (Ермаков, 19.11.2026: 01–18.11 по 8/7 ч, дальше 10 ч — 193 ч вместо 230).
+ * Как 1С: норма месяца приёма — по графику, с которым приняли. Поэтому дата раньше приёма с графиком по умолчанию
+ * берёт график дня приёма, если он персональный. Своё назначение до приёма не трогается, переход с умолчания на свой
+ * график посреди работы остаётся смешанным. Только для нормы: дни табеля и основы — по графикам как есть.
+ * Ничего менять — тот же объект; иначе новая Map, вход не мутируется.
+ */
+export const withHireDaySchedule = (
+  schedules: ReadonlyMap<string, IResolvedSchedule> | undefined,
+  month: string,
+  hireDate: string | null | undefined,
+): ReadonlyMap<string, IResolvedSchedule> | undefined => {
+  if (!schedules || !hireDate || hireDate.slice(0, 7) !== month) return schedules;
+  const hireSchedule = schedules.get(hireDate.slice(0, 10));
+  if (hireSchedule?.source !== 'employee') return schedules;
+  let result: Map<string, IResolvedSchedule> | null = null;
+  for (const [date, schedule] of schedules) {
+    if (date >= hireDate.slice(0, 10) || !date.startsWith(`${month}-`) || schedule.source !== 'default') continue;
+    result ??= new Map(schedules);
+    result.set(date, hireSchedule);
+  }
+  return result ?? schedules;
+};
 
 /** Норма месяца YYYY-MM по графикам дат — правила в шапке файла. */
 export const scheduleMonthNorm = (
