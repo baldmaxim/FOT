@@ -127,6 +127,23 @@ describe('«Доплата»', () => {
     expect(exported.rows.map(row => row.cells[index])).toEqual(['—', 'за сдачу объекта', '—', '—', '—']);
   });
 
+  it('уволенный (миграция 396): дата увольнения у его разовой; у работающего, старого бэкенда и квартиры — null', () => {
+    const once = (id: number, extra: Partial<IPayrollSupplementRow>) => supplement({
+      kind: 'one_time', id, month: '2026-10', date_from: null, date_to: null, reason: 'Премия', ...extra,
+    });
+    const rows = buildSupplementRegistryRows([
+      once(8, { employment_status: 'fired', dismissal_date: '2026-10-15' }),
+      once(9, { employee_id: 2, full_name: 'Борисов', employment_status: 'active', dismissal_date: null }),
+      once(10, { employee_id: 3, full_name: 'Волков' }),
+    ], [apartment({})], ['2026-10']) ?? [];
+    expect(rows.map(row => [row.key, row.dismissal_date])).toEqual([
+      ['once-8', '2026-10-15'],
+      ['once-9', null],
+      ['once-10', null],
+      ['apartment-5-2026-10', null],
+    ]);
+  });
+
   it('квартира в «Доплате за месяц»: «Плановая», сумма за месяц из расчёта, период — месяц, основание «Квартира»', () => {
     const rows = buildSupplementRegistryRows(
       [],

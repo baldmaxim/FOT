@@ -50,7 +50,8 @@ const isNotEditable = (candidate: IPayrollRegistryCandidate): boolean => !candid
  * «Плановые доплаты» окна сотрудника; новый период после закончившегося — можно, пересечение с текущей отклоняет
  * сервер); разовая — месяц, сумма, основание из списка (за месяц — сколько угодно) и необязательный комментарий
  * (миграция 385); ✎ у основания — окно «Основания доплаты»; «Файлы» (миграция 354) — прикрепить и снять, всё
- * применяется по «Сохранить» одним запросом с полями.
+ * применяется по «Сохранить» одним запросом с полями. Новую разовую добавляет окно OneTimeSupplementAddForm (сразу
+ * нескольким, миграция 396); здесь — её ✎ (и уволенного) и плановая.
  */
 export const SupplementForm: FC<ISupplementFormProps> = ({ row, kind: newKind, onClose, onSaved }) => {
   const errorId = useId();
@@ -79,12 +80,14 @@ export const SupplementForm: FC<ISupplementFormProps> = ({ row, kind: newKind, o
   const [error, setError] = useState<{ field: RegistryFormField | null; message: string } | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // Месяц правки мог уйти за пределы списка — оставляем его выбранным.
+  // Месяц правки мог уйти за пределы списка — оставляем его выбранным. Уволенному — не позже месяца увольнения
+  // (остальное правило — «числится работающим», как «Свод», — проверяет сервер).
   const editMonth = row?.month ?? null;
+  const dismissalMonth = row?.employment_status === 'fired' ? row.dismissal_date?.slice(0, 7) ?? null : null;
   const monthOptions = useMemo(() => {
-    const options = oneTimeMonthOptions(currentMonth);
+    const options = oneTimeMonthOptions(currentMonth).filter(option => !dismissalMonth || option <= dismissalMonth);
     return editMonth && !options.includes(editMonth) ? [...options, editMonth] : options;
-  }, [currentMonth, editMonth]);
+  }, [currentMonth, editMonth, dismissalMonth]);
 
   const clearError = () => setError(null);
   const dateClass = (field: RegistryFormField): string =>

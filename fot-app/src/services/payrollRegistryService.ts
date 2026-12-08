@@ -72,6 +72,10 @@ export interface IPayrollSupplementRow {
   comment?: string | null;
   /** Файлы разовой (миграция 354) по порядку прикрепления; у плановой — пусто, у старого бэкенда — нет. */
   files?: IPayrollSupplementFile[];
+  /** Разовая бывает и у уволенного (миграция 396); у плановой и старого бэкенда — работающий / нет поля. */
+  employment_status?: 'active' | 'fired';
+  /** Уволенный: YYYY-MM-DD; иначе null или нет поля (старый бэкенд). */
+  dismissal_date?: string | null;
   can_edit: boolean;
 }
 
@@ -181,6 +185,36 @@ export interface IOneTimeSupplementFields {
   reason: string;
   /** Комментарий (миграция 385): null — без комментария. */
   comment: string | null;
+}
+
+/** Подсказка поиска окна «Разовая доплата»: работающие и уволенные (миграция 396). */
+export interface IOneTimeCandidate {
+  id: number;
+  full_name: string | null;
+  /** У уволенного — отдел, из которого уволен. */
+  department: string | null;
+  position: string | null;
+  employment_status: 'active' | 'fired';
+  /** YYYY-MM-DD; у работающего — null. */
+  dismissal_date: string | null;
+  can_edit: boolean;
+  /** Уволенный: месяцы окна (YYYY-MM), за которые можно внести доплату; у работающего — null (любой). */
+  allowed_months: string[] | null;
+}
+
+/** Разовая доплата нескольким сотрудникам: сумма у каждого своя, остальное общее. */
+export interface IOneTimeBatchPayload {
+  /** YYYY-MM. */
+  month: string;
+  reason: string;
+  comment: string | null;
+  items: Array<{ employee_id: number; amount: number }>;
+}
+
+/** Ответ сохранения: replayed — это был повтор уже сохранённого (обрыв связи, двойной клик), новых доплат нет. */
+export interface IOneTimeBatchResult {
+  replayed: boolean;
+  created: Array<{ id: number; employee_id: number }>;
 }
 
 /** Основание из списка «Основания доплаты» (миграция 340); у доплаты основание — текст, не id. */
@@ -300,6 +334,34 @@ export const payrollRegistryService = {
       method: 'POST', body: oneTimeFormData(data, files), timeoutMs: ONE_TIME_UPLOAD_TIMEOUT_MS,
     });
   },
+
+  /**
+   * Разовая доплата сразу нескольким сотрудникам (миграция 396): всё или ничего, файлы общие (каждому — копия).
+   * operationId — один на открытие окна: повтор после обрыва связи вернёт уже сохранённое (replayed), а не задвоит.
+   * ApiError: 403 SUPPLEMENT_NO_ACCESS и 400 SUPPLEMENT_MONTH_OUTSIDE_EMPLOYMENT — с details.employee_ids;
+   * 409 SUPPLEMENT_OPERATION_REUSED — с этим operationId уже сохранено другое содержимое.
+   */
+  addOneTimeBatch: async (
+    operationId: string,
+    payload: IOneTimeBatchPayload,
+    files: readonly File[] = [],
+  ): Promise<IOneTimeBatchResult> => {
+    const data = { operation_id: operationId, ...payload };
+    const response = files.length === 0
+      ? await apiClient.post<IApiResponse<IOneTimeBatchResult>>('/payroll/supplements/one-time/batch', data)
+      : await apiClient.request<IApiResponse<IOneTimeBatchResult>>('/payroll/supplements/one-time/batch', {
+        method: 'POST', body: oneTimeFormData(data, files), timeoutMs: ONE_TIME_UPLOAD_TIMEOUT_MS,
+      });
+    return response.data;
+  },
+
+  /** Поиск окна «Разовая доплата»: работающие и уволенные в охвате (term — от 2 символов). */
+  searchOneTimeCandidates: async (term: string, signal: AbortSignal): Promise<IOneTimeCandidate[]> => (
+    await apiClient.get<IApiResponse<IOneTimeCandidate[]>>(
+      `/payroll/supplements/one-time/candidates?q=${encodeURIComponent(term)}`,
+      { signal },
+    )
+  ).data,
 
   /**
    * Поля, новые файлы и снятие файлов — одним запросом. ApiError 409 SUPPLEMENT_STALE — снимаемого файла уже нет,

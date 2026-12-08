@@ -137,6 +137,9 @@ router.put('/supplements/planned/:id', termsEdit, payrollSupplementsController.u
 router.delete('/supplements/planned/:id', termsEdit, payrollSupplementsController.removePlannedPeriod);
 // Разовая: файлы (миграция 354) — с сохранением доплаты multipart-запросом; приём файлов — после гарда раздела.
 router.post('/supplements/one-time', termsEdit, acceptSupplementFiles, payrollSupplementsController.addOneTime);
+// Окно «Разовая доплата» (миграция 396): поиск работающих и уволенных, сохранение нескольким сотрудникам без дублей.
+router.get('/supplements/one-time/candidates', termsEdit, payrollSupplementsController.oneTimeCandidates);
+router.post('/supplements/one-time/batch', termsEdit, acceptSupplementFiles, payrollSupplementsController.addOneTimeBatch);
 router.patch('/supplements/one-time/:id', termsEdit, acceptSupplementFiles, payrollSupplementsController.updateOneTime);
 router.delete('/supplements/one-time/:id', termsEdit, payrollSupplementsController.removeOneTime);
 // Ссылка на файл разовой доплаты (5 минут) — по клику.

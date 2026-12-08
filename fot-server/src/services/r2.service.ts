@@ -1,5 +1,12 @@
-import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
-import type { PutObjectCommandInput } from '@aws-sdk/client-s3';
+import {
+  S3Client,
+  PutObjectCommand,
+  GetObjectCommand,
+  DeleteObjectCommand,
+  ListObjectsV2Command,
+  CopyObjectCommand,
+} from '@aws-sdk/client-s3';
+import type { CopyObjectCommandInput, PutObjectCommandInput } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { settingsService } from './settings.service.js';
 import { randomUUID } from 'crypto';
@@ -171,6 +178,25 @@ export const r2Service = {
       input.SSEKMSKeyId = kmsKeyId;
     }
     await client.send(new PutObjectCommand(input));
+  },
+
+  /**
+   * Копия объекта внутри бакета (без скачивания): тип и метаданные — как у исходного, шифрование — как у uploadObject.
+   * Разовая доплата нескольким сотрудникам: у каждой доплаты свой объект, удаление одной не трогает другие.
+   */
+  copyObject: async (sourceKey: string, targetKey: string): Promise<void> => {
+    const { client, bucket, kmsKeyId } = await getR2();
+    if (!client) throw new Error('R2 не настроен');
+    const input: CopyObjectCommandInput = {
+      Bucket: bucket,
+      Key: targetKey,
+      CopySource: `${bucket}/${sourceKey.split('/').map(encodeURIComponent).join('/')}`,
+    };
+    if (kmsKeyId) {
+      input.ServerSideEncryption = 'aws:kms';
+      input.SSEKMSKeyId = kmsKeyId;
+    }
+    await client.send(new CopyObjectCommand(input));
   },
 
   generateDownloadUrl: async (

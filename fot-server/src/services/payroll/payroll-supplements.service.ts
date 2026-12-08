@@ -27,7 +27,13 @@ import {
   resolvePlannedValue,
   samePlannedValue,
 } from './payroll-planned-supplement-rows.js';
-import { payrollContractorDeptsCte, payrollStaffWhereSql } from './payroll-registry-scope.service.js';
+import { effectiveDepartmentSql } from '../employees-export.service.js';
+import type { OneTimeEmploymentStatus } from './payroll-one-time-scope.service.js';
+import {
+  payrollCalcStaffWhereSql,
+  payrollContractorDeptsCte,
+  payrollStaffWhereSql,
+} from './payroll-registry-scope.service.js';
 
 export { PLANNED_SUPPLEMENT_PERIODS_SQL };
 
@@ -72,6 +78,12 @@ export interface IPayrollSupplementRow {
   comment: string | null;
   /** Файлы разовой (по порядку прикрепления); у плановой — пусто. */
   files: IOneTimeSupplementFile[];
+  /** Плановая — всегда работающий; разовая — и уволенный (решение 08.12.2026). */
+  employment_status: OneTimeEmploymentStatus;
+  /** Уволенный: YYYY-MM-DD; иначе null. */
+  dismissal_date: string | null;
+  /** Отдел охвата (у уволенного — из которого уволен) — для признака правки; клиенту не отдаётся. */
+  department_id: string | null;
 }
 
 export interface IOneTimeSupplement {
@@ -103,7 +115,10 @@ const oneTimeFilesSql = (alias: string): string => `COALESCE((
     FROM payroll_one_time_supplement_files f
    WHERE f.supplement_id = ${alias}.id), '[]'::json)`;
 
-/** Плановые (PLANNED_SUPPLEMENT_PERIODS_SQL) и разовые доплаты «штата зарплаты». */
+/**
+ * Плановые (PLANNED_SUPPLEMENT_PERIODS_SQL) доплаты «штата зарплаты» (работающие) и разовые — работающих и уволенных
+ * (payroll-one-time-scope.service: штат «Расчётов», отдел уволенного — из которого уволен).
+ */
 export const listSupplements = async (scope: {
   contractorRootId: string | null;
   departmentIds: string[] | null;
@@ -112,26 +127,38 @@ export const listSupplements = async (scope: {
   return query<IPayrollSupplementRow>(
     `WITH ${payrollContractorDeptsCte('$1')},
      staff AS (
-       SELECT e.id, e.full_name, d.name AS department, p.name AS position
+       SELECT e.id, e.full_name, d.name AS department, p.name AS position, e.org_department_id::text AS department_id
          FROM employees e
          LEFT JOIN org_departments d ON d.id = e.org_department_id
          LEFT JOIN positions p ON p.id = e.position_id
         WHERE ${payrollStaffWhereSql('e', '$2')}
+     ),
+     one_time_staff AS (
+       SELECT e.id, e.full_name, d.name AS department, p.name AS position, e.employment_status,
+              to_char(e.dismissal_date, 'YYYY-MM-DD') AS dismissal_date, work_dept.id::text AS department_id
+         FROM employees e
+        CROSS JOIN LATERAL (SELECT ${effectiveDepartmentSql('e')} AS id) work_dept
+         LEFT JOIN org_departments d ON d.id = work_dept.id
+         LEFT JOIN positions p ON p.id = e.position_id
+        WHERE EXISTS (SELECT 1 FROM payroll_one_time_supplements x WHERE x.employee_id = e.id)
+          AND ${payrollCalcStaffWhereSql('e', 'work_dept.id', '$2')}
      )
      SELECT * FROM (
        SELECT 'planned'::text AS kind, v.id::int AS id, s.id AS employee_id, s.full_name, s.department, s.position,
               v.amount::text AS amount,
               to_char(v.date_from, 'YYYY-MM-DD') AS date_from,
               to_char(v.date_to, 'YYYY-MM-DD') AS date_to,
-              NULL::text AS month, NULL::text AS reason, c.comment, '[]'::json AS files
+              NULL::text AS month, NULL::text AS reason, c.comment, '[]'::json AS files,
+              'active'::text AS employment_status, NULL::text AS dismissal_date, s.department_id
          FROM staff s
          JOIN (${PLANNED_SUPPLEMENT_PERIODS_SQL}) v ON v.employee_id = s.id
          -- Комментарий — из строки журнала: PLANNED_SUPPLEMENT_PERIODS_SQL читает и расчёт ФОТ, его не расширяем.
          JOIN payroll_planned_supplements c ON c.id = v.id
        UNION ALL
        SELECT 'one_time'::text, o.id, s.id, s.full_name, s.department, s.position,
-              o.amount::text, NULL, NULL, to_char(o.month, 'YYYY-MM'), o.reason, o.comment, ${oneTimeFilesSql('o')}
-         FROM staff s
+              o.amount::text, NULL, NULL, to_char(o.month, 'YYYY-MM'), o.reason, o.comment, ${oneTimeFilesSql('o')},
+              s.employment_status, s.dismissal_date, s.department_id
+         FROM one_time_staff s
          JOIN payroll_one_time_supplements o ON o.employee_id = s.id
      ) rows
      -- Плановые сотрудника — по дате начала (правка строки меняет её id, порядок по id «прыгал» бы).
@@ -234,7 +261,8 @@ export const listEmployeePlannedSupplements = async (employeeId: number): Promis
     [employeeId],
   );
 
-const ONE_TIME_SELECT = `
+/** Чтение разовой доплаты (с ФИО и файлами); дальше — WHERE/ORDER. */
+export const ONE_TIME_SELECT = `
   SELECT o.id, o.employee_id, e.full_name, to_char(o.month, 'YYYY-MM') AS month, o.amount::text AS amount, o.reason,
          o.comment, ${oneTimeFilesSql('o')} AS files
     FROM payroll_one_time_supplements o
@@ -256,7 +284,7 @@ const readOneTime = async (client: PoolClient, id: number, lock: boolean): Promi
   return (await client.query<IOneTimeSupplement>(`${ONE_TIME_SELECT} WHERE o.id = $1`, [id])).rows[0] ?? null;
 };
 
-const insertOneTimeFiles = async (
+export const insertOneTimeFiles = async (
   client: PoolClient,
   supplementId: number,
   files: readonly INewOneTimeSupplementFile[],
@@ -271,7 +299,7 @@ const insertOneTimeFiles = async (
 };
 
 /** Запись аудита в транзакции операции: не записалась — откатывается и сама операция. */
-type OneTimeAuditFn<Args extends unknown[]> = (client: PoolClient, ...args: Args) => Promise<void>;
+export type OneTimeAuditFn<Args extends unknown[]> = (client: PoolClient, ...args: Args) => Promise<void>;
 
 /** Добавить разовую доплату с файлами (уже в R2) и аудитом — одной транзакцией. */
 export const addOneTimeSupplement = async (

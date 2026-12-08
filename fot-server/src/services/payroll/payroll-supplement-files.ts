@@ -99,3 +99,55 @@ export const uploadSupplementFiles = async (
   }
   return uploaded;
 };
+
+/** Параллельных копий R2 при сохранении на нескольких сотрудников. */
+const COPY_CONCURRENCY = 8;
+
+/**
+ * Файлы одной разовой доплаты нескольким сотрудникам (миграция 396): у каждой доплаты свои объекты R2 — ✎ и 🗑 одной
+ * доплаты удаляют только свои. Каждый файл грузится один раз (первому сотруднику), остальным — копия внутри бакета.
+ * Сбой любой загрузки или копии — удаляется всё, что этот вызов успел создать, и бросается SupplementFileUploadError.
+ */
+export const uploadSupplementFilesForEmployees = async (
+  employeeIds: readonly number[],
+  files: readonly IPreparedSupplementFile[],
+): Promise<Map<number, INewOneTimeSupplementFile[]>> => {
+  const result = new Map<number, INewOneTimeSupplementFile[]>(employeeIds.map(id => [id, []]));
+  const [first, ...rest] = employeeIds;
+  if (first === undefined || files.length === 0) return result;
+  const source = await uploadSupplementFiles(first, files);
+  result.set(first, source);
+  const tasks = rest.flatMap(employeeId => source.map((file, index) => ({
+    employeeId,
+    sourceKey: file.r2Key,
+    target: { ...file, r2Key: r2Service.generatePayrollSupplementKey(employeeId, files[index]?.ext ?? '') },
+  })));
+  // Ключи, которые могли появиться (и у неудачной копии: ответ мог потеряться после записи), — для отката.
+  const attempted: string[] = [];
+  const state: { failure: { fileName: string; error: unknown } | null; next: number } = { failure: null, next: 0 };
+  const worker = async (): Promise<void> => {
+    while (state.failure === null && state.next < tasks.length) {
+      const task = tasks[state.next];
+      state.next += 1;
+      attempted.push(task.target.r2Key);
+      try {
+        await r2Service.copyObject(task.sourceKey, task.target.r2Key);
+        result.get(task.employeeId)?.push(task.target);
+      } catch (error) {
+        state.failure ??= { fileName: task.target.fileName, error };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(COPY_CONCURRENCY, tasks.length) }, () => worker()));
+  if (state.failure) {
+    await deleteSupplementObjects([...source.map(file => file.r2Key), ...attempted]);
+    throw new SupplementFileUploadError(state.failure.fileName, state.failure.error);
+  }
+  // Копии приходят вперемешку — порядок файлов у каждой доплаты как у первой.
+  for (const id of rest) {
+    const copies = result.get(id) ?? [];
+    const order = new Map(tasks.filter(task => task.employeeId === id).map((task, index) => [task.target.r2Key, index]));
+    result.set(id, [...copies].sort((a, b) => (order.get(a.r2Key) ?? 0) - (order.get(b.r2Key) ?? 0)));
+  }
+  return result;
+};

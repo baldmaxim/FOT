@@ -5,12 +5,13 @@ import type { AuthenticatedRequest } from '../types/index.js';
 // Файлы разовой доплаты (миграция 354): multipart-конверт, проверка по байтам, R2 до и после транзакции,
 // аудит в транзакции, ссылка по клику. Сервис БД замокан — транзакционность проверяет PG-тест.
 
-const registryScope = vi.hoisted(() => ({
-  canWritePayrollRegistryEmployee: vi.fn(),
-  resolvePayrollStaffScope: vi.fn(),
-  isPayrollStaffEmployee: vi.fn(),
+// Охват разовой доплаты (работающие и уволенные, миграция 396) — свои правила, здесь замокан.
+const oneTimeScope = vi.hoisted(() => ({
+  checkOneTimeWritable: vi.fn(),
+  findFiredMonthViolations: vi.fn(),
+  isOneTimeStaffEmployee: vi.fn(),
 }));
-vi.mock('../services/payroll/payroll-registry-scope.service.js', () => registryScope);
+vi.mock('../services/payroll/payroll-one-time-scope.service.js', () => oneTimeScope);
 
 const supplements = vi.hoisted(() => ({
   getOneTimeSupplement: vi.fn(),
@@ -84,9 +85,12 @@ let keySeq = 0;
 beforeEach(() => {
   vi.resetAllMocks();
   keySeq = 0;
-  registryScope.canWritePayrollRegistryEmployee.mockResolvedValue(true);
-  registryScope.resolvePayrollStaffScope.mockResolvedValue({ contractorRootId: 'c', departmentIds: null });
-  registryScope.isPayrollStaffEmployee.mockResolvedValue(true);
+  oneTimeScope.checkOneTimeWritable.mockImplementation(async (_req: unknown, ids: number[]) => ({
+    denied: [],
+    allowed: new Map(ids.map(id => [id, { id, employment_status: 'active', department_id: 'd-1' }])),
+  }));
+  oneTimeScope.findFiredMonthViolations.mockResolvedValue([]);
+  oneTimeScope.isOneTimeStaffEmployee.mockResolvedValue(true);
   r2.isEnabledAsync.mockResolvedValue(true);
   r2.uploadObject.mockResolvedValue(undefined);
   r2.deleteObject.mockResolvedValue(undefined);
@@ -192,7 +196,7 @@ describe('добавление с файлами', () => {
   });
 
   it('нет права на сотрудника — 403 до загрузки', async () => {
-    registryScope.canWritePayrollRegistryEmployee.mockResolvedValue(false);
+    oneTimeScope.checkOneTimeWritable.mockResolvedValue({ denied: [42], allowed: new Map() });
     const res = makeRes();
     await c.addOneTime(multipart({ employee_id: 42, ...FIELDS }, [PDF()]), res);
     expect(res.statusCode).toBe(403);
@@ -392,7 +396,7 @@ describe('ссылка на файл', () => {
 
   it('сотрудник вне охвата, чужой файл, кривой id — 404; disposition=foo — 400', async () => {
     supplements.getOneTimeSupplementFile.mockResolvedValue(FILE);
-    registryScope.isPayrollStaffEmployee.mockResolvedValue(false);
+    oneTimeScope.isOneTimeStaffEmployee.mockResolvedValue(false);
     const outside = makeRes();
     await c.fileUrl(makeReq({ params: { id: '5', fileId: '7' } }), outside);
     expect(outside.statusCode).toBe(404);
@@ -410,5 +414,39 @@ describe('ссылка на файл', () => {
     await c.fileUrl(makeReq({ params: { id: '5', fileId: '7' }, query: { disposition: 'foo' } }), badDisposition);
     expect(badDisposition.statusCode).toBe(400);
     expect(r2.generateDownloadUrl).not.toHaveBeenCalled();
+  });
+});
+
+describe('уволенный (решение 08.12.2026)', () => {
+  const FIRED = new Map([[42, { id: 42, employment_status: 'fired', department_id: 'd-1' }]]);
+
+  it('добавление за месяц, когда он не работал, — 400 до загрузки файлов', async () => {
+    oneTimeScope.checkOneTimeWritable.mockResolvedValue({ denied: [], allowed: FIRED });
+    oneTimeScope.findFiredMonthViolations.mockResolvedValue([42]);
+    const res = makeRes();
+    await c.addOneTime(multipart({ employee_id: 42, ...FIELDS }, [PDF()]), res);
+    expect(res.statusCode).toBe(400);
+    expect(res.body.code).toBe('SUPPLEMENT_MONTH_OUTSIDE_EMPLOYMENT');
+    expect(oneTimeScope.findFiredMonthViolations).toHaveBeenCalledWith(FIRED, '2026-10');
+    expect(r2.uploadObject).not.toHaveBeenCalled();
+    expect(supplements.addOneTimeSupplement).not.toHaveBeenCalled();
+  });
+
+  it('правка: месяц проверяется, только если его меняют', async () => {
+    oneTimeScope.checkOneTimeWritable.mockResolvedValue({ denied: [], allowed: FIRED });
+    oneTimeScope.findFiredMonthViolations.mockResolvedValue([42]);
+    supplements.updateOneTimeSupplement.mockResolvedValue({
+      status: 'saved', before: ROW, after: ROW, changed: true, removedKeys: [],
+    });
+    const same = makeRes();
+    await c.updateOneTime(makeReq({ params: { id: '5' }, body: { ...FIELDS, amount: 4000 } }), same);
+    expect(same.statusCode).toBe(200);
+    expect(oneTimeScope.findFiredMonthViolations).not.toHaveBeenCalled();
+
+    const moved = makeRes();
+    await c.updateOneTime(makeReq({ params: { id: '5' }, body: { ...FIELDS, month: '2026-12' } }), moved);
+    expect(moved.statusCode).toBe(400);
+    expect(moved.body.code).toBe('SUPPLEMENT_MONTH_OUTSIDE_EMPLOYMENT');
+    expect(supplements.updateOneTimeSupplement).toHaveBeenCalledTimes(1);
   });
 });

@@ -11,6 +11,15 @@ vi.mock('../services/payroll/payroll-registry-scope.service.js', () => registryS
 
 const payrollScope = vi.hoisted(() => ({ resolvePayrollEditPredicate: vi.fn() }));
 vi.mock('../services/payroll/payroll-scope.service.js', () => payrollScope);
+// Разовая доплата — свой охват с уволенными (миграция 396); правила — в payroll-one-time-scope.service.
+const oneTimeScope = vi.hoisted(() => ({
+  checkOneTimeWritable: vi.fn(),
+  findFiredMonthViolations: vi.fn(),
+  isOneTimeStaffEmployee: vi.fn(),
+  resolveOneTimeEditPredicate: vi.fn(),
+  searchOneTimeCandidates: vi.fn(),
+}));
+vi.mock('../services/payroll/payroll-one-time-scope.service.js', () => oneTimeScope);
 
 const housing = vi.hoisted(() => ({ listHousingAllowances: vi.fn() }));
 vi.mock('../services/payroll/payroll-housing.service.js', () => housing);
@@ -117,6 +126,14 @@ beforeEach(() => {
   paid.getPaidAmounts.mockResolvedValue([]);
   registryScope.resolvePayrollStaffScope.mockResolvedValue(SCOPE);
   payrollScope.resolvePayrollEditPredicate.mockResolvedValue((employeeId: number) => employeeId !== 99);
+  oneTimeScope.checkOneTimeWritable.mockImplementation(async (_req: unknown, ids: number[]) => ({
+    denied: [],
+    allowed: new Map(ids.map(id => [id, { id, employment_status: 'active', department_id: 'd-1' }])),
+  }));
+  oneTimeScope.findFiredMonthViolations.mockResolvedValue([]);
+  oneTimeScope.resolveOneTimeEditPredicate.mockResolvedValue(
+    (employee: { id: number }) => employee.id !== 99,
+  );
 });
 
 describe('списки', () => {
@@ -615,8 +632,26 @@ describe('«Доплата»: разовая', () => {
     id: 5, employee_id: 42, full_name: 'Каримов Акмал', month: '2026-10', amount: '10000.00', reason: 'Премия', files: [],
   };
 
+  it('список: признак правки по статусу и отделу охвата, сам отдел клиенту не уходит', async () => {
+    const base = { full_name: 'Каримов Акмал', department: 'ЛИНИЯ', position: null, amount: '10000.00', comment: null };
+    supplements.listSupplements.mockResolvedValue([
+      { ...base, kind: 'one_time', id: 5, employee_id: 42, month: '2026-10', reason: 'Премия', date_from: null,
+        date_to: null, files: [], employment_status: 'fired', dismissal_date: '2026-11-15', department_id: 'd-7' },
+      { ...base, kind: 'planned', id: 6, employee_id: 43, month: null, reason: null, date_from: '2026-10-01',
+        date_to: null, files: [], employment_status: 'active', dismissal_date: null, department_id: 'd-1' },
+    ]);
+    const canEdit = vi.fn((employee: { department_id: string | null }) => employee.department_id === 'd-7');
+    oneTimeScope.resolveOneTimeEditPredicate.mockResolvedValue(canEdit);
+    const res = makeRes();
+    await supplementsC.list(makeReq(), res);
+    expect(supplements.listSupplements).toHaveBeenCalledWith(SCOPE);
+    expect(canEdit).toHaveBeenCalledWith({ id: 42, employment_status: 'fired', department_id: 'd-7' });
+    expect(res.body.data.map((row: Record<string, unknown>) => [row.employee_id, row.can_edit, 'department_id' in row]))
+      .toEqual([[42, true, false], [43, false, false]]);
+    expect(res.body.data[0]).toMatchObject({ employment_status: 'fired', dismissal_date: '2026-11-15' });
+  });
+
   it('добавление: основание без лишних пробелов, аудит — в транзакции доплаты', async () => {
-    registryScope.canWritePayrollRegistryEmployee.mockResolvedValue(true);
     supplements.addOneTimeSupplement.mockImplementation(async (_employeeId, _input, options) => {
       await options.audit('tx-client', ONE_TIME);
       return ONE_TIME;
@@ -649,11 +684,11 @@ describe('«Доплата»: разовая', () => {
 
   it('правка и удаление: право проверяется по сотруднику строки', async () => {
     supplements.getOneTimeSupplement.mockResolvedValue(ONE_TIME);
-    registryScope.canWritePayrollRegistryEmployee.mockResolvedValue(false);
+    oneTimeScope.checkOneTimeWritable.mockResolvedValue({ denied: [42], allowed: new Map() });
     const res = makeRes();
     await supplementsC.removeOneTime(makeReq({ params: { id: '5' } }), res);
     expect(res.statusCode).toBe(403);
-    expect(registryScope.canWritePayrollRegistryEmployee).toHaveBeenCalledWith(expect.anything(), 42);
+    expect(oneTimeScope.checkOneTimeWritable).toHaveBeenCalledWith(expect.anything(), [42]);
     expect(supplements.deleteOneTimeSupplement).not.toHaveBeenCalled();
 
     supplements.getOneTimeSupplement.mockResolvedValue(null);

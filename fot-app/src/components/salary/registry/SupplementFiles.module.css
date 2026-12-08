@@ -148,6 +148,29 @@
   color: var(--text-secondary);
 }
 
+/* ФИО уволенного в «Доплате за месяц»: под ФИО — «Уволен дд.мм.гггг». */
+.nameCell {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nameText {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+.firedMark {
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--text-secondary);
+}
+
 /* 📎N: тап-цель 44px, с 769px — как ✎/🗑 таблицы (28px). */
 .cellButton {
   flex: 0 0 auto;

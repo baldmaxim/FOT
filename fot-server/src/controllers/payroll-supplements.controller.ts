@@ -14,7 +14,7 @@ import {
   canWritePayrollRegistryEmployee,
   resolvePayrollStaffScope,
 } from '../services/payroll/payroll-registry-scope.service.js';
-import { resolvePayrollEditPredicate } from '../services/payroll/payroll-scope.service.js';
+import { resolveOneTimeEditPredicate } from '../services/payroll/payroll-one-time-scope.service.js';
 import {
   getPlannedPeriodEmployeeId,
   listSupplements,
@@ -30,8 +30,8 @@ import {
   payrollEmployeeIdSchema,
   payrollPlannedCommentSchema,
   payrollPositiveMoneySchema,
-  withCanEdit,
 } from './payroll-dictionary.helpers.js';
+import { oneTimeBatchHandlers } from './payroll-one-time-batch.controller.js';
 import { oneTimeSupplementHandlers } from './payroll-one-time-supplements.controller.js';
 
 const plannedFields = {
@@ -79,11 +79,19 @@ const plannedAudit = (value: IPlannedSupplementValue | null) => (value && {
   comment: value.comment,
 });
 
-/** GET /api/payroll/supplements — плановые (текущие и прошлые периоды) и разовые доплаты «штата зарплаты». */
+/** GET /api/payroll/supplements — плановые (текущие и прошлые периоды) доплаты «штата зарплаты» и разовые — с уволенными. */
 const list = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
-    const [scope, canEdit] = await Promise.all([resolvePayrollStaffScope(req), resolvePayrollEditPredicate(req)]);
-    res.json({ success: true, data: withCanEdit(await listSupplements(scope), canEdit) });
+    const [scope, canEdit] = await Promise.all([resolvePayrollStaffScope(req), resolveOneTimeEditPredicate(req)]);
+    const rows = await listSupplements(scope);
+    // Отдел охвата нужен только признаку правки (у уволенного — из которого уволен), клиенту — нет.
+    res.json({
+      success: true,
+      data: rows.map(({ department_id: departmentId, ...row }) => ({
+        ...row,
+        can_edit: canEdit({ id: row.employee_id, employment_status: row.employment_status, department_id: departmentId }),
+      })),
+    });
   } catch (err) {
     console.error('payrollSupplements.list error:', err);
     res.status(500).json({ success: false, error: 'Ошибка получения списка' });
@@ -240,4 +248,5 @@ export const payrollSupplementsController = {
   updatePlannedPeriod,
   removePlannedPeriod,
   ...oneTimeSupplementHandlers,
+  ...oneTimeBatchHandlers,
 };

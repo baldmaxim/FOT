@@ -28,10 +28,12 @@ import {
   supplementRowKey,
   type ISupplementRegistryRow,
 } from '../../../utils/payrollRegistries';
+import { formatDate } from '../../../utils/formatMoney';
 import { FilePreviewModal } from '../../documents/FilePreviewModal';
 import { RegistryPanel } from '../../ui/registry/RegistryPanel';
 import { RegistryTabs, type IRegistryTab } from '../../ui/registry/RegistryTabs';
 import { HousingAllowanceForm } from './HousingAllowanceForm';
+import { OneTimeSupplementAddForm } from './OneTimeSupplementAddForm';
 import { PayrollRegistryModal } from './PayrollRegistryModal';
 import { SupplementFilesModal } from './SupplementFilesModal';
 import { SupplementForm } from './SupplementForm';
@@ -90,6 +92,8 @@ const PLANNED_CELL_RENDERERS = {
  * (миграция 339), в окне сотрудника «Компенсация → Проживание» — только показ. ✎ и 🗑 у строки — те же окна и правила
  * на всех вкладках (useSupplementRemoval).
  * «Файлы» разовой (миграция 354): 📎N — один файл открывается сразу, несколько — окно списка; ссылка — по клику.
+ * «Разовая доплата» (миграция 396) — окно OneTimeSupplementAddForm: сразу нескольким сотрудникам, и уволенным (под ФИО —
+ * «Уволен дд.мм.гггг», отдел — из которого уволен).
  * Комментарий разовой (миграция 385) — под основанием, до двух строк, полностью — подсказкой.
  */
 export const SupplementRegistry: FC<ISupplementRegistryProps> = ({ canEdit, onClose }) => {
@@ -147,6 +151,13 @@ export const SupplementRegistry: FC<ISupplementRegistryProps> = ({ canEdit, onCl
   // Разовая: под основанием — комментарий, справа — 📎N (отдельным столбцам на 1280px места нет); у плановой основание —
   // её комментарий.
   const cellRenderers = useMemo(() => ({
+    // Уволенный (разовая доплата, миграция 396): под ФИО — дата увольнения; отдел — тот, из которого уволен.
+    full_name: (row: ISupplementRegistryRow): ReactNode | undefined => (row.dismissal_date ? (
+      <span className={fileStyles.nameCell}>
+        <span className={fileStyles.nameText}>{row.full_name}</span>
+        <span className={fileStyles.firedMark}>Уволен {formatDate(row.dismissal_date)}</span>
+      </span>
+    ) : undefined),
     reason: (row: ISupplementRegistryRow): ReactNode | undefined => {
       if (row.kind === 'planned') return commentCell(row.reason);
       const count = supplementFileCount(row);
@@ -296,6 +307,11 @@ export const SupplementRegistry: FC<ISupplementRegistryProps> = ({ canEdit, onCl
           defaultAmount={defaultAmount}
           onClose={() => setEditor(null)}
           onSaved={() => { void refreshHousing(); }}
+        />
+      ) : editor?.mode === 'add-one-time' ? (
+        <OneTimeSupplementAddForm
+          onClose={() => setEditor(null)}
+          onSaved={() => { void refreshSupplements(); }}
         />
       ) : editor && (
         <SupplementForm

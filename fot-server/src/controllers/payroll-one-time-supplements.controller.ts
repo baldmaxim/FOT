@@ -12,10 +12,10 @@ import type { AuthenticatedRequest } from '../types/index.js';
 import { auditService } from '../services/audit.service.js';
 import { r2Service } from '../services/r2.service.js';
 import {
-  canWritePayrollRegistryEmployee,
-  isPayrollStaffEmployee,
-  resolvePayrollStaffScope,
-} from '../services/payroll/payroll-registry-scope.service.js';
+  checkOneTimeWritable,
+  findFiredMonthViolations,
+  isOneTimeStaffEmployee,
+} from '../services/payroll/payroll-one-time-scope.service.js';
 import {
   deleteSupplementObjects,
   prepareSupplementFiles,
@@ -42,12 +42,15 @@ import {
   payrollPositiveMoneySchema,
 } from './payroll-dictionary.helpers.js';
 
+/** Основание разовой доплаты: пробелы схлопнуты, 1–200 символов (CHECK миграции 315). */
+export const oneTimeReasonSchema = z.string({ required_error: 'Укажите основание', invalid_type_error: 'Укажите основание' })
+  .transform(value => value.replace(/\s+/g, ' ').trim())
+  .pipe(z.string().min(1, 'Укажите основание').max(200, 'Основание — не больше 200 символов'));
+
 const oneTimeFields = {
   month: payrollMonthSchema('Укажите месяц'),
   amount: payrollPositiveMoneySchema('Укажите сумму доплаты'),
-  reason: z.string({ required_error: 'Укажите основание', invalid_type_error: 'Укажите основание' })
-    .transform(value => value.replace(/\s+/g, ' ').trim())
-    .pipe(z.string().min(1, 'Укажите основание').max(200, 'Основание — не больше 200 символов')),
+  reason: oneTimeReasonSchema,
   // Ключа нет (прежний клиент) — undefined: при правке комментарий остаётся, при добавлении — без комментария.
   comment: payrollPlannedCommentSchema,
 };
@@ -77,12 +80,15 @@ const STALE = {
   error: 'Доплата уже изменилась — обновите таблицу',
   code: 'SUPPLEMENT_STALE',
 };
-const FORM_ERROR = { success: false, error: 'Некорректные данные формы' };
+export const FORM_ERROR = { success: false, error: 'Некорректные данные формы' };
 const FILES_LIMIT = { success: false, error: 'Не больше 10 файлов', code: 'SUPPLEMENT_FILES_LIMIT' };
-const NO_STORAGE = { success: false, error: 'Хранилище файлов не настроено' };
+export const NO_STORAGE = { success: false, error: 'Хранилище файлов не настроено' };
+/** Уволенному — месяц не позже месяца увольнения, в котором он числится работающим (payroll-one-time-scope). */
+export const MONTH_OUTSIDE_EMPLOYMENT_MESSAGE = 'Уволенному — доплата за месяц, когда он работал, не позже месяца увольнения';
+export const MONTH_OUTSIDE_EMPLOYMENT_CODE = 'SUPPLEMENT_MONTH_OUTSIDE_EMPLOYMENT';
 const FILE_NOT_FOUND = { success: false, error: 'Файл не найден' };
 
-const oneTimeAudit = (row: IOneTimeSupplement) => ({
+export const oneTimeAudit = (row: IOneTimeSupplement) => ({
   employee_id: row.employee_id,
   full_name: row.full_name,
   month: row.month,
@@ -91,7 +97,7 @@ const oneTimeAudit = (row: IOneTimeSupplement) => ({
   comment: row.comment,
 });
 
-const filesAudit = (files: ReadonlyArray<{ file_name: string; file_size: number }>) => (
+export const filesAudit = (files: ReadonlyArray<{ file_name: string; file_size: number }>) => (
   files.map(file => ({ file_name: file.file_name, file_size: file.file_size }))
 );
 
@@ -99,13 +105,13 @@ export interface ISupplementFilesRequest extends AuthenticatedRequest {
   files?: Express.Multer.File[] | Record<string, Express.Multer.File[]>;
 }
 
-const BAD_FORM = Symbol('bad-form');
+export const BAD_FORM = Symbol('bad-form');
 
 /**
  * Тело запроса доплаты: multipart (multer заполнил files массивом) — JSON из поля data, иначе — JSON-тело
  * как есть. data нет или это не JSON-объект — BAD_FORM.
  */
-const readOneTimeBody = (req: ISupplementFilesRequest): unknown => {
+export const readOneTimeBody = (req: ISupplementFilesRequest): unknown => {
   if (!Array.isArray(req.files)) return req.body;
   const raw: unknown = (req.body as Record<string, unknown> | undefined)?.data;
   if (typeof raw !== 'string') return BAD_FORM;
@@ -117,7 +123,7 @@ const readOneTimeBody = (req: ISupplementFilesRequest): unknown => {
   }
 };
 
-const requestFiles = (req: ISupplementFilesRequest): Express.Multer.File[] => (Array.isArray(req.files) ? req.files : []);
+export const requestFiles = (req: ISupplementFilesRequest): Express.Multer.File[] => (Array.isArray(req.files) ? req.files : []);
 
 /**
  * Проверить файлы и загрузить их в R2. Ответ уже отправлен — null (тип, хранилище выключено); файлов нет — [].
@@ -135,7 +141,7 @@ const uploadRequestFiles = async (
   return uploadSupplementFiles(employeeId, prepared);
 };
 
-const handleUploadError = (err: unknown, res: Response): boolean => {
+export const handleUploadError = (err: unknown, res: Response): boolean => {
   if (!(err instanceof SupplementFileUploadError)) return false;
   console.error('payrollSupplements: загрузка файла в R2 не удалась:', err.cause ?? err);
   res.status(502).json({ success: false, error: `${err.message} — попробуйте ещё раз` });
@@ -154,8 +160,13 @@ const addOneTime = async (req: ISupplementFilesRequest, res: Response): Promise<
       return;
     }
     const { employee_id: employeeId, ...input } = oneTimeAddSchema.parse(body);
-    if (!(await canWritePayrollRegistryEmployee(req, employeeId))) {
+    const access = await checkOneTimeWritable(req, [employeeId]);
+    if (access.denied.length > 0) {
       res.status(403).json(NO_ACCESS);
+      return;
+    }
+    if ((await findFiredMonthViolations(access.allowed, input.month)).length > 0) {
+      res.status(400).json({ success: false, error: MONTH_OUTSIDE_EMPLOYMENT_MESSAGE, code: MONTH_OUTSIDE_EMPLOYMENT_CODE });
       return;
     }
     const prepared = prepareSupplementFiles(requestFiles(req));
@@ -207,8 +218,14 @@ const updateOneTime = async (req: ISupplementFilesRequest, res: Response): Promi
       return;
     }
     const { remove_file_ids: removeFileIds, ...input } = oneTimeUpdateSchema.parse(body);
-    if (!(await canWritePayrollRegistryEmployee(req, current.employee_id))) {
+    const access = await checkOneTimeWritable(req, [current.employee_id]);
+    if (access.denied.length > 0) {
       res.status(403).json(NO_ACCESS);
+      return;
+    }
+    // Месяц уволенного проверяется, только если его меняют: прежняя доплата правится и без этого.
+    if (input.month !== current.month && (await findFiredMonthViolations(access.allowed, input.month)).length > 0) {
+      res.status(400).json({ success: false, error: MONTH_OUTSIDE_EMPLOYMENT_MESSAGE, code: MONTH_OUTSIDE_EMPLOYMENT_CODE });
       return;
     }
     const prepared = prepareSupplementFiles(requestFiles(req));
@@ -277,7 +294,7 @@ const removeOneTime = async (req: AuthenticatedRequest, res: Response): Promise<
       res.status(404).json(NOT_FOUND);
       return;
     }
-    if (!(await canWritePayrollRegistryEmployee(req, current.employee_id))) {
+    if ((await checkOneTimeWritable(req, [current.employee_id])).denied.length > 0) {
       res.status(403).json(NO_ACCESS);
       return;
     }
@@ -314,7 +331,7 @@ const fileUrl = async (req: AuthenticatedRequest, res: Response): Promise<void> 
     const file = id !== null && Number.isInteger(fileId) && fileId > 0
       ? await getOneTimeSupplementFile(id, fileId)
       : null;
-    if (!file || !(await isPayrollStaffEmployee(file.employee_id, await resolvePayrollStaffScope(req)))) {
+    if (!file || !(await isOneTimeStaffEmployee(req, file.employee_id))) {
       res.status(404).json(FILE_NOT_FOUND);
       return;
     }

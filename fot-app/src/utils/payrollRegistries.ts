@@ -145,6 +145,8 @@ export interface ISupplementRegistryRow extends ISupplementPeriodFields {
   reason: string | null;
   /** Комментарий разовой (миграция 385) — под основанием; у плановой null: её комментарий — в reason. */
   comment: string | null;
+  /** Уволенный (разовая доплата, миграция 396) — дата увольнения: пометка под ФИО; работающий и квартира — null. */
+  dismissal_date: string | null;
   can_edit: boolean;
   supplement: IPayrollSupplementRow | null;
   housing: IHousingAllowanceRow | null;
@@ -450,6 +452,7 @@ export const buildSupplementRegistryRows = (
         key: supplementRowKey(row),
         reason: row.kind === 'planned' ? row.comment ?? null : row.reason,
         comment: row.kind === 'one_time' ? row.comment ?? null : null,
+        dismissal_date: row.employment_status === 'fired' ? row.dismissal_date ?? null : null,
         supplement: row,
         housing: null,
       })),
@@ -466,6 +469,7 @@ export const buildSupplementRegistryRows = (
       month: row.month,
       reason: APARTMENT_REASON,
       comment: null,
+      dismissal_date: null,
       can_edit: row.can_edit,
       supplement: null,
       housing: row,

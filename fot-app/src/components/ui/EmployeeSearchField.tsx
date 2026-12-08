@@ -1,11 +1,9 @@
-import { useEffect, useState, type ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 import { X } from 'lucide-react';
 
 import { ClearableInput } from './ClearableInput';
 import styles from './EmployeeSearchField.module.css';
-
-const SEARCH_MIN_LENGTH = 2;
-const SEARCH_DELAY_MS = 300;
+import { useEmployeeSearch } from './useEmployeeSearch';
 
 /** Кандидат в подсказке: ФИО, отдел и должность — подпись под ФИО. */
 export interface IEmployeeSearchCandidate {
@@ -42,28 +40,7 @@ export const EmployeeSearchField = <T extends IEmployeeSearchCandidate>({
   invalid = false,
 }: IEmployeeSearchFieldProps<T>): ReactElement => {
   const [query, setQuery] = useState('');
-  // Ответ сервера вместе с запросом, на который он пришёл: устаревший не показываем.
-  const [fetched, setFetched] = useState<{ term: string; rows: T[] } | null>(null);
-  const term = query.trim();
-  const active = term.length >= SEARCH_MIN_LENGTH;
-
-  useEffect(() => {
-    if (!active) return undefined;
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      search(term, controller.signal)
-        .then(rows => { if (!controller.signal.aborted) setFetched({ term, rows }); })
-        .catch(() => { if (!controller.signal.aborted) setFetched({ term, rows: [] }); });
-    }, SEARCH_DELAY_MS);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [active, term, search]);
-
-  const loading = active && fetched?.term !== term;
-  // Пока ищется новый запрос — прежний список: на каждой букве он не схлопывается в «Поиск…».
-  const results = active && fetched ? fetched.rows : [];
+  const { active, loading, results } = useEmployeeSearch(query, search);
 
   if (value) {
     return (

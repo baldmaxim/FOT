@@ -78,6 +78,8 @@ export const payrollWorkedInMonthsSql = (employeeIdSql: string, monthsParam: str
  * 1С («Оплачено» или ведомость выплаты; дата увольнения тут не важна: расчёт при увольнении приходит и месяцем позже)
  * или он работал в месяце: принят не позже конца месяца и до дня увольнения включительно есть проход или корректировка
  * (тот же день отсечки, что у табеля). Без сумм и без дней строка была бы пустой, а итогу нечего добавить.
+ * Разовая доплата за месяц (не позже месяца увольнения) — тоже повод: без дней и сумм 1С (весь месяц в отпуске) её
+ * иначе не было бы в «Расчётах», «К выплате» и листке, хотя «Свод» её считает (решение 08.12.2026).
  */
 export const payrollDismissedInMonthsSql = (alias: string, monthsParam: string): string => `EXISTS (
          SELECT 1
@@ -96,14 +98,17 @@ export const payrollDismissedInMonthsSql = (alias: string, monthsParam: string):
                                  AND ds.total_minutes > 0)
                       OR EXISTS (SELECT 1 FROM attendance_adjustments da
                                   WHERE da.employee_id = ${alias}.id
-                                    AND da.work_date BETWEEN dm.month_start AND LEAST(dme.month_end, ${alias}.dismissal_date))))
+                                    AND da.work_date BETWEEN dm.month_start AND LEAST(dme.month_end, ${alias}.dismissal_date))
+                      OR EXISTS (SELECT 1 FROM payroll_one_time_supplements dos
+                                  WHERE dos.employee_id = ${alias}.id AND dos.month = dm.month_start)))
        )`;
 
 /**
  * «Штат» экрана «Расчёты» (нужен CTE contractor_depts): работающие — как payrollStaffWhereSql, уволенные — по отделу, из
  * которого уволены (departmentSql — выражение effectiveDepartmentSql; у работающих это отдел карточки). С monthsParam
  * уволенный должен быть виден в этих месяцах (payrollDismissedInMonthsSql), без него — любой: так проверяется доступ к
- * расчёту ФОТ по id. payrollStaffWhereSql не меняем: в таблицах «Справочника» и в записи в них уволенных нет.
+ * расчёту ФОТ по id. payrollStaffWhereSql не меняем: в таблицах «Справочника» и в записи в них уволенных нет (кроме
+ * разовой доплаты — payroll-one-time-scope.service).
  */
 export const payrollCalcStaffWhereSql = (
   alias: string,
