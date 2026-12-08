@@ -27,14 +27,21 @@ import {
   resolveEditableEmployeeIds,
   resolveManagedDepartmentIds,
   resolveScopedDepartmentId,
-  resolveTimesheetEditableEmployeeIds,
 } from '../services/data-scope.service.js';
 import { listDirectSubordinates } from '../services/employee-direct-reports.service.js';
 import {
   resolveLeaveApproverEmployeeIdsByEmployee,
   resolveResponsibleEmployeeIdsByEmployee,
 } from '../services/approval-routing.service.js';
-import { listDeputyDepartmentIdsForUser } from '../services/department-access.service.js';
+import {
+  buildDecisionContext,
+  canDecideLeaveRequest,
+  DEPUTY_DECIDABLE_REQUEST_TYPES,
+  resolveAssignedDeputyLeaveEmployeeIds,
+  resolveLeaveDecisionUserIds,
+  ROUTED_LEAVE_TYPES,
+  type IDecisionContext,
+} from '../services/leave-request-decision.service.js';
 import { resolveResponsibleEmployeeForTarget } from '../services/weekend-approval-assignments.service.js';
 import { upsertAttendanceAdjustment, type DbExecutor } from '../services/attendance.service.js';
 import {
@@ -65,13 +72,13 @@ import {
 import type { TimeStatus } from '../types/index.js';
 
 const LEAVE_REQUEST_TYPES = ['vacation', 'sick_leave', 'remote', 'certificate', 'time_correction', 'unpaid', 'work', 'educational_leave', 'sick_worked', 'dismissal'] as const;
-// Типы заявлений с адресной маршрутизацией: назначенный ответственный
-// (employee_direct_reports) → иначе начальник отдела. Админ (scope=all) видит всё.
-const ROUTED_LEAVE_TYPES = new Set<string>(['vacation', 'sick_leave', 'unpaid', 'work', 'sick_worked', 'dismissal']);
+// Типы заявлений с адресной маршрутизацией (ROUTED_LEAVE_TYPES) и право решения —
+// в leave-request-decision.service.
 // Типы, подаваемые ровно одной датой (start_date = end_date), без selected_dates.
 const SINGLE_DATE_LEAVE_TYPES = new Set<string>(['dismissal']);
-// Типы, у которых адресаты уведомлений берутся из маршрута согласования, а не из
-// user_profiles.supervisor_id. Для остальных типов поведение push не меняем.
+// Типы, у которых realtime-получатели берутся из маршрута согласования (и warning в
+// Sentry, если маршрут пуст). Адресаты уведомления «Новое заявление» для всех типов —
+// resolveLeaveDecisionUserIds.
 const ROUTED_NOTIFY_TYPES = new Set<string>(['dismissal']);
 // Типы «отпусков» для вкладки «Отпуска» (отдел кадров): ежегодный, за свой счёт,
 // учебный. Больничные и прочее сюда не входят.
@@ -138,12 +145,11 @@ export function formatLeaveDateLabel(input: {
 }
 
 /**
- * Получатели событий о новом заявлении.
- * `realtime` — кому инвалидировать списки (автор + согласующие), `notify` — кому
- * слать push/in-app. Для типов из ROUTED_NOTIFY_TYPES адресаты берутся из маршрута
- * согласования: иначе начальник отдела заявление видит, но уведомления не получает
- * (push исторически ходит по user_profiles.supervisor_id). `notify: undefined` —
- * прежнее поведение push (резолв supervisor_id внутри сервиса).
+ * Получатели событий о заявлении.
+ * `realtime` — кому инвалидировать списки (автор + согласующие), `notify` — маршрут
+ * согласования для типов из ROUTED_NOTIFY_TYPES (`undefined` для остальных). Адресаты
+ * уведомления «Новое заявление» отсюда больше не берутся — их даёт
+ * resolveLeaveDecisionUserIds (create объединяет realtime с ними).
  */
 async function resolveCreateRecipients(
   requestType: string,
@@ -1137,15 +1143,29 @@ const create = async (req: AuthenticatedRequest, res: Response): Promise<void> =
     }
 
     // Получатели считаются один раз: realtime (списки надо обновить и автору) и
-    // уведомления (только согласующим) — это разные наборы. Заявка, ушедшая сразу в
-    // «Согласования», адресована ответственному за выходные, а не supervisor_id.
-    const recipientsPromise = resolveCreateRecipients(request_type, employeeId, req.user.id)
-      .then(recipients => (weekendRoute
-        ? {
-          realtime: [...new Set([...recipients.realtime, ...weekendRoute.responsibleUserIds])],
-          notify: weekendRoute.responsibleUserIds.filter(uid => uid !== req.user.id),
-        }
-        : recipients));
+    // уведомления (только согласующим) — это разные наборы. Уведомление получают те,
+    // кто может решить заявление (resolveLeaveDecisionUserIds), а не supervisor_id.
+    // Заявка, ушедшая сразу в «Согласования», адресована ответственному за выходные.
+    // Сбой резолва адресатов — пустой список, а не undefined: иначе push откатился бы
+    // к supervisor_id.
+    const notifyPromise: Promise<string[]> = weekendRoute
+      ? Promise.resolve(weekendRoute.responsibleUserIds.filter(uid => uid !== req.user.id))
+      : resolveLeaveDecisionUserIds({ employeeId, requestType: request_type, excludeUserIds: [req.user.id] })
+        .catch((e) => {
+          console.error('[leave-requests] resolve decision recipients error:', e);
+          return [];
+        });
+    const recipientsPromise = Promise.all([
+      resolveCreateRecipients(request_type, employeeId, req.user.id),
+      notifyPromise,
+    ]).then(([recipients, notify]) => ({
+      realtime: [...new Set([
+        ...recipients.realtime,
+        ...(weekendRoute?.responsibleUserIds ?? []),
+        ...notify,
+      ])],
+      notify,
+    }));
 
     // Realtime: инвалидируем списки заявлений у автора и согласующих.
     recipientsPromise
@@ -1158,7 +1178,7 @@ const create = async (req: AuthenticatedRequest, res: Response): Promise<void> =
       })
       .catch((e) => console.error('[leave-requests] emit create realtime error:', e));
 
-    // Уведомляем руководителя отдела и админов (fire-and-forget)
+    // Уведомляем тех, кто может решить заявление (fire-and-forget)
     const label = LEAVE_TYPE_LABELS[request_type] || request_type;
     const dateLabel = formatLeaveDateLabel({
       request_type,
@@ -1168,6 +1188,15 @@ const create = async (req: AuthenticatedRequest, res: Response): Promise<void> =
       selected_dates: normalizedSelectedDates,
     });
     const bodyText = `Сотрудник подал заявление: ${label}${dateLabel ? ` (${dateLabel})` : ''}`;
+    // Клик по уведомлению ведёт туда, где заявление решают.
+    const notificationMetadata = {
+      action: 'pending_approval',
+      requestId: Number(data.id),
+      requestType: request_type,
+      employeeId,
+      dateLabel: dateLabel || null,
+      path: weekendRoute ? '/approvals' : '/leave-requests',
+    };
     recipientsPromise
       .then(({ notify }) => pushService.sendLeaveRequestNotification(employeeId, request_type, req.user.id, dateLabel, notify))
       .then((recipientIds) => {
@@ -1184,7 +1213,7 @@ const create = async (req: AuthenticatedRequest, res: Response): Promise<void> =
             type: 'leave_request',
             title: 'Новое заявление',
             body: bodyText,
-            metadata: { requestType: request_type, employeeId },
+            metadata: notificationMetadata,
           })),
         ).catch((e) => console.error('leave-request notification save error:', e));
       })
@@ -1275,14 +1304,7 @@ async function filterRoutedVisibility<T extends { employee_id: number; request_t
   });
 }
 
-/**
- * Заявления, которые роль «Заместитель» (миграция 292) решает по своим отделам:
- * «Корректировка табеля» — продолжение ведения табеля, а не кадровое согласование.
- * Заместитель по НАЗНАЧЕНИЮ (миграция 283) решает все заявления своих отделов наравне
- * с начальником: routed-типы — через resolveLeaveApproverEmployeeIdsByEmployee,
- * остальные — через resolveAssignedDeputyLeaveEmployeeIds.
- */
-const DEPUTY_DECIDABLE_REQUEST_TYPES = new Set<string>(['time_correction']);
+// DEPUTY_DECIDABLE_REQUEST_TYPES — в leave-request-decision.service.
 
 /**
  * Доступ к странице «Заявления» получен ТОЛЬКО авто-грантом заместителя (роль его не
@@ -1301,31 +1323,7 @@ async function hasDeputyOnlyLeaveAccess(req: AuthenticatedRequest): Promise<bool
   return hasDeputyAssignment(req);
 }
 
-/**
- * Сотрудники отделов, где пользователь — «Заместитель» по назначению (миграция 283): он
- * согласует их заявления наравне с начальником. Выборка та же, что у начальника в
- * resolveEditableEmployeeIds (активное членство отдела), но без самого пользователя —
- * своё заявление заместитель не согласует. Пусто для админа и роли «Заместитель»
- * (миграция 292): роль ведёт только «Корректировки».
- */
-async function resolveAssignedDeputyLeaveEmployeeIds(req: AuthenticatedRequest): Promise<Set<number>> {
-  const ids = new Set<number>();
-  if (req.user.is_admin || isDeputyRole(req.user.role_code)) return ids;
-  if (!(await hasDeputyAssignment(req))) return ids;
-  const departmentIds = await listDeputyDepartmentIdsForUser(req.user.id, req.user.employee_id ?? null);
-  if (departmentIds.length === 0) return ids;
-  const rows = await query<{ employee_id: number | string }>(
-    `SELECT DISTINCT employee_id FROM employee_department_access
-      WHERE department_id = ANY($1::uuid[]) AND is_active = true`,
-    [departmentIds],
-  );
-  for (const row of rows) {
-    const id = Number(row.employee_id);
-    if (Number.isInteger(id)) ids.add(id);
-  }
-  if (req.user.employee_id != null) ids.delete(req.user.employee_id);
-  return ids;
-}
+// resolveAssignedDeputyLeaveEmployeeIds — в leave-request-decision.service.
 
 /**
  * Что заместитель видит сверх «Корректировок» и своих заявок: маршрутизируемые заявления,
@@ -1779,94 +1777,8 @@ type DecisionResult =
   | { ok: true; row: Record<string, unknown>; employeeId: number }
   | { ok: false; code: DecisionFail; error: string };
 
-/** Заявка в объёме, достаточном для авторизации решения. */
-interface IDecisionTarget {
-  employee_id: number;
-  request_type: string;
-}
-
-/**
- * Предвычисленная авторизация решения: одна на весь пакет (в массовом режиме) либо
- * на одну заявку (в одиночном). Право на ЗАПИСЬ берётся из edit-скоупа, а не из
- * read-скоупа: `resolveAccessibleDepartmentIds` отдаёт 'all' и кадровой службе,
- * которой согласование не положено (её page-access на /leave-requests — только view).
- */
-interface IDecisionContext {
-  editableEmployeeIds: Set<number> | 'all';
-  /** Кого пользователь ведёт в ТАБЕЛЕ: начальник (full) + заместитель (миграция 283). */
-  timesheetEditableEmployeeIds: Set<number> | 'all';
-  /** Роль «Заместитель» без галочки «Табель → правка» «Корректировки» не решает (миграция 292). */
-  timesheetEditAllowed: boolean;
-  /** Сотрудники отделов заместителя по назначению — нероутируемые заявления (миграция 283). */
-  deputyLeaveEmployeeIds: Set<number>;
-  responsibleByEmployee: Map<number, number[]>;
-}
-
-async function buildDecisionContext(
-  req: AuthenticatedRequest,
-  targets: IDecisionTarget[],
-): Promise<IDecisionContext> {
-  const editableEmployeeIds = await resolveEditableEmployeeIds(req);
-  const timesheetEditableEmployeeIds = await resolveTimesheetEditableEmployeeIds(req);
-  const timesheetEditAllowed = await roleAllowsTimesheet(req, 'edit');
-  const deputyLeaveEmployeeIds = await resolveAssignedDeputyLeaveEmployeeIds(req);
-  const routedEmployeeIds = [...new Set(
-    targets
-      .filter(t => ROUTED_LEAVE_TYPES.has(String(t.request_type)))
-      .map(t => Number(t.employee_id))
-      .filter(Number.isFinite),
-  )];
-  if (routedEmployeeIds.length === 0) {
-    return {
-      editableEmployeeIds,
-      timesheetEditableEmployeeIds,
-      timesheetEditAllowed,
-      deputyLeaveEmployeeIds,
-      responsibleByEmployee: new Map(),
-    };
-  }
-  // Один запрос отделов и один резолв ответственных на весь пакет — вместо пары
-  // запросов на каждую заявку.
-  const rows = await query<{ id: number; org_department_id: string | null }>(
-    `SELECT id, org_department_id FROM employees WHERE id = ANY($1::bigint[])`,
-    [routedEmployeeIds],
-  );
-  const deptByEmployee = new Map<number, string | null>(
-    (rows ?? []).map(r => [Number(r.id), r.org_department_id ?? null]),
-  );
-  const responsibleByEmployee = await resolveLeaveApproverEmployeeIdsByEmployee(
-    routedEmployeeIds.map(id => ({ employee_id: id, org_department_id: deptByEmployee.get(id) ?? null })),
-  );
-  return { editableEmployeeIds, timesheetEditableEmployeeIds, timesheetEditAllowed, deputyLeaveEmployeeIds, responsibleByEmployee };
-}
-
-/** Может ли текущий пользователь принять решение по заявке (согласовать/отклонить). */
-function canDecideLeaveRequest(
-  req: AuthenticatedRequest,
-  ctx: IDecisionContext,
-  employeeId: number,
-  requestType: string,
-): boolean {
-  // Полный edit-скоуп (админ) решает по любой заявке, включая routed-типы: маршрут
-  // может быть пустым (нет ни руководителя отдела, ни личного) — без этой ветки такую
-  // заявку не провести никому. Кадровой службе сюда не попасть: 'all' она получает
-  // только на чтение, resolveEditableDepartmentIds её не расширяет.
-  if (ctx.editableEmployeeIds === 'all') return true;
-  if (ROUTED_LEAVE_TYPES.has(String(requestType))) {
-    const responsible = ctx.responsibleByEmployee.get(Number(employeeId)) ?? [];
-    return req.user.employee_id != null && responsible.includes(req.user.employee_id);
-  }
-  if (DEPUTY_DECIDABLE_REQUEST_TYPES.has(String(requestType))) {
-    // «Корректировка табеля» — за тем, кто ведёт табель: начальник или заместитель.
-    if (!ctx.timesheetEditAllowed) return false;
-    return ctx.timesheetEditableEmployeeIds === 'all'
-      || ctx.timesheetEditableEmployeeIds.has(Number(employeeId));
-  }
-  // «Удалёнка», «Справка», «Учебный»: начальник — по edit-скоупу, заместитель по
-  // назначению — по своим отделам (без собственных заявлений).
-  return ctx.editableEmployeeIds.has(Number(employeeId))
-    || ctx.deputyLeaveEmployeeIds.has(Number(employeeId));
-}
+// IDecisionTarget/IDecisionContext, buildDecisionContext и canDecideLeaveRequest —
+// в leave-request-decision.service: по тому же правилу выбираются адресаты уведомлений.
 
 /** Realtime после принятого решения. Никогда не влияет на исход самой операции. */
 function emitLeaveRequestDecision(
@@ -1884,6 +1796,68 @@ function emitLeaveRequestDecision(
       });
     })
     .catch((e) => console.error(`[leave-requests] emit ${action} realtime error:`, e));
+}
+
+/** Что одобрение оставило 2-му этапу «Работы в выходной» (дни pending в «Согласованиях»). */
+interface IWeekendSecondStage {
+  requestType: string;
+  dateLabel: string;
+}
+
+const WEEKEND_SECOND_STAGE_TITLE = 'Работа в выходной ждёт вашего согласования';
+
+/**
+ * 2-й этап «Работы в выходной»: одобрение в «Заявлениях» оставило дни pending, и их
+ * решает ответственный за выходные в «Согласованиях». Без уведомления он об этом не
+ * узнавал. Вызывается после коммита, fire-and-forget: на исход согласования не влияет.
+ */
+async function notifyWeekendSecondStage(input: IWeekendSecondStage & {
+  requestId: number;
+  employeeId: number;
+  approverUserId: string;
+  weekendResponsibleEmployeeId: number | null | undefined;
+}): Promise<void> {
+  let responsibleEmployeeId = input.weekendResponsibleEmployeeId;
+  if (responsibleEmployeeId === undefined) {
+    const emp = await queryOne<{ org_department_id: string | null }>(
+      'SELECT org_department_id FROM employees WHERE id = $1',
+      [input.employeeId],
+    );
+    responsibleEmployeeId = await resolveResponsibleEmployeeForTarget(input.employeeId, emp?.org_department_id ?? null);
+  }
+  if (responsibleEmployeeId == null) return;
+
+  const profiles = await query<{ id: string }>(
+    `SELECT up.id
+       FROM user_profiles up
+       JOIN employees e ON e.id = up.employee_id
+      WHERE up.employee_id = $1
+        AND up.is_approved = true
+        AND e.is_archived = false
+        AND e.employment_status = 'active'`,
+    [responsibleEmployeeId],
+  );
+  const recipientIds = [...new Set(profiles.map(p => String(p.id)))].filter(uid => uid !== input.approverUserId);
+  if (recipientIds.length === 0) return;
+
+  const label = LEAVE_TYPE_LABELS[input.requestType] || input.requestType;
+  const body = `${label}${input.dateLabel ? ` (${input.dateLabel})` : ''}`;
+  await notificationService.createMany(recipientIds.map(uid => ({
+    userId: uid,
+    type: 'leave_request',
+    title: WEEKEND_SECOND_STAGE_TITLE,
+    body,
+    metadata: {
+      action: 'pending_approval',
+      stage: 2,
+      requestId: input.requestId,
+      requestType: input.requestType,
+      employeeId: input.employeeId,
+      dateLabel: input.dateLabel || null,
+      path: '/approvals',
+    },
+  })));
+  await pushService.sendGenericNotification(recipientIds, WEEKEND_SECOND_STAGE_TITLE, body, { path: '/approvals' });
 }
 
 /**
@@ -1937,6 +1911,9 @@ async function approveLeaveRequestById(
   // его одобрение закрывает оба этапа — корректировки выходных создаются
   // сразу approved и не попадают в очередь /approvals.
   let weekendCollapseApproverUserId: string | null = null;
+  // Ответственный за выходные, если уже найден (undefined — не искали): он же адресат
+  // уведомления о 2-м этапе, второй раз не резолвим.
+  let weekendResponsibleEmployeeId: number | null | undefined;
   if (req.user.employee_id != null) {
     const empDept = await queryOne<{ org_department_id: string | null }>(
       `SELECT org_department_id FROM employees WHERE id = $1`,
@@ -1946,6 +1923,7 @@ async function approveLeaveRequestById(
       preread.employee_id,
       empDept?.org_department_id ?? null,
     );
+    weekendResponsibleEmployeeId = weekendResponsible;
     if (weekendResponsible != null && weekendResponsible === req.user.employee_id) {
       weekendCollapseApproverUserId = req.user.id;
     }
@@ -2000,7 +1978,7 @@ async function approveLeaveRequestById(
       }
 
       const decide = async (): Promise<{
-        value: { row: Record<string, unknown>; tail: IReapprovalTransition[] };
+        value: { row: Record<string, unknown>; tail: IReapprovalTransition[]; secondStage: IWeekendSecondStage | null };
         changed: boolean;
       }> => {
         if (affectedDates.length > 0 && await hasLockedTimesheetDates(
@@ -2030,7 +2008,22 @@ async function approveLeaveRequestById(
 
         // Создаём attendance adjustments как канонический источник ручных статусов.
         // Для work/remote в выходной approval_status считает единый резолвер.
-        await materializeLeaveRequestAdjustments(approvedRequest, authorUserId, client, weekendCollapseApproverUserId);
+        const materialized = await materializeLeaveRequestAdjustments(
+          approvedRequest, authorUserId, client, weekendCollapseApproverUserId,
+        );
+        // Дни остались pending — их ждёт 2-й этап у ответственного за выходные.
+        const secondStage: IWeekendSecondStage | null = materialized.hasPending
+          ? {
+            requestType: String(approvedRequest.request_type),
+            dateLabel: formatLeaveDateLabel({
+              request_type: String(approvedRequest.request_type),
+              start_date: String(approvedRequest.start_date).slice(0, 10),
+              end_date: String(approvedRequest.end_date).slice(0, 10),
+              correction_date: null,
+              selected_dates: approvedRequest.selected_dates ?? null,
+            }),
+          }
+          : null;
 
         // Обработка корректировки табеля
         if (approvedRequest.request_type === 'time_correction' && approvedRequest.correction_date) {
@@ -2148,7 +2141,7 @@ async function approveLeaveRequestById(
           }
         }
 
-        return { value: { row: updated as Record<string, unknown>, tail }, changed: true };
+        return { value: { row: updated as Record<string, unknown>, tail, secondStage }, changed: true };
       };
 
       if (!isWeekendWork) return { ...(await decide()).value, effects: NO_PENDING_DECISION_EFFECTS };
@@ -2157,6 +2150,18 @@ async function approveLeaveRequestById(
       );
       return { ...tracked.value, effects: tracked.effects };
     });
+
+    // Транзакция закоммичена: переход pending → approved произошёл ровно здесь (гард —
+    // UPDATE ... WHERE status = 'pending'), поэтому 2-й этап уведомляется один раз.
+    if (outcome.secondStage && weekendCollapseApproverUserId == null) {
+      notifyWeekendSecondStage({
+        requestId: id,
+        employeeId: preread.employee_id,
+        approverUserId: req.user.id,
+        weekendResponsibleEmployeeId,
+        ...outcome.secondStage,
+      }).catch((e) => console.error('[leave-requests] weekend 2nd stage notify error:', e));
+    }
 
     await reportQuotaTailTransitions(req, outcome.tail, 'leave_request_approve');
     void publishPendingDecisionEffects(outcome.effects);

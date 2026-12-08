@@ -1,6 +1,8 @@
 /**
  * Персональные галочки «Проживание» и «Удержания» (миграция 351): сотрудник правит вкладку «Управления кадрами» по
  * всей организации, не меняя роль. Выдают в «Система → Назначения сотрудников».
+ * Галочка «Приём на работу» (миграция 399, ИТ) — только просмотр бланков без зарплаты и только при включённом флаге:
+ * её ключ решает hiring-onboarding-access.service, ветка в resolveEffectivePageAccess стоит раньше общей.
  *
  * Галочка открывает только ключ своей вкладки: resolveEffectivePageAccess пропускает её до гейта admin_access, а охват
  * «все сотрудники» включают сами контроллеры вкладок (staff-deductions, dormitory-stays). Раздел «Зарплата» и
@@ -11,12 +13,13 @@ import type { PoolClient } from 'pg';
 import { query } from '../config/postgres.js';
 import type { AuthenticatedRequest, StaffTab } from '../types/index.js';
 
-export const STAFF_TABS: readonly StaffTab[] = ['dormitory', 'deductions'];
+export const STAFF_TABS: readonly StaffTab[] = ['dormitory', 'deductions', 'onboarding'];
 
 /** Вкладка → ключ страницы, который она открывает. */
 export const STAFF_TAB_PAGES: Readonly<Record<StaffTab, string>> = {
   dormitory: '/staff-control/dormitory',
   deductions: '/staff-control/deductions',
+  onboarding: '/staff-control/onboarding',
 };
 
 /** Вкладка по ключу страницы; null — ключ галочкой не выдаётся. */

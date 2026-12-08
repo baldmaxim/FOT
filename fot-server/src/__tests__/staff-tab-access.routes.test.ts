@@ -72,6 +72,7 @@ vi.mock('../controllers/staff-tab-access.controller.js', () => ({
   staffTabAccessController: {
     dormitory: h.stubController('grantDormitory'),
     deductions: h.stubController('grantDeductions'),
+    onboarding: h.stubController('grantOnboarding'),
   },
 }));
 
@@ -207,6 +208,26 @@ describe('справочник видов удержаний — только п
     for (const [method, url] of DEDUCTION_KIND_ROUTES) {
       expect((await call(method, url, 'hr_admin', 10)).status, `hr_admin ${method} ${url}`).toBe(200);
       expect((await call(method, url, 'security', 441)).status, `security ${method} ${url}`).toBe(403);
+    }
+  });
+});
+
+// Галочка ИТ «Приём на работу» (миграция 399): ключ без правки по роли — выдаёт только администратор.
+const ONBOARDING_GRANT_ROUTES: Array<[Method, string]> = [
+  ['get', '/api/admin/employees/441/onboarding-access'],
+  ['put', '/api/admin/employees/441/onboarding-access'],
+];
+
+describe('выдача галочки «Приём на работу»', () => {
+  it('администратор — открыто, кадровый админ с назначениями и правкой вкладок кадров — 403', async () => {
+    h.rolePages.set('hr_admin', [
+      { page_path: '/admin/users/access', can_view: true, can_edit: true },
+      { page_path: '/staff-control/dormitory', can_view: true, can_edit: true },
+      { page_path: '/staff-control/deductions', can_view: true, can_edit: true },
+    ]);
+    for (const [method, url] of ONBOARDING_GRANT_ROUTES) {
+      expect((await call(method, url, 'admin', 1)).status, `admin ${method} ${url}`).toBe(200);
+      expect((await call(method, url, 'hr_admin', 10)).status, `hr_admin ${method} ${url}`).toBe(403);
     }
   });
 });

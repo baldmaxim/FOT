@@ -33,6 +33,7 @@ import { listDirectSubordinates } from '../services/employee-direct-reports.serv
 import { listTimesheetViewEmployeeIds } from '../services/employee-timesheet-view-access.service.js';
 import { isActiveWeekendResponsible } from '../services/weekend-approval-assignments.service.js';
 import { hasHiringAutoAccess, isHiringRequesterRole } from '../services/hiring-access.service.js';
+import { HIRING_ONBOARDING_PAGE, resolveOnboardingScope } from '../services/hiring-onboarding-access.service.js';
 import { isEconomicsHead } from '../services/object-kpi-roles-cache.service.js';
 import { EMPLOYEE_PAYSLIP_PAGE, hasEmployeePayslipAccess } from '../services/employee-payslip-access.service.js';
 import { PAYROLL_SECTION_PAGES, hasPayrollSectionAccess } from '../services/payroll/payroll-access.service.js';
@@ -266,13 +267,29 @@ async function buildProfileResponse(
   // без этих строк бэк запрос пропустит, а фронт вкладку не покажет.
   const staffTabGrants = role.is_admin ? [] : await listStaffTabGrants(profile.employee_id);
   for (const tab of staffTabGrants) {
+    if (tab === 'onboarding') continue;
     page_access[STAFF_TAB_PAGES[tab]] = { can_view: true, can_edit: true };
+  }
+
+  // «Приём на работу» (миграция 399) — зеркало ветки в resolveEffectivePageAccess: ключ решает только флаг и охват
+  // (отдел кадров, кадровый админ, админ, галочка ИТ, участник бланка), роль его не даёт; только просмотр.
+  const onboardingScope = await resolveOnboardingScope({
+    userId: profile.id,
+    employeeId: profile.employee_id,
+    isAdmin: !!role.is_admin,
+    roleCode: role.code,
+  });
+  if (onboardingScope) {
+    page_access[HIRING_ONBOARDING_PAGE] = { can_view: true, can_edit: false };
+  } else {
+    delete page_access[HIRING_ONBOARDING_PAGE];
   }
 
   // Вход в админку: по роли, по списку «Зарплаты» или по галочке вкладки кадров — эти разделы живут в админке, и
   // человеку на роли только с личным кабинетом иначе в них не попасть. Админ-ключи роли выше режутся по-прежнему
-  // только флагом роли.
-  const has_admin_access = roleHasAdminArea || payrollSectionAccess || staffTabGrants.length > 0;
+  // только флагом роли. Галочка «Приём на работу» впускает только при включённом флаге.
+  const has_admin_access = roleHasAdminArea || payrollSectionAccess
+    || staffTabGrants.some(tab => tab !== 'onboarding') || onboardingScope === 'it';
 
   const response: UserProfileResponse = {
     id: profile.id,

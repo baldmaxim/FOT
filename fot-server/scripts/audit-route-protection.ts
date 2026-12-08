@@ -32,6 +32,8 @@ const FILE_WHITELIST = new Set<string>([
   'auth.routes.ts',
   'push.routes.ts',
   'notification.routes.ts',
+  // Только своя привязка Telegram: контроллер работает с req.user.id (статус, ссылка, отключение).
+  'telegram.routes.ts',
 ]);
 
 interface Violation {

@@ -40,12 +40,15 @@ const OWNERSHIP = new Set<string>([
   'public.employee_hr_drafts.created_by',
   'public.payroll_section_access.user_id',
   'public.push_subscriptions.user_id',
+  'public.telegram_link_tokens.user_id',
+  'public.telegram_outbox.user_id',
   'public.timekeeper_folder_access.timekeeper_user_id',
   'public.timekeeper_object_access.timekeeper_user_id',
   'public.timesheet_reminder_log.user_id',
   'public.timesheet_responsibles.user_id',
   'public.user_company_access.user_id',
   'public.user_employee_access.user_id',
+  'public.user_telegram_links.user_id',
   'public.user_profiles.id',
 ]);
 

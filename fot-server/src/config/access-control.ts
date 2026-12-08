@@ -94,6 +94,7 @@ export const PAGE_PATHS = {
   STAFF_CONTROL_TIMESHEET_OFFICE: '/staff-control/timesheet-office',
   STAFF_CONTROL_DORMITORY: '/staff-control/dormitory',
   STAFF_CONTROL_DEDUCTIONS: '/staff-control/deductions',
+  STAFF_CONTROL_ONBOARDING: '/staff-control/onboarding',
   STAFF_CONTROL_WEEKENDS: '/staff-control/weekends',
   STAFF_CONTROL_CORRECTIONS: '/staff-control/corrections',
   EMPLOYEES_CARD: '/employees',
@@ -193,6 +194,9 @@ export const DEFAULT_ACCESS_PAGE_CATALOG: PageCatalogItem[] = [
   // Вкладка «Корректировки» (миграция 365): правки часов руководителей — кадрам проверить; только просмотр.
   { key: '/staff-control/corrections',  label: 'Управление кадрами — Корректировки',   group_code: 'work', group_label: 'Управление',    area: 'admin',    surface: 'technical', supports_edit: false, sort_order: 104, is_active: true },
   { key: '/staff-control/hiring',       label: 'Управление кадрами — Заявки на поиск сотрудников',   group_code: 'work',  group_label: 'Управление',           area: 'admin',    surface: 'page',      supports_edit: false, sort_order: 105, is_active: true },
+  // Вкладка «Приём на работу» (миграция 399): бланки заявки на приём. Ролью не выдаётся — доступ считает
+  // hiring-onboarding-access.service (флаг, отдел кадров, кадровый админ, админ, галочка ИТ, участники бланка).
+  { key: '/staff-control/onboarding',   label: 'Управление кадрами — Приём на работу', group_code: 'work', group_label: 'Управление',    area: 'admin',    surface: 'technical', supports_edit: false, sort_order: 106, is_active: true },
   { key: '/staff-control/induction',    label: 'Управление кадрами — Вводный инструктаж (вкладка)', group_code: 'work', group_label: 'Управление',    area: 'admin',    surface: 'technical', supports_edit: true,  sort_order: 106, is_active: true },
   { key: '/staff-control/hr-profiles',  label: 'Управление кадрами — Реквизиты (кадровые данные)',   group_code: 'work', group_label: 'Управление',    area: 'admin',    surface: 'technical', supports_edit: true,  sort_order: 107, is_active: true },
   { key: '/staff-control/hr-documents', label: 'Управление кадрами — Реквизиты: документы без правки полей (загрузка, сканы, полные номера)', group_code: 'work', group_label: 'Управление', area: 'admin', surface: 'technical', supports_edit: true, sort_order: 107, is_active: true },

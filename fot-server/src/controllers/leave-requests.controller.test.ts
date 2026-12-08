@@ -137,6 +137,18 @@ vi.mock('../services/recipients.service.js', () => ({
   getEmployeeUserId: vi.fn(async () => 'emp-user-uuid'),
   resolveRoutedLeaveApprovers: routedApproversMock,
 }));
+// Адресаты «Новое заявление» считает свой резолвер (leave-request-decision.service, свои
+// тесты); здесь — что контроллер с ними делает. Право решения (buildDecisionContext,
+// canDecideLeaveRequest) остаётся настоящим.
+const { decisionUsersMock } = vi.hoisted(() => ({
+  decisionUsersMock: vi.fn(async (
+    _input: { employeeId: number; requestType: string; excludeUserIds?: string[] },
+  ): Promise<string[]> => []),
+}));
+vi.mock('../services/leave-request-decision.service.js', async (importActual) => ({
+  ...(await importActual<typeof import('../services/leave-request-decision.service.js')>()),
+  resolveLeaveDecisionUserIds: decisionUsersMock,
+}));
 // Детерминированное «сегодня» (Europe/Moscow) для проверок будущности отпуска.
 vi.mock('../utils/date.utils.js', () => ({ moscowTodayIso: vi.fn(() => '2026-06-29') }));
 vi.mock('../services/employee-direct-reports.service.js', () => ({ listDirectSubordinates: vi.fn(async () => []) }));
@@ -183,6 +195,7 @@ import * as Sentry from '@sentry/node';
 import { notificationService } from '../services/notification.service.js';
 import { emitDomainChange } from '../services/realtime-broadcast.service.js';
 import { pushService } from '../services/push.service.js';
+import { getLeaveRequestRecipients } from '../services/recipients.service.js';
 
 function makeReq(overrides: Partial<AuthenticatedRequest> = {}): AuthenticatedRequest {
   return {
@@ -1619,6 +1632,11 @@ describe('leaveRequestsController.create (работа в выходной бе�
 
     const correction = vi.mocked(emitDomainChange).mock.calls.find(c => c[0].event === 'correction:changed');
     expect(correction?.[0].targetUserIds).toEqual(['resp-user-uuid', 'author-uuid']);
+    // Адресат — ответственный за выходные, резолвер решающих «Заявлений» не нужен.
+    expect(decisionUsersMock).not.toHaveBeenCalled();
+    expect((saved[0] as { metadata?: Record<string, unknown> }).metadata).toMatchObject({
+      action: 'pending_approval', requestId: 900, requestType: 'work', employeeId: 247, path: '/approvals',
+    });
   });
 
   it('у ответственного нет рабочей учётки → без записей, warning в Sentry, обычный путь', async () => {
@@ -2165,9 +2183,10 @@ describe('leaveRequestsController.create (заявление на увольне
     }
   });
 
-  it('уведомление уходит ответственному по маршруту, автору — нет', async () => {
-    // Ответственный по маршруту + сам автор (не должен получить уведомление о себе).
+  it('уведомление уходит тем, кто может решить заявление, автор исключён', async () => {
+    // Маршрут (realtime) содержит и автора; адресатов уведомления даёт резолвер решающих.
     routedApproversMock.mockResolvedValue(['manager-user-uuid', 'author-user-uuid']);
+    decisionUsersMock.mockResolvedValueOnce(['manager-user-uuid']);
     const res = makeRes();
 
     await leaveRequestsController.create(makeCreateReq({
@@ -2175,13 +2194,31 @@ describe('leaveRequestsController.create (заявление на увольне
     }), res);
 
     await vi.waitFor(() => expect(pushService.sendLeaveRequestNotification).toHaveBeenCalled());
+    expect(decisionUsersMock).toHaveBeenCalledWith({
+      employeeId: 247, requestType: 'dismissal', excludeUserIds: ['author-user-uuid'],
+    });
     const pushArgs = vi.mocked(pushService.sendLeaveRequestNotification).mock.calls[0];
     expect(pushArgs[4]).toEqual(['manager-user-uuid']);
+    // Маршрут по-прежнему нужен realtime и warning-у «нет ответственного».
     expect(routedApproversMock).toHaveBeenCalledWith(247, 'dep-1');
 
     await vi.waitFor(() => expect(notificationService.createMany).toHaveBeenCalled());
     const created = vi.mocked(notificationService.createMany).mock.calls[0][0] as Array<{ userId: string }>;
     expect(created.map(n => n.userId)).toEqual(['manager-user-uuid']);
+    // Клик по уведомлению ведёт в «Заявления» — туда, где его решают.
+    expect(created[0]).toMatchObject({
+      type: 'leave_request',
+      title: 'Новое заявление',
+      body: 'Сотрудник подал заявление: Заявление на увольнение (15.07.2026)',
+      metadata: {
+        action: 'pending_approval',
+        requestId: 950,
+        requestType: 'dismissal',
+        employeeId: 247,
+        dateLabel: '15.07.2026',
+        path: '/leave-requests',
+      },
+    });
 
     // Realtime получает и автора — ему нужно обновить свой список заявлений.
     await vi.waitFor(() => expect(emitDomainChange).toHaveBeenCalled());
@@ -2192,6 +2229,7 @@ describe('leaveRequestsController.create (заявление на увольне
 
   it('без ответственного уведомления не рассылаются (никакого supervisor-fallback)', async () => {
     routedApproversMock.mockResolvedValue([]);
+    decisionUsersMock.mockResolvedValueOnce([]);
     vi.mocked(pushService.sendLeaveRequestNotification).mockResolvedValue([]);
     const res = makeRes();
 
@@ -2203,6 +2241,232 @@ describe('leaveRequestsController.create (заявление на увольне
     // Пустой массив, а не undefined: push не должен откатываться к supervisor_id.
     expect(vi.mocked(pushService.sendLeaveRequestNotification).mock.calls[0][4]).toEqual([]);
     await vi.waitFor(() => expect(notificationService.createMany).toHaveBeenCalledWith([]));
+  });
+});
+
+describe('leaveRequestsController.create (адресаты «Новое заявление» — кто может решить)', () => {
+  const REMOTE_ROW = {
+    id: 960, employee_id: 247, request_type: 'remote', status: 'pending',
+    start_date: '2026-07-20', end_date: '2026-07-20', selected_dates: ['2026-07-20'], reason: null,
+  };
+
+  const submitRemote = async () => {
+    const res = makeRes();
+    await leaveRequestsController.create(makeReq({
+      body: {
+        request_type: 'remote', start_date: '2026-07-20', end_date: '2026-07-20', selected_dates: ['2026-07-20'],
+      },
+      user: { ...makeReq().user, id: 'author-user-uuid', employee_id: 247 },
+    } as Partial<AuthenticatedRequest>), res);
+    return res;
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    pgTx.mockImplementation(async (fn: (c: typeof txClient) => Promise<unknown>) => fn(txClient));
+    txClient.query.mockImplementation(async (sql: string) => (
+      String(sql).includes('INSERT INTO leave_requests')
+        ? { rows: [REMOTE_ROW], rowCount: 1 }
+        : { rows: [], rowCount: 0 }
+    ));
+    vi.mocked(getLeaveRequestRecipients).mockResolvedValue(['author-user-uuid']);
+    // Push возвращает адресатов — по ним же пишутся уведомления в БД.
+    vi.mocked(pushService.sendLeaveRequestNotification)
+      .mockImplementation(async (_emp, _type, _submitter, _label, ids) => ids ?? []);
+  });
+
+  afterEach(() => {
+    vi.mocked(getLeaveRequestRecipients).mockResolvedValue([]);
+    vi.mocked(pushService.sendLeaveRequestNotification).mockResolvedValue([]);
+    decisionUsersMock.mockResolvedValue([]);
+    txClient.query.mockReset();
+  });
+
+  it('«Удалёнка»: push и in-app — тем, кто может решить, явным списком (не supervisor_id)', async () => {
+    decisionUsersMock.mockResolvedValueOnce(['deputy-user-uuid', 'head-user-uuid']);
+
+    const res = await submitRemote();
+
+    expect(res._status).toBe(200);
+    await vi.waitFor(() => expect(notificationService.createMany).toHaveBeenCalled());
+    expect(decisionUsersMock).toHaveBeenCalledWith({
+      employeeId: 247, requestType: 'remote', excludeUserIds: ['author-user-uuid'],
+    });
+    expect(vi.mocked(pushService.sendLeaveRequestNotification).mock.calls[0][4])
+      .toEqual(['deputy-user-uuid', 'head-user-uuid']);
+    const saved = vi.mocked(notificationService.createMany).mock.calls[0][0] as Array<{
+      userId: string; metadata?: Record<string, unknown>;
+    }>;
+    expect(saved.map(n => n.userId)).toEqual(['deputy-user-uuid', 'head-user-uuid']);
+    expect(saved[0].metadata).toEqual({
+      action: 'pending_approval',
+      requestId: 960,
+      requestType: 'remote',
+      employeeId: 247,
+      dateLabel: '20.07.2026',
+      path: '/leave-requests',
+    });
+    // Realtime: прежние получатели плюс адресаты уведомления.
+    const emit = vi.mocked(emitDomainChange).mock.calls.find(c => c[0].event === 'leave_request:changed');
+    expect(emit?.[0].targetUserIds).toEqual(['author-user-uuid', 'deputy-user-uuid', 'head-user-uuid']);
+  });
+
+  it('сбой резолвера адресатов: push получает [], а не undefined; realtime всё равно уходит', async () => {
+    decisionUsersMock.mockRejectedValueOnce(new Error('db down'));
+
+    const res = await submitRemote();
+
+    expect(res._status).toBe(200);
+    await vi.waitFor(() => expect(pushService.sendLeaveRequestNotification).toHaveBeenCalled());
+    // undefined вернул бы push к supervisor_id.
+    expect(vi.mocked(pushService.sendLeaveRequestNotification).mock.calls[0][4]).toEqual([]);
+    await vi.waitFor(() => expect(emitDomainChange).toHaveBeenCalled());
+    const emit = vi.mocked(emitDomainChange).mock.calls.find(c => c[0].event === 'leave_request:changed');
+    expect(emit?.[0].targetUserIds).toEqual(['author-user-uuid']);
+  });
+});
+
+describe('leaveRequestsController.approve (2-й этап «Работы в выходной» — уведомление ответственному)', () => {
+  const TITLE = 'Работа в выходной ждёт вашего согласования';
+  const BODY = 'Работа в выходной/праздник (06.06.2026)';
+  // Таймеры настоящие (подделан только Date): даём fire-and-forget отработать.
+  const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resolveApprovalMock.mockResolvedValue('auto_approved');
+    editableEmployeesMock.mockResolvedValue('all');
+    pgTx.mockImplementation(async (fn: (c: typeof txClient) => Promise<unknown>) => fn(txClient));
+    // Рабочая учётка ответственного за выходные (одобренный профиль активного сотрудника).
+    pgQuery.mockImplementation(async (sql: string) => (
+      String(sql).includes('FROM user_profiles up') ? [{ id: 'weekend-resp-uuid' }] : []
+    ));
+    mockRequestRow({
+      request_type: 'work',
+      start_date: '2026-06-06', end_date: '2026-06-06', selected_dates: ['2026-06-06'],
+    });
+    setDecisionTxDefaults('approved');
+  });
+
+  afterEach(() => {
+    resolveApprovalMock.mockResolvedValue('auto_approved');
+    weekendResponsibleMock.mockResolvedValue(null);
+  });
+
+  it('дни остались pending → ответственному за выходные in-app и push со ссылкой на «Согласования»', async () => {
+    resolveApprovalMock.mockResolvedValueOnce('pending');
+    weekendResponsibleMock.mockResolvedValueOnce(2063);
+    const res = makeRes();
+
+    await leaveRequestsController.approve(makeReq(), res);
+
+    expect(res._status).toBe(200);
+    await vi.waitFor(() => expect(pushService.sendGenericNotification).toHaveBeenCalled());
+    expect(notificationService.createMany).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(notificationService.createMany).mock.calls[0][0]).toEqual([{
+      userId: 'weekend-resp-uuid',
+      type: 'leave_request',
+      title: TITLE,
+      body: BODY,
+      metadata: {
+        action: 'pending_approval',
+        stage: 2,
+        requestId: 708,
+        requestType: 'work',
+        employeeId: 247,
+        dateLabel: '06.06.2026',
+        path: '/approvals',
+      },
+    }]);
+    expect(pushService.sendGenericNotification).toHaveBeenCalledWith(
+      ['weekend-resp-uuid'], TITLE, BODY, { path: '/approvals' },
+    );
+    // Ответственный уже найден до транзакции (схлопывание) — второй раз не ищется.
+    expect(weekendResponsibleMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('одобряющий — сам ответственный: дни схлопнуты, уведомления нет', async () => {
+    resolveApprovalMock.mockResolvedValueOnce('pending');
+    weekendResponsibleMock.mockResolvedValueOnce(7); // employee_id одобряющего
+    const res = makeRes();
+
+    await leaveRequestsController.approve(makeReq(), res);
+    await flush();
+
+    expect(res._status).toBe(200);
+    expect(notificationService.createMany).not.toHaveBeenCalled();
+    expect(pushService.sendGenericNotification).not.toHaveBeenCalled();
+  });
+
+  it('дни не ждут 2-го этапа (auto_approved) → уведомления нет', async () => {
+    weekendResponsibleMock.mockResolvedValueOnce(2063);
+    const res = makeRes();
+
+    await leaveRequestsController.approve(makeReq(), res);
+    await flush();
+
+    expect(res._status).toBe(200);
+    expect(notificationService.createMany).not.toHaveBeenCalled();
+    expect(pushService.sendGenericNotification).not.toHaveBeenCalled();
+  });
+
+  it('ответственный за выходные не назначен → уведомления нет', async () => {
+    resolveApprovalMock.mockResolvedValueOnce('pending');
+    weekendResponsibleMock.mockResolvedValueOnce(null);
+    const res = makeRes();
+
+    await leaveRequestsController.approve(makeReq(), res);
+    await flush();
+
+    expect(res._status).toBe(200);
+    expect(notificationService.createMany).not.toHaveBeenCalled();
+    expect(pushService.sendGenericNotification).not.toHaveBeenCalled();
+  });
+
+  it('одобряющий без сотрудника: ответственный ищется уже после коммита', async () => {
+    resolveApprovalMock.mockResolvedValueOnce('pending');
+    weekendResponsibleMock.mockResolvedValueOnce(2063);
+    const req = makeReq();
+    (req.user as { employee_id: number | null }).employee_id = null;
+    const res = makeRes();
+
+    await leaveRequestsController.approve(req, res);
+
+    expect(res._status).toBe(200);
+    await vi.waitFor(() => expect(pushService.sendGenericNotification).toHaveBeenCalled());
+    expect(weekendResponsibleMock).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(notificationService.createMany).mock.calls[0][0]).toHaveLength(1);
+  });
+
+  it('заявление уже решено параллельно (UPDATE без строки) → 409 и без уведомления', async () => {
+    resolveApprovalMock.mockResolvedValue('pending');
+    weekendResponsibleMock.mockResolvedValueOnce(2063);
+    txClient.query.mockImplementation(async (sql: string) => {
+      const text = String(sql);
+      if (text.includes('FOR UPDATE')) return { rows: [currentRequestRow], rowCount: 1 };
+      return { rows: [], rowCount: 0 };
+    });
+    const res = makeRes();
+
+    await leaveRequestsController.approve(makeReq(), res);
+    await flush();
+
+    expect(res._status).toBe(409);
+    expect(notificationService.createMany).not.toHaveBeenCalled();
+    expect(pushService.sendGenericNotification).not.toHaveBeenCalled();
+  });
+
+  it('сбой уведомления не меняет ответ: заявление согласовано', async () => {
+    resolveApprovalMock.mockResolvedValueOnce('pending');
+    weekendResponsibleMock.mockResolvedValueOnce(2063);
+    vi.mocked(pushService.sendGenericNotification).mockRejectedValueOnce(new Error('push down'));
+    const res = makeRes();
+
+    await leaveRequestsController.approve(makeReq(), res);
+    await flush();
+
+    expect(res._status).toBe(200);
+    expect((res._json as { data: { status: string } }).data.status).toBe('approved');
   });
 });
 

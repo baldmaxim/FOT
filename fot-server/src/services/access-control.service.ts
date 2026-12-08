@@ -18,6 +18,7 @@ import {
 } from './payroll/payroll-access.service.js';
 import { EMPLOYEE_PAYSLIP_PAGE, getRequestEmployeePayslipAccess } from './employee-payslip-access.service.js';
 import { getRequestStaffTabGrant, staffTabByPage } from './staff-tab-access.service.js';
+import { getRequestOnboardingScope, HIRING_ONBOARDING_PAGE } from './hiring-onboarding-access.service.js';
 import type { AuthenticatedRequest } from '../types/index.js';
 
 /**
@@ -299,6 +300,10 @@ export async function resolveEffectivePageAccess(
   // Расчётный лист в ЛК (миграция 353) — только просмотр и только по списку employee_payslip_access или настройке
   // «всем»; учётке без сотрудника — нет. Тоже до обхода is_admin: иначе пункт сразу получили бы все администраторы.
   if (pagePath === EMPLOYEE_PAYSLIP_PAGE) return action === 'view' && getRequestEmployeePayslipAccess(req);
+
+  // «Приём на работу» (миграция 399) — только просмотр и только при включённом флаге: до обхода is_admin, иначе
+  // вкладка появилась бы у администраторов и при выключенном флаге. Ни роль, ни авто-доступ ключ не открывают.
+  if (pagePath === HIRING_ONBOARDING_PAGE) return action === 'view' && (await getRequestOnboardingScope(req)) !== null;
 
   if (req.user.is_admin) return true;
 

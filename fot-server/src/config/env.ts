@@ -125,6 +125,16 @@ const envSchema = z.object({
   VAPID_PRIVATE_KEY: optionalString,
   VAPID_SUBJECT: optionalString,
 
+  // Telegram-бот (миграция 399): без токена ничего не отправляется и кнопка «Подключить Telegram» скрыта.
+  // TELEGRAM_BOT_USERNAME — имя бота без @ для ссылки t.me/<имя>?start=<токен>. TELEGRAM_API_BASE — если до
+  // api.telegram.org нужно ходить через прокси. TELEGRAM_RUNTIME_ALLOWED_HOSTS — хосты, где работают опрос бота и
+  // отправка (через запятую); не задан — как у Sigur-джоб (SIGUR_RUNTIME_ALLOWED_HOSTS), чтобы локальный запуск
+  // с прод-конфигом не забирал обновления у прода и не слал сообщения.
+  TELEGRAM_BOT_TOKEN: optionalString,
+  TELEGRAM_BOT_USERNAME: optionalString,
+  TELEGRAM_API_BASE: optionalUrl,
+  TELEGRAM_RUNTIME_ALLOWED_HOSTS: optionalString,
+
   // Sentry (sentry.io). Все опциональны: без DSN SDK молчит,
   // без AUTH_TOKEN/ORG sourcemaps не загружаются.
   SENTRY_DSN: optionalUrl,

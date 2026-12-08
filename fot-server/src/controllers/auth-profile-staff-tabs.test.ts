@@ -54,6 +54,7 @@ vi.mock('../services/weekend-approval-assignments.service.js', () => ({
 vi.mock('../services/hiring-access.service.js', () => ({
   hasHiringAutoAccess: vi.fn(async () => false),
   isHiringRequesterRole: vi.fn(() => false),
+  HR_HEAD_POSITION_REGEX: 'руководител.*управлени.*персонал',
 }));
 vi.mock('../services/object-kpi-roles-cache.service.js', () => ({ isEconomicsHead: vi.fn(async () => false) }));
 
@@ -135,8 +136,8 @@ const makeRes = () => {
 type StaffProfile = {
   page_access: PageAccess;
   has_admin_access: boolean;
-  staff_tab_role_edit: { dormitory: boolean; deductions: boolean };
-  can_grant_staff_tabs: { dormitory: boolean; deductions: boolean };
+  staff_tab_role_edit: { dormitory: boolean; deductions: boolean; onboarding: boolean };
+  can_grant_staff_tabs: { dormitory: boolean; deductions: boolean; onboarding: boolean };
 };
 
 const loadProfile = async () => {
@@ -145,8 +146,13 @@ const loadProfile = async () => {
   return res.body?.profile as StaffProfile;
 };
 
-const NONE = { dormitory: false, deductions: false };
-const BOTH = { dormitory: true, deductions: true };
+const NONE = { dormitory: false, deductions: false, onboarding: false };
+const BOTH = { dormitory: true, deductions: true, onboarding: false };
+/** «Приём на работу» правки по роли не имеет (supports_edit=false) — галочку ставит только администратор. */
+const ADMIN_ALL = { dormitory: true, deductions: true, onboarding: true };
+
+/** Флаг бланков приёма (миграция 399) и профиль — по тексту SQL. */
+const onboardingFlag = { on: false };
 
 /** Ответы базы: галочки сотрудника 501 и ограничение админа по компании. */
 const db = (opts: { grants?: string[]; companyRoots?: string[]; grantsFail?: boolean } = {}) => {
@@ -176,7 +182,10 @@ const STAFF_TABS_EDIT: PageAccess = {
 beforeEach(() => {
   vi.clearAllMocks();
   db();
-  pgQueryOne.mockResolvedValue(PROFILE_ROW);
+  onboardingFlag.on = false;
+  pgQueryOne.mockImplementation((async (sql: string) => (
+    String(sql).includes('FROM system_settings') ? { on: onboardingFlag.on } : PROFILE_ROW
+  )) as never);
   mocked.getRoleById.mockResolvedValue(OFFICE_ROLE);
   mocked.getRolePageAccess.mockResolvedValue({ '/employee': { can_view: true, can_edit: true } });
   mocked.hasPayrollSectionAccess.mockResolvedValue(false);
@@ -225,8 +234,8 @@ describe('/auth/me: кто может ставить галочки', () => {
     mocked.getRoleById.mockResolvedValue(ADMIN_ROLE);
     mocked.getRolePageAccess.mockResolvedValue({});
     const profile = await loadProfile();
-    expect(profile.staff_tab_role_edit).toEqual(BOTH);
-    expect(profile.can_grant_staff_tabs).toEqual(BOTH);
+    expect(profile.staff_tab_role_edit).toEqual(ADMIN_ALL);
+    expect(profile.can_grant_staff_tabs).toEqual(ADMIN_ALL);
   });
 
   it('администратор с ограничением по компании — правит вкладки, но галочки не ставит', async () => {
@@ -234,7 +243,7 @@ describe('/auth/me: кто может ставить галочки', () => {
     mocked.getRolePageAccess.mockResolvedValue({});
     db({ companyRoots: ['root-1'] });
     const profile = await loadProfile();
-    expect(profile.staff_tab_role_edit).toEqual(BOTH);
+    expect(profile.staff_tab_role_edit).toEqual(ADMIN_ALL);
     expect(profile.can_grant_staff_tabs).toEqual(NONE);
   });
 
@@ -268,5 +277,41 @@ describe('/auth/me: кто может ставить галочки', () => {
     const profile = await loadProfile();
     expect(profile.page_access['/staff-control/dormitory']).toEqual({ can_view: true, can_edit: true });
     expect(profile.can_grant_staff_tabs).toEqual(NONE);
+  });
+});
+
+describe('/auth/me: галочка «Приём на работу» (миграция 399)', () => {
+  const KEY = '/staff-control/onboarding';
+
+  it('флаг выключен — галочка ИТ не даёт ни вкладки, ни входа в админку', async () => {
+    db({ grants: ['onboarding'] });
+    const profile = await loadProfile();
+    expect(profile.page_access[KEY]).toBeUndefined();
+    expect(profile.has_admin_access).toBe(false);
+  });
+
+  it('флаг включён — галочка ИТ: вкладка только на просмотр и вход в админку', async () => {
+    onboardingFlag.on = true;
+    db({ grants: ['onboarding'] });
+    const profile = await loadProfile();
+    expect(profile.page_access[KEY]).toEqual({ can_view: true, can_edit: false });
+    expect(profile.has_admin_access).toBe(true);
+  });
+
+  it('флаг включён, галочки нет, не отдел кадров и не участник — вкладки нет', async () => {
+    onboardingFlag.on = true;
+    const profile = await loadProfile();
+    expect(profile.page_access[KEY]).toBeUndefined();
+    expect(profile.has_admin_access).toBe(false);
+  });
+
+  it('роль не открывает вкладку: ключ в матрице роли при выключенном флаге срезается, и у админа тоже', async () => {
+    mocked.getRoleById.mockResolvedValue(ADMIN_ROLE);
+    mocked.getRolePageAccess.mockResolvedValue({ [KEY]: { can_view: true, can_edit: true } });
+    const off = await loadProfile();
+    expect(off.page_access[KEY]).toBeUndefined();
+    onboardingFlag.on = true;
+    const on = await loadProfile();
+    expect(on.page_access[KEY]).toEqual({ can_view: true, can_edit: false });
   });
 });

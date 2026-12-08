@@ -688,10 +688,12 @@ async function notifyDepartmentAboutReview(input: {
     ? buildRangeRedirectPath('/timesheet', range, departmentId)
     : buildRangeRedirectPath('/timesheet', range);
 
+  // Имя отдела отдельно — для строки Telegram (миграция 399), где ФИО не пишем.
+  const departmentName = managerEmployeeId == null && departmentId ? await loadDepartmentName(departmentId) : null;
   const subjectName = managerEmployeeId != null
     ? `Персональная подача (${(await loadEmployeeFullName(managerEmployeeId)) ?? 'руководитель'})`
     : departmentId
-      ? `Отдел ${await loadDepartmentName(departmentId)}`
+      ? `Отдел ${departmentName}`
       : 'Табель';
 
   let title = 'Статус табеля изменён';
@@ -726,6 +728,9 @@ async function notifyDepartmentAboutReview(input: {
     metadata: {
       departmentId,
       managerEmployeeId,
+      departmentName,
+      personal: managerEmployeeId != null,
+      rangeLabel,
       start_date: range.startDate,
       end_date: range.endDate,
       status,

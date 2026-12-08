@@ -1,5 +1,6 @@
 import { execute, query, type DbExecutor } from '../config/postgres.js';
 import { getIo } from '../socket/io-instance.js';
+import { enqueueTelegramFromNotifications } from './telegram/telegram-outbox.service.js';
 
 export interface INotification {
   id: string;
@@ -95,6 +96,14 @@ export const notificationService = {
     const recipients = new Set(data.map(n => n.user_id));
     for (const uid of recipients) {
       await emitUnreadCount(uid);
+    }
+
+    // Telegram (миграция 399): типы из белого списка — тем, у кого привязан бот. Уведомление уже записано,
+    // поэтому сбой очереди его не отменяет; повтор того же уведомления в очередь не задваивается.
+    try {
+      await enqueueTelegramFromNotifications(data);
+    } catch (err) {
+      console.error('notifications.enqueueTelegram error:', err instanceof Error ? err.message : err);
     }
   },
 

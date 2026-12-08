@@ -60,6 +60,17 @@ const { pageView, hrAdminManage } = vi.hoisted(() => ({
 vi.mock('../services/access-control.service.js', () => ({ hasPageView: pageView, canManageAsHrAdmin: hrAdminManage }));
 vi.mock('../services/r2.service.js', () => ({ r2Service: { isEnabledAsync: vi.fn(async () => true), generateHiringRequestKey: vi.fn(() => 'k'), uploadObject: vi.fn(), deleteObject: vi.fn(), generateDownloadUrl: vi.fn(async () => 'url') } }));
 
+const onboardingHooks = vi.hoisted(() => ({
+  cancel: vi.fn(async () => undefined),
+  enabled: vi.fn(async () => false),
+  meta: vi.fn(async () => ({ onboarding_enabled: false, onboarding_forms: [] })),
+}));
+vi.mock('../services/hiring-onboarding-candidate-hooks.service.js', () => ({
+  cancelOnboardingOnCandidateChange: onboardingHooks.cancel,
+  isHiringOnboardingEnabledForBoard: onboardingHooks.enabled,
+  loadOnboardingCandidateMeta: onboardingHooks.meta,
+}));
+
 import { hiringRequestsController as c } from './hiring-requests.controller.js';
 
 function makeReq(o: Partial<AuthenticatedRequest> & { body?: unknown; params?: Record<string, string>; query?: Record<string, unknown> } = {}): AuthenticatedRequest {
@@ -615,5 +626,45 @@ describe('analytics', () => {
     const res = makeRes();
     await c.analytics(makeReq({ query: { period: 'month' } }), res);
     expect(res._status).toBe(403);
+  });
+});
+
+describe('бланк приёма (миграция 399): кандидат ушёл с «Принят» или удалён', () => {
+  it('статус не «Принят» у работающего по заявке — бланк отменяется', async () => {
+    mgr.mockResolvedValue(true);
+    pgQueryOne
+      .mockResolvedValueOnce({ request_id: 5 })
+      .mockResolvedValueOnce({ author_employee_id: 99, department_id: null });
+    const res = makeRes();
+    await c.updateCandidate(makeReq({ params: { id: '5', cid: '7' }, body: { status: 'reject' } }), res);
+    expect(res._json).toEqual({ success: true });
+    expect(onboardingHooks.cancel).toHaveBeenCalledWith(7, 'u1', 'Кандидат больше не в статусе «Принят»');
+  });
+
+  it('статус «Принят» или правка без статуса — бланк не трогается', async () => {
+    mgr.mockResolvedValue(true);
+    for (const body of [{ status: 'accepted' }, { phone: '+7' }]) {
+      pgQueryOne
+        .mockResolvedValueOnce({ request_id: 5 })
+        .mockResolvedValueOnce({ author_employee_id: 99, department_id: null });
+      await c.updateCandidate(makeReq({ params: { id: '5', cid: '7' }, body }), makeRes());
+    }
+    expect(onboardingHooks.cancel).not.toHaveBeenCalled();
+  });
+
+  it('удаление кандидата отменяет бланк до удаления строки', async () => {
+    mgr.mockResolvedValue(true);
+    pgQueryOne.mockResolvedValueOnce({ id: 7 });
+    const res = makeRes();
+    await c.deleteCandidate(makeReq({ params: { id: '5', cid: '7' } }), res);
+    expect(onboardingHooks.cancel).toHaveBeenCalledWith(7, 'u1', 'Кандидат удалён из заявки');
+    expect(onboardingHooks.cancel.mock.invocationCallOrder[0]).toBeLessThan(pgExecute.mock.invocationCallOrder[0]);
+  });
+
+  it('чужой кандидат (другая заявка) — бланк не трогается', async () => {
+    mgr.mockResolvedValue(true);
+    pgQueryOne.mockResolvedValueOnce(null);
+    await c.deleteCandidate(makeReq({ params: { id: '5', cid: '7' } }), makeRes());
+    expect(onboardingHooks.cancel).not.toHaveBeenCalled();
   });
 });

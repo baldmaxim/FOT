@@ -10,6 +10,7 @@ import {
   parseTimesheetApprovalPeriod,
 } from './timesheet-period.service.js';
 import { listTimesheetWorkflowRecipientIds } from './timesheet-workflow-recipients.service.js';
+import { formatTimesheetRangeLabel } from './timesheet-range.service.js';
 import { listUserIdsAssignedToDepartment } from './department-access.service.js';
 import { runWithCronMonitor, type CronRunStatus } from '../utils/sentry-cron.js';
 
@@ -27,6 +28,12 @@ function getTimesheetPath(period: string, stage: string): string {
   const range = getTimesheetPeriodDateRange(period);
   if (!range) return '/timesheet';
   return `/timesheet?from=${range.startDate}&to=${range.endDate}&stage=${stage}`;
+}
+
+/** «16–30 нояб. 2026» для строки Telegram: метка периода без отдела и людей. */
+function getTimesheetRangeLabel(period: string): string | null {
+  const range = getTimesheetPeriodDateRange(period);
+  return range ? formatTimesheetRangeLabel(range.startDate, range.endDate) : null;
 }
 
 function buildDepartmentReminderMessage(period: string, departmentName: string, stage: string): { title: string; body: string } {
@@ -233,6 +240,9 @@ async function processReminderEvent(event: ITimesheetReminderEvent): Promise<voi
       body,
       metadata: {
         departmentId,
+        // Для Telegram (миграция 399): одно сообщение на все отделы получателя собирается из этих полей.
+        departmentName,
+        rangeLabel: getTimesheetRangeLabel(event.period),
         period: event.period,
         stage: event.stage,
         path,

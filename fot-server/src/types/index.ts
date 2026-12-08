@@ -56,7 +56,7 @@ export interface RolePageAccess {
 }
 
 /** Вкладки «Управления кадрами», которые выдаются сотруднику персональной галочкой (миграция 351). */
-export type StaffTab = 'dormitory' | 'deductions';
+export type StaffTab = 'dormitory' | 'deductions' | 'onboarding';
 
 // Профиль, отправляемый клиенту (зеркало fot-app/src/types/auth.ts::UserProfile).
 // position_type оставлен как алиас role_code для обратной совместимости UI.
@@ -215,6 +215,8 @@ export interface AuthenticatedRequest extends Request {
     __team_salary_department_ids?: string[];
     /** Галочки «Проживание»/«Удержания» в назначениях (миграция 351) — один запрос на HTTP-запрос. */
     __staff_tab_grants?: StaffTab[];
+    /** Охват бланков приёма (миграция 399) с учётом флага — один расчёт на HTTP-запрос; null — нет доступа. */
+    __onboarding_scope?: 'full' | 'it' | 'participant' | null;
     /** Расчётный лист в ЛК (миграция 353): список или «всем» — один запрос на HTTP-запрос. */
     __employee_payslip_access?: boolean;
     /** Видимые отделы без «заместительских» — база нетабельных write-гейтов. */

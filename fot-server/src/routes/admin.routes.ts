@@ -185,6 +185,9 @@ router.get('/employees/:id/dormitory-access', requirePageAccess('/admin/users/ac
 router.put('/employees/:id/dormitory-access', requirePageAccess('/admin/users/access', 'edit'), requireRolePageAccess('/staff-control/dormitory', 'edit'), staffTabAccessController.dormitory.set);
 router.get('/employees/:id/deductions-access', requirePageAccess('/admin/users/access', 'view'), requireRolePageAccess('/staff-control/deductions', 'edit'), noStore, staffTabAccessController.deductions.get);
 router.put('/employees/:id/deductions-access', requirePageAccess('/admin/users/access', 'edit'), requireRolePageAccess('/staff-control/deductions', 'edit'), staffTabAccessController.deductions.set);
+// Галочка ИТ «Приём на работу» (миграция 399): ключ без правки по роли — выдаёт только админ (is_admin).
+router.get('/employees/:id/onboarding-access', requirePageAccess('/admin/users/access', 'view'), requireRolePageAccess('/staff-control/onboarding', 'edit'), noStore, staffTabAccessController.onboarding.get);
+router.put('/employees/:id/onboarding-access', requirePageAccess('/admin/users/access', 'edit'), requireRolePageAccess('/staff-control/onboarding', 'edit'), staffTabAccessController.onboarding.set);
 
 // «Режим табелирования» в «Управлении кадрами»: «Офис» отделу или сотруднику с блокировкой
 // выбора объекта (миграция 291). Отдельное право — только администратор и кадровый админ.

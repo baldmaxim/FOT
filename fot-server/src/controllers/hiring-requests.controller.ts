@@ -2,7 +2,13 @@ import type { Response } from 'express';
 import { z } from 'zod';
 import { query, queryOne, execute, withTransaction } from '../config/postgres.js';
 import { r2Service } from '../services/r2.service.js';
-import { canManageAsHrAdmin, hasPageView } from '../services/access-control.service.js';
+import { hasPageView } from '../services/access-control.service.js';
+import { canManageHiring, canWorkHiringRequest } from '../services/hiring-manage-rights.service.js';
+import {
+  cancelOnboardingOnCandidateChange,
+  isHiringOnboardingEnabledForBoard,
+  loadOnboardingCandidateMeta,
+} from '../services/hiring-onboarding-candidate-hooks.service.js';
 import {
   isHiringManagerByEmployee,
   isRecruiter,
@@ -28,20 +34,8 @@ const FUNNEL_STAGES = ['new', 'in_progress', 'interview', 'offer', 'closed', 'ca
 const CANDIDATE_STATUSES = ['new', 'screening', 'interview', 'offer', 'accepted', 'reserve', 'reject'] as const;
 
 // ===================== Права =====================
-async function canManageHiring(req: AuthenticatedRequest): Promise<boolean> {
-  if (req.user.is_admin) return true;
-  // Кадровый админ ведёт подбор как админ: глобальный скоуп + edit «Управления кадрами».
-  // Ключ вкладки подбора не подходит — он только на просмотр.
-  if (await canManageAsHrAdmin(req, '/staff-control')) return true;
-  return isHiringManagerByEmployee(req.user.employee_id);
-}
-
-async function canWorkRequest(req: AuthenticatedRequest, requestId: number): Promise<boolean> {
-  if (await canManageHiring(req)) return true;
-  if (!req.user.employee_id) return false;
-  const ids = await getActiveAssigneeEmployeeIds(requestId);
-  return ids.includes(req.user.employee_id);
-}
+// canManageHiring / canWorkRequest — в hiring-manage-rights.service: ими же проверяется «Принял оффер» бланка приёма.
+const canWorkRequest = canWorkHiringRequest;
 
 async function canCreateHiring(req: AuthenticatedRequest): Promise<boolean> {
   if (req.user.is_admin) return true;
@@ -206,7 +200,7 @@ const list = async (req: AuthenticatedRequest, res: Response): Promise<void> => 
   res.json({
     success: true,
     data,
-    meta: { can_manage: manage, is_recruiter, can_create, applicant_departments },
+    meta: { can_manage: manage, is_recruiter, can_create, applicant_departments, onboarding_enabled: await isHiringOnboardingEnabledForBoard() },
   });
 };
 
@@ -236,7 +230,7 @@ const getById = async (req: AuthenticatedRequest, res: Response): Promise<void> 
     }
   }
 
-  const [assignees, candidates, files, events] = await Promise.all([
+  const [assignees, candidates, files, events, onboarding] = await Promise.all([
     loadAssignees([id]),
     query(`SELECT * FROM hiring_candidates WHERE request_id = $1 ORDER BY applicant_approved DESC, created_at ASC`, [id]),
     query(`SELECT id, file_name, file_size, mime_type, candidate_id, created_at FROM hiring_request_files WHERE request_id = $1 ORDER BY created_at DESC`, [id]),
@@ -247,6 +241,8 @@ const getById = async (req: AuthenticatedRequest, res: Response): Promise<void> 
         WHERE ev.request_id = $1 ORDER BY ev.created_at ASC`,
       [id],
     ),
+    // Бланки приёма (миграция 399): флаг и живые бланки кандидатов — кнопка «Бланк приёма» у «Принятых».
+    loadOnboardingCandidateMeta(id),
   ]);
 
   res.json({
@@ -257,6 +253,7 @@ const getById = async (req: AuthenticatedRequest, res: Response): Promise<void> 
       candidates,
       files,
       events,
+      ...onboarding,
       can_manage: manage,
       // Флаги считает сервер: фронт не знает ни назначений, ни уровней.
       is_applicant: manage || isApplicantSide(req, sides, request),
@@ -681,6 +678,10 @@ const updateCandidate = async (req: AuthenticatedRequest, res: Response): Promis
   if (sets.length === 0) { res.status(403).json({ success: false, error: 'Нет прав на изменение этих полей' }); return; }
   params.push(cid);
   await execute(`UPDATE hiring_candidates SET ${sets.join(', ')}, updated_at = NOW() WHERE id = $${params.length}`, params);
+  // Ушёл со статуса «Принят» — незавершённый бланк приёма отменяется (миграция 399).
+  if (isWork && typeof b.status === 'string' && b.status !== 'accepted') {
+    await cancelOnboardingOnCandidateChange(cid, req.user.id, 'Кандидат больше не в статусе «Принят»');
+  }
   res.json({ success: true });
 };
 
@@ -777,6 +778,9 @@ const deleteCandidate = async (req: AuthenticatedRequest, res: Response): Promis
   const cid = parseId(req.params.cid);
   if (!id || !cid) { res.status(400).json({ success: false, error: 'Некорректные параметры' }); return; }
   if (!(await canWorkRequest(req, id))) { res.status(403).json({ success: false, error: 'Нет прав' }); return; }
+  // Бланк приёма остаётся документом (candidate_id → NULL), незавершённый — отменяется с причиной (миграция 399).
+  const belongs = await queryOne<{ id: number }>(`SELECT id FROM hiring_candidates WHERE id = $1 AND request_id = $2`, [cid, id]);
+  if (belongs) await cancelOnboardingOnCandidateChange(cid, req.user.id, 'Кандидат удалён из заявки');
   await execute(`DELETE FROM hiring_candidates WHERE id = $1 AND request_id = $2`, [cid, id]);
   res.json({ success: true });
 };

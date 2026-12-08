@@ -22,6 +22,7 @@ const bodySchema = z.object({ granted: z.boolean() });
 const TAB_LABELS: Record<StaffTab, string> = {
   dormitory: 'Проживание',
   deductions: 'Удержания',
+  onboarding: 'Приём на работу',
 };
 
 const NOT_ORG_WIDE = { success: false, error: 'Выдавать доступ может только тот, кто видит всю организацию' };
@@ -148,4 +149,5 @@ const makeController = (tab: StaffTab) => {
 export const staffTabAccessController = {
   dormitory: makeController('dormitory'),
   deductions: makeController('deductions'),
+  onboarding: makeController('onboarding'),
 };

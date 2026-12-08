@@ -22,6 +22,9 @@ import { startTimesheetReminderScheduler, stopTimesheetReminderScheduler } from 
 import { startPatentExpiryReminderScheduler, stopPatentExpiryReminderScheduler } from './services/patent-expiry-reminder.service.js';
 import { startObjectKpiPlanFreezer, stopObjectKpiPlanFreezer } from './services/object-kpi-plan-freezer.service.js';
 import { startDailyTasksReminderScheduler, stopDailyTasksReminderScheduler } from './services/daily-tasks-reminder.service.js';
+import { startTelegramBotPoller, stopTelegramBotPoller } from './services/telegram/telegram-bot.poller.js';
+import { startTelegramOutboxWorker, stopTelegramOutboxWorker } from './services/telegram/telegram-outbox.worker.js';
+import { startHiringOnboardingReminderScheduler, stopHiringOnboardingReminderScheduler } from './services/hiring-onboarding-reminder.service.js';
 import { startTimesheetVersionRebuildScheduler, stopTimesheetVersionRebuildScheduler } from './services/timesheet-version-rebuild.service.js';
 import { startDismissalScheduler, stopDismissalScheduler } from './services/dismissal-scheduler.service.js';
 import { startContractorPassSyncScheduler, stopContractorPassSyncScheduler } from './services/contractor-pass-sync.scheduler.js';
@@ -177,6 +180,11 @@ httpServer.listen(PORT, HOST, () => {
   startTimesheetReminderScheduler();
   startPatentExpiryReminderScheduler();
   startDailyTasksReminderScheduler();
+  // Telegram (миграция 399): опрос бота и отправка очереди — только при токене в .env и на разрешённом хосте.
+  startTelegramBotPoller();
+  startTelegramOutboxWorker();
+  // Бланк приёма (миграция 399): напоминание руководителю накануне выхода; флаг выключен — ничего.
+  startHiringOnboardingReminderScheduler();
   // Пересборка версий табеля после правок админа в обход штатного close (миграция 257):
   // без неё такая правка не дошла бы до 1С.
   startTimesheetVersionRebuildScheduler();
@@ -274,6 +282,7 @@ const gracefulShutdown = (signal: string): void => {
     stopMtsBusinessMetricsDailyScheduler, stopMtsBusinessRefreshAllDailyScheduler,
     stopMtsBusinessStatementRollingWorker,
     stopHrOcrWorker, stopHrMaintenance,
+    stopTelegramBotPoller, stopTelegramOutboxWorker, stopHiringOnboardingReminderScheduler,
   ];
   for (const stop of stoppers) {
     try {
