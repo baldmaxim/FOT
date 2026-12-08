@@ -37,6 +37,12 @@ vi.mock('./payroll-month-attribution.service.js', () => ({
   attributeMonths: vi.fn(async () => new Map()),
   monthPairKey: (employeeId: number, month: string) => `${employeeId}|${month}`,
 }));
+// Календарь для «Расчётов по дням» (норма часов переработки); по умолчанию — как без календаря в БД.
+const calendar = vi.hoisted(() => ({ loadCalendarMonth: vi.fn() }));
+vi.mock('../schedule.service.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../schedule.service.js')>()),
+  loadCalendarMonth: calendar.loadCalendarMonth,
+}));
 const staff = vi.hoisted(() => ({ category: 'worker' }));
 vi.mock('./payroll-staff-category.js', () => ({
   resolveMonthStaffCategories: vi.fn(async (items: unknown[]) => items.map(() => staff.category)),
@@ -78,6 +84,7 @@ const waveObject = { object_key: 'wave', object_name: 'ЖК Wave', output: '5000
 beforeEach(() => {
   vi.clearAllMocks();
   staff.category = 'worker';
+  calendar.loadCalendarMonth.mockResolvedValue(null);
   pg.query.mockImplementation(async (sql: string) => {
     if (sql.includes('FROM employees')) {
       return [7, 8].map(id => ({
@@ -637,5 +644,144 @@ describe('проезд бригадника — только проставле�
       monthly_salary: null, hourly_rate: '730.0000' }]]]));
 
     expect(await travelLine()).toMatchObject({ code: 'travel', amount: '2730.00', days: { worked: 22, norm: 22 } });
+  });
+});
+
+describe('«Расчёты по дням» (миграция 400): месяц сотрудника из списка — по дням', () => {
+  const novemberDays = Array.from({ length: 30 }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')}`)
+    .filter(date => ![0, 6].includes(new Date(`${date}T12:00:00`).getDay()));
+  const salary = (over: Record<string, unknown> = {}) => ({
+    effective_from: '2026-01-01', effective_to: null, calc_type: 'salary', monthly_salary: '210000.00',
+    hourly_rate: null, bonus_amount: null, proration_rounding: 'ruble', ...over,
+  });
+  /** 21 будний по 8 ч, 10.11 — 5 ч, 11.11 — 10 ч: 2 ч сверх смены — переработка по корректировке. */
+  const novemberSource = (over: Record<string, unknown> = {}) => source({
+    coverFrom: '2026-11-01', coverTo: '2026-11-30', normDays: novemberDays.length,
+    normMinutes: novemberDays.length * 480, workdayDates: novemberDays,
+    overtimeMinutes: { '2026-11-11': 120 },
+    paidMinutes: { ...Object.fromEntries(novemberDays.map(date => [date, 480])), '2026-11-10': 300, '2026-11-11': 600 },
+    departmentId: 'office', isBrigade: false, ...over,
+  });
+  /** Кто в «Расчётах по дням»; остальные запросы — как в общем beforeEach. */
+  const withByDays = (ids: number[] | Error) => {
+    const base = pg.query.getMockImplementation()!;
+    pg.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (!sql.includes('FROM payroll_salary_by_days')) return base(sql, params);
+      if (ids instanceof Error) throw ids;
+      return ids.map(employee_id => ({ employee_id }));
+    });
+  };
+  const codesAndAmounts = (calc: unknown) => (
+    (calc as { lines?: Array<{ code: string; amount: string | null }> }).lines?.map(item => [item.code, item.amount])
+  );
+
+  beforeEach(() => {
+    basis.loadMonthBasisSources.mockResolvedValue(new Map([[8, [novemberSource()]]]));
+    terms.getTermsForPeriod.mockResolvedValue(new Map([[8, [salary()]]]));
+    calendar.loadCalendarMonth.mockResolvedValue({
+      year: 2026, month: 11, norm_days: 20, norm_hours: 159, holidays: [], mandatory_holidays: [], pre_holidays: [],
+    });
+  });
+
+  it('нет в списке — по часам, как сейчас; календарь не читается', async () => {
+    withByDays([]);
+    const calc = (await getPayoutForEmployees([8], '2026-11', req)).get(8);
+    // 210 000 × 9 900 / 10 080 = 206 250; 2 ч: 210 000 × 120 / 10 080 = 2 500.
+    expect(codesAndAmounts(calc)).toEqual([['contract', '206250.00'], ['overtime', '2500.00']]);
+    expect(calendar.loadCalendarMonth).not.toHaveBeenCalled();
+    const call = pg.query.mock.calls.find(([sql]) => String(sql).includes('FROM payroll_salary_by_days'));
+    expect(call?.[1]).toEqual([[8], '2026-11-01', '2026-11-30']);
+  });
+
+  it('в списке — оклад днями (короткий день целым), переработка в будни — от нормы календаря 159 ч', async () => {
+    withByDays([8]);
+    const calc = (await getPayoutForEmployees([8], '2026-11', req)).get(8);
+    // 21 из 21 дня — оклад целиком; 2 ч: 210 000 × 120 / 9 540 = 2 641,51.
+    expect(codesAndAmounts(calc)).toEqual([['contract', '210000.00'], ['overtime', '2641.51']]);
+    expect(calc).toMatchObject({
+      state: 'closed',
+      net: '212641.51',
+      lines: [
+        { code: 'contract', parts: [{ kind: 'salary', days: 21, norm: 21, rounding: 'whole' }] },
+        { code: 'overtime', parts: [{ kind: 'overtime_hours', minutes: 120, norm_minutes: 9540 }] },
+      ],
+    });
+    expect(calendar.loadCalendarMonth).toHaveBeenCalledWith(2026, 11);
+  });
+
+  it('листок и предварительный расчёт — те же суммы; «Часов по дням» у такого месяца нет', async () => {
+    withByDays([8]);
+    // Предварительный путь ищет бригады сотрудника — их нет; сотрудник — только запрошенный.
+    const base = pg.query.getMockImplementation()!;
+    pg.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (sql.includes("d.kind = 'brigade'")) return [];
+      const rows = await base(sql, params);
+      return sql.includes('FROM employees') ? rows.filter((row: { id: number }) => row.id === 8) : rows;
+    });
+    const plain = (await getPayoutForEmployees([8], '2026-11', req)).get(8);
+    const detailed = (await getPayoutForEmployees([8], '2026-11', req, undefined, { withHoursByDay: true })).get(8);
+    expect(detailed).not.toHaveProperty('hours_by_day');
+    expect(detailed).not.toHaveProperty('norm_plan');
+    expect(detailed).toEqual(plain);
+    const preliminary = (await getPreliminaryPayoutForEmployees([8], '2026-11', req)).get(8);
+    expect(codesAndAmounts(preliminary)).toEqual(codesAndAmounts(plain));
+  });
+
+  it('календаря нет — переработка от нормы основы', async () => {
+    withByDays([8]);
+    calendar.loadCalendarMonth.mockResolvedValue(null);
+    const calc = (await getPayoutForEmployees([8], '2026-11', req)).get(8);
+    expect(codesAndAmounts(calc)).toEqual([['contract', '210000.00'], ['overtime', '2500.00']]);
+  });
+
+  it('сбой чтения списка — ошибка расчёта, а не молчаливый расчёт по часам', async () => {
+    withByDays(new Error('relation "payroll_salary_by_days" does not exist'));
+    await expect(getPayoutForEmployees([8], '2026-11', req)).rejects.toThrow('payroll_salary_by_days');
+  });
+
+  it('октябрь: в списке или нет — одно и то же, календарь не читается', async () => {
+    const october = Array.from({ length: 31 }, (_, i) => `2026-10-${String(i + 1).padStart(2, '0')}`)
+      .filter(date => ![0, 6].includes(new Date(`${date}T12:00:00`).getDay()));
+    basis.loadMonthBasisSources.mockResolvedValue(new Map([[8, [novemberSource({
+      coverFrom: '2026-10-01', coverTo: '2026-10-31', normDays: october.length, normMinutes: 176 * 60,
+      workdayDates: october, overtimeMinutes: { '2026-10-12': 120 }, paidMinutes: {},
+    })]]]));
+    withByDays([]);
+    const plain = (await getPayoutForEmployees([8], '2026-10', req)).get(8);
+    withByDays([8]);
+    const flagged = (await getPayoutForEmployees([8], '2026-10', req)).get(8);
+    expect(flagged).toEqual(plain);
+    expect(calendar.loadCalendarMonth).not.toHaveBeenCalled();
+  });
+
+  it('окладник в бригаде: дни бригады — оклад днями, доли нет и не задваивается', async () => {
+    brigade.getBrigadeShares.mockResolvedValue({
+      state: 'fixed', distribution: 'ok', output_amount: '500000.00', rows: [shareRow], objects: [waveObject],
+    });
+    basis.loadMonthBasisSources.mockResolvedValue(new Map([[7, [novemberSource({
+      departmentId: BRIGADE, isBrigade: true, overtimeMinutes: {},
+    })]]]));
+    terms.getTermsForPeriod.mockResolvedValue(new Map([[7, [salary()]]]));
+    withByDays([7]);
+    const calc = (await getPayoutForEmployees([7], '2026-11', req)).get(7);
+    // Удержание «Питание» 3 500 — из общего beforeEach.
+    expect(codesAndAmounts(calc)).toEqual([['contract', '210000.00']]);
+    expect(calc).toMatchObject({ net: '206500.00', lines: [{ parts: [{ kind: 'salary', days: 21, norm: 21 }] }] });
+  });
+
+  it('рабочий на доле бригады: отметка долю не меняет', async () => {
+    brigade.getBrigadeShares.mockResolvedValue({
+      state: 'fixed', distribution: 'ok', output_amount: '500000.00', rows: [shareRow], objects: [waveObject],
+    });
+    basis.loadMonthBasisSources.mockResolvedValue(new Map([[7, [novemberSource({
+      departmentId: BRIGADE, isBrigade: true, overtimeMinutes: {},
+    })]]]));
+    terms.getTermsForPeriod.mockResolvedValue(new Map());
+    withByDays([]);
+    const plain = (await getPayoutForEmployees([7], '2026-11', req)).get(7);
+    withByDays([7]);
+    const flagged = (await getPayoutForEmployees([7], '2026-11', req)).get(7);
+    expect(codesAndAmounts(plain)).toEqual([['brigade', '141818.18']]);
+    expect(flagged).toEqual(plain);
   });
 });

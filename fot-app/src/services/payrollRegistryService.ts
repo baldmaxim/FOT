@@ -120,6 +120,29 @@ export interface IOvertimeStop {
   can_edit: boolean;
 }
 
+/**
+ * «Расчёты по дням» (миграция 400) — кому оклад считать по дням, а не по часам табеля (с ноября 2026 — по часам у
+ * всех). Период — целыми месяцами: с — 1-е число, по — последнее (включительно), null — бессрочно.
+ */
+export interface ISalaryByDays {
+  id: number;
+  employee_id: number;
+  full_name: string;
+  department: string | null;
+  position: string | null;
+  /** YYYY-MM-01. */
+  date_from: string;
+  /** Последнее число месяца YYYY-MM-DD; null — бессрочно. */
+  date_to: string | null;
+  can_edit: boolean;
+}
+
+/** Месяцы «Расчётов по дням»: с — YYYY-MM, по — YYYY-MM или null (бессрочно). */
+export interface ISalaryByDaysFields {
+  month_from: string;
+  month_to: string | null;
+}
+
 /** Проживание в общежитии, задевающее период доплаты: выезд — день выезда (в нём уже не живёт), null — живёт. */
 export interface IDormitoryStayPeriod {
   check_in: string;
@@ -230,7 +253,8 @@ export interface IRegistryPeriodFields {
 }
 
 export type PayrollRegistryTable =
-  | 'housing' | 'supplements' | 'compensation-stops' | 'overtime-stops' | 'dormitory-allowances' | 'dormitory-stays'
+  | 'housing' | 'supplements' | 'compensation-stops' | 'overtime-stops' | 'salary-by-days' | 'dormitory-allowances'
+  | 'dormitory-stays'
   | 'deductions' | 'planned-deductions' | 'summary' | 'calc';
 
 interface IApiResponse<T> { success: boolean; data: T }
@@ -244,6 +268,7 @@ export const PAYROLL_REGISTRY_KEYS = {
   supplements: ['payroll-terms', 'registry', 'supplements'],
   stops: ['payroll-terms', 'registry', 'compensation-stops'],
   overtimeStops: ['payroll-terms', 'registry', 'overtime-stops'],
+  salaryByDays: ['payroll-terms', 'registry', 'salary-by-days'],
   dormitoryAllowances: ['payroll-terms', 'registry', 'dormitory-allowances'],
   deductions: ['payroll-terms', 'registry', 'deductions'],
   plannedDeductions: ['payroll-terms', 'registry', 'planned-deductions'],
@@ -439,6 +464,26 @@ export const payrollRegistryService = {
 
   removeOvertimeStop: async (id: number): Promise<void> => {
     await apiClient.delete(`/payroll/overtime-stops/${id}`);
+  },
+
+  listSalaryByDays: (signal?: AbortSignal) => list<ISalaryByDays>('/payroll/salary-by-days', signal),
+
+  /**
+   * Тот же период уже есть — ответ им же, второй строки нет (двойной клик, повтор после обрыва). ApiError 409
+   * SALARY_BY_DAYS_OVERLAP — у сотрудника уже есть другой период в эти месяцы.
+   */
+  addSalaryByDays: async (employeeId: number, fields: ISalaryByDaysFields): Promise<void> => {
+    await apiClient.post('/payroll/salary-by-days', { employee_id: employeeId, ...fields });
+  },
+
+  /** Те же месяцы — ничего не меняется. */
+  updateSalaryByDays: async (id: number, fields: ISalaryByDaysFields): Promise<void> => {
+    await apiClient.patch(`/payroll/salary-by-days/${id}`, fields);
+  },
+
+  /** ApiError 404 — строки уже нет (удалена в другом окне или повтором). */
+  removeSalaryByDays: async (id: number): Promise<void> => {
+    await apiClient.delete(`/payroll/salary-by-days/${id}`);
   },
 
   listDormitoryAllowances: (signal?: AbortSignal) =>

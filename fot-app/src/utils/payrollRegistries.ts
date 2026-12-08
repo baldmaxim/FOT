@@ -6,6 +6,7 @@ import type {
   IHousingMonthRow,
   IOvertimeStop,
   IPayrollSupplementRow,
+  ISalaryByDays,
   PayrollSupplementKind,
 } from '../services/payrollRegistryService';
 import { formatDate, formatMonthLabel } from './formatMoney';
@@ -249,6 +250,25 @@ export const OVERTIME_STOP_COLUMNS: ReadonlyArray<IRegistryColumn<IOvertimeStop>
   },
 ];
 
+/** Месяц периода «Расчётов по дням» (дата YYYY-MM-DD или месяц YYYY-MM) — «ноябрь 2026». */
+const monthOf = (value: string): string => formatMonthLabel(value.slice(0, 7));
+
+export const SALARY_BY_DAYS_COLUMNS: ReadonlyArray<IRegistryColumn<ISalaryByDays>> = [
+  ...employeeColumns<ISalaryByDays>(),
+  {
+    // Период — целыми месяцами (миграция 400): месяц, а не дата.
+    key: 'date_from', label: 'По дням с', type: 'text', width: 150, nowrap: true,
+    text: row => monthOf(row.date_from),
+    sortValue: row => row.date_from,
+  },
+  {
+    // Пусто — бессрочно: к расчёту по часам ещё не вернули.
+    key: 'date_to', label: 'По', type: 'text', width: 150, nowrap: true,
+    text: row => (row.date_to ? monthOf(row.date_to) : 'бессрочно'),
+    sortValue: row => row.date_to,
+  },
+];
+
 /**
  * Строка таблицы «Общежитие» — кто живёт в общежитии компании (миграция 339: список гасит авто-доплату за общежитие;
  * те же записи, что у кадров «Проживание»).
@@ -304,6 +324,7 @@ export const buildSupplementExport = buildSnapshot(
 export const buildPlannedSupplementExport = buildSnapshot('Плановые доплаты', PLANNED_SUPPLEMENT_COLUMNS);
 export const buildCompensationStopExport = buildSnapshot('Без проезда', COMPENSATION_STOP_COLUMNS);
 export const buildOvertimeStopExport = buildSnapshot('Без переработки', OVERTIME_STOP_COLUMNS);
+export const buildSalaryByDaysExport = buildSnapshot('Расчёты по дням', SALARY_BY_DAYS_COLUMNS);
 export const buildDormitoryRegistryExport = buildSnapshot('Общежитие', DORMITORY_REGISTRY_COLUMNS);
 
 /**
@@ -367,6 +388,82 @@ export const registryRemoval = (
   const cutoff = `${month}-01`;
   if (period.date_from >= cutoff || (period.date_to !== null && period.date_to < cutoff)) return { action: 'delete' };
   return { action: 'close', cutoff, dateTo: monthEnd(shiftMonth(month, -1)) };
+};
+
+/** С этого месяца оклад по часам у всех (payroll-calc-hours.rules.ts): раньше «Расчёты по дням» ничего не меняют. */
+export const SALARY_BY_DAYS_FIRST_MONTH = '2026-11';
+
+/**
+ * Месяцы выбора в окне «Расчётов по дням»: с ноября 2026 (раньше и так по дням) по 12 месяцев вперёд. keep — месяцы
+ * строки при ✎: остаются в выборе, даже если вне этих границ.
+ */
+export const salaryByDaysMonthOptions = (currentMonth: string, keep: ReadonlyArray<string> = []): string[] => {
+  const bounds = [SALARY_BY_DAYS_FIRST_MONTH, shiftMonth(currentMonth, REGISTRY_MONTHS_AHEAD), ...keep].sort();
+  const options: string[] = [];
+  for (let month = bounds[0]; month <= bounds[bounds.length - 1]; month = shiftMonth(month, 1)) options.push(month);
+  return options;
+};
+
+/** Месяцы периода словами: «ноябрь 2026», «ноябрь 2026 — январь 2027», «ноябрь 2026 и дальше» (бессрочно). */
+export const salaryByDaysPeriodLabel = (from: string, to: string | null): string => {
+  if (to === null) return `${monthOf(from)} и дальше`;
+  return from.slice(0, 7) === to.slice(0, 7) ? monthOf(from) : `${monthOf(from)} — ${monthOf(to)}`;
+};
+
+/**
+ * Что делает 🗑 «Расчётов по дням» (весь месяц — по дням или по часам, середины нет):
+ *  - период идёт в текущем месяце — закрыть прошлым месяцем (monthTo): с текущего снова по часам, прошлые месяцы
+ *    остаются по дням историей;
+ *  - начинается в текущем месяце или позже — удалить строку (history: false);
+ *  - целиком в прошлом — удалить историю (history: true): эти месяцы пересчитаются по часам.
+ */
+export type SalaryByDaysRemoval =
+  | { action: 'close'; currentMonth: string; monthTo: string }
+  | { action: 'delete'; history: boolean };
+
+export const salaryByDaysRemoval = (
+  period: Pick<ISalaryByDays, 'date_from' | 'date_to'>,
+  todayIso: string,
+): SalaryByDaysRemoval => {
+  const currentMonth = todayIso.slice(0, 7);
+  const cutoff = `${currentMonth}-01`;
+  if (period.date_from >= cutoff) return { action: 'delete', history: false };
+  if (period.date_to !== null && period.date_to < cutoff) return { action: 'delete', history: true };
+  return { action: 'close', currentMonth, monthTo: shiftMonth(currentMonth, -1) };
+};
+
+/** Вопрос перед 🗑 «Расчётов по дням»: какие месяцы куда уходят. */
+export const salaryByDaysRemovalQuestion = (
+  row: Pick<ISalaryByDays, 'full_name' | 'date_from' | 'date_to'>,
+  removal: SalaryByDaysRemoval,
+): string => {
+  const period = salaryByDaysPeriodLabel(row.date_from, row.date_to);
+  if (removal.action === 'close') {
+    return `${row.full_name}: ${salaryByDaysPeriodLabel(removal.currentMonth, null)} — снова по часам, `
+      + `${salaryByDaysPeriodLabel(row.date_from, removal.monthTo)} — по дням (строка останется в истории). Закрыть период?`;
+  }
+  return removal.history
+    ? `Удалить историю: ${row.full_name}, ${period}? Эти месяцы пересчитаются по часам — изменятся «Расчёты», `
+      + 'расчётный лист и «Остаток к выплате» для 1С.'
+    : `Удалить строку: ${row.full_name}, ${period}? Эти месяцы будут по часам.`;
+};
+
+/** Поле окна «Расчётов по дням» с ошибкой. */
+export type SalaryByDaysFormField = 'employee' | 'month_from' | 'month_to';
+
+/** Проверка окна «Расчётов по дням» до отправки: сотрудник выбран, «с» указан, «по» не раньше «с». */
+export const parseSalaryByDaysForm = (form: {
+  selected: boolean;
+  monthFrom: string;
+  monthTo: string;
+}): { ok: true; payload: { month_from: string; month_to: string | null } }
+  | { ok: false; field: SalaryByDaysFormField; message: string } => {
+  if (!form.selected) return { ok: false, field: 'employee', message: 'Выберите сотрудника' };
+  if (!form.monthFrom) return { ok: false, field: 'month_from', message: 'Укажите месяц «По дням с»' };
+  if (form.monthTo && form.monthTo < form.monthFrom) {
+    return { ok: false, field: 'month_to', message: 'Месяц «по» раньше месяца «с»' };
+  }
+  return { ok: true, payload: { month_from: form.monthFrom, month_to: form.monthTo || null } };
 };
 
 /**

@@ -40,6 +40,10 @@
  * условий считается веткой payroll-calc-hours.rules.ts — оклад, «Премиальная» и «Переработка» в часах, норма — часы
  * графика (norm_minutes основы). Полностью почасовой месяц и месяцы до ноября — правила выше, без изменений.
  *
+ * «Расчёты по дням» (миграция 400, решения пользователя 08.12.2026): месяц сотрудника из этого списка (salaryByDays)
+ * считается правилами выше и с ноября — как до ноября. Знаменатель часов переработки в будни — норма производственного
+ * календаря (calendarNormMinutes, как ЗУП), а не графика из основы; календаря нет — норма основы.
+ *
  * Сегменты: соседние строки условий с одинаковыми видом оплаты, окладом, ставкой, премией и округлением склеиваются —
  * смена одной компенсации даёт новую строку условий, но не новую границу округления.
  * Деньги — целые копейки (Math.round(x * 100), как во всей «Зарплате»), наружу — строки с двумя знаками.
@@ -460,6 +464,13 @@ export interface IPayrollCalcFacts {
   paidMinutes?: Readonly<Record<string, number>> | null;
   /** «Без переработки»: в эти даты выходы сверх нормы и часы по корректировкам не оплачиваются. */
   overtimeStops?: readonly IOvertimeStopPeriod[];
+  /** «Расчёты по дням» (миграция 400): месяц с ноября 2026 считается по дням, как до ноября. */
+  salaryByDays?: boolean;
+  /**
+   * Норма часов производственного календаря месяца в минутах — знаменатель часов переработки в будни у «Расчётов по
+   * дням» (до ноября её и так даёт normMinutes основы); null или нет — normMinutes.
+   */
+  calendarNormMinutes?: number | null;
   absenceDays: PayrollAbsenceDays;
   terms: readonly ICalcTermsRow[];
   plannedSupplements: readonly IPlannedSupplementPeriod[];
@@ -647,8 +658,10 @@ export const buildPayrollCalc = (facts: IPayrollCalcFacts): IPayrollCalcResult =
     (facts.overtimeStops ?? []).some(stop => inRange(date, stop.date_from, stop.date_to))
   );
 
-  // С ноября 2026 месяц с окладом — по часам (payroll-calc-hours.rules.ts); иначе — по дням, как было.
-  const salaryByHours = isSalaryByHoursMonth(facts.monthStart) && segments.some(segment => segment.calcType === 'salary');
+  // С ноября 2026 месяц с окладом — по часам (payroll-calc-hours.rules.ts), кроме «Расчётов по дням»; иначе — по дням.
+  const salaryByHours = facts.salaryByDays !== true
+    && isSalaryByHoursMonth(facts.monthStart)
+    && segments.some(segment => segment.calcType === 'salary');
   let hoursByDay: IPayrollCalcHoursDay[] | undefined;
   if (salaryByHours) {
     const byHours = buildSalaryHoursLines({
@@ -816,9 +829,13 @@ export const buildPayrollCalc = (facts: IPayrollCalcFacts): IPayrollCalcResult =
     // Часы почасовых дней уже в их сумме.
     const overtimeMinutes = Object.entries(facts.overtimeMinutes ?? {})
       .filter(([date, minutes]) => minutes > 0 && !overtimeStopped(date) && !isHourlyDate(date));
-    const normMinutes = facts.normMinutes !== null && facts.normMinutes !== undefined && facts.normMinutes > 0
-      ? facts.normMinutes
-      : null;
+    // «Расчёты по дням» — от нормы календаря, как до ноября (тогда её и давала основа).
+    const calendarNorm = facts.salaryByDays === true && facts.calendarNormMinutes ? facts.calendarNormMinutes : null;
+    const normMinutes = calendarNorm !== null && calendarNorm > 0
+      ? calendarNorm
+      : facts.normMinutes !== null && facts.normMinutes !== undefined && facts.normMinutes > 0
+        ? facts.normMinutes
+        : null;
     if (overtimeMinutes.length > 0 && normMinutes === null) missing.add('no_norm');
     for (const [date, minutes] of normMinutes === null ? [] : overtimeMinutes) {
       const segment = segmentOf(date);

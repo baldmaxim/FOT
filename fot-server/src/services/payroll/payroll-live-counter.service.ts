@@ -626,7 +626,7 @@ export const getLiveCounter = async (req: AuthenticatedRequest): Promise<LiveCou
   };
 };
 
-/** Для тестов: сбросить все слои. */
+/** Сбросить все слои: после смены режима расчёта («Расчёты по дням») и в тестах. */
 export const resetLiveCounterCache = (): void => {
   staffLayer.reset();
   ratesLayer.reset();

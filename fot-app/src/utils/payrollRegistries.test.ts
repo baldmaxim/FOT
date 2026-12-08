@@ -6,6 +6,7 @@ import type {
   IHousingMonthRow,
   IOvertimeStop,
   IPayrollSupplementRow,
+  ISalaryByDays,
 } from '../services/payrollRegistryService';
 import {
   buildCompensationStopExport,
@@ -14,6 +15,13 @@ import {
   buildHousingExport,
   buildOvertimeStopExport,
   buildPlannedSupplementExport,
+  buildSalaryByDaysExport,
+  parseSalaryByDaysForm,
+  SALARY_BY_DAYS_COLUMNS,
+  salaryByDaysMonthOptions,
+  salaryByDaysPeriodLabel,
+  salaryByDaysRemoval,
+  salaryByDaysRemovalQuestion,
   buildSupplementExport,
   supplementFileCount,
   SUPPLEMENT_FILES_EXPORT_COLUMN,
@@ -513,5 +521,81 @@ describe('🗑 в таблицах периодов: убрать с 1-го чи
   it('январь: прошлый месяц — декабрь прошлого года', () => {
     expect(registryRemoval({ date_from: '2026-11-01', date_to: null }, '2027-01-10'))
       .toEqual({ action: 'close', cutoff: '2027-01-01', dateTo: '2026-12-31' });
+  });
+});
+
+describe('«Расчёты по дням»: целые месяцы', () => {
+  const row = (over: Partial<ISalaryByDays> = {}): ISalaryByDays => ({
+    id: 7, employee_id: 42, full_name: 'Каримов Акмал', department: 'ЛИНИЯ', position: 'Прораб',
+    date_from: '2026-11-01', date_to: null, can_edit: true, ...over,
+  });
+  const TODAY = '2026-12-08';
+
+  it('столбцы — месяцы словами, пустое «по» — бессрочно; xlsx = экран', () => {
+    const cells = (value: ISalaryByDays) => SALARY_BY_DAYS_COLUMNS.map(column => column.text(value));
+    expect(cells(row())).toEqual(['Каримов Акмал', 'ЛИНИЯ', 'Прораб', 'ноябрь 2026', 'бессрочно']);
+    expect(cells(row({ date_to: '2027-02-28' })).slice(3)).toEqual(['ноябрь 2026', 'февраль 2027']);
+    const snapshot = buildSalaryByDaysExport([row()]);
+    expect(snapshot.file_name).toMatch(/^Расчёты_по_дням_\d{4}-\d{2}-\d{2}\.xlsx$/);
+    expect(snapshot.columns.map(column => column.label)).toEqual(['№', 'ФИО', 'Отдел', 'Должность', 'По дням с', 'По']);
+    expect(snapshot.rows[0].cells.slice(4)).toEqual(['ноябрь 2026', 'бессрочно']);
+  });
+
+  it('фильтр месяцев: период задевает выбранный месяц', () => {
+    expect(stopInMonths(row({ date_to: '2026-11-30' }), ['2026-11'])).toBe(true);
+    expect(stopInMonths(row({ date_to: '2026-11-30' }), ['2026-12'])).toBe(false);
+    expect(stopInMonths(row(), ['2027-06'])).toBe(true);
+    expect(stopInMonths(row({ date_from: '2027-01-01' }), ['2026-12'])).toBe(false);
+  });
+
+  it('подпись периода', () => {
+    expect(salaryByDaysPeriodLabel('2026-11-01', null)).toBe('ноябрь 2026 и дальше');
+    expect(salaryByDaysPeriodLabel('2026-11-01', '2026-11-30')).toBe('ноябрь 2026');
+    expect(salaryByDaysPeriodLabel('2026-11', '2027-01')).toBe('ноябрь 2026 — январь 2027');
+  });
+
+  it('🗑: идёт сейчас — закрыть прошлым месяцем; не начался — удалить; в прошлом — удалить историю', () => {
+    const close = salaryByDaysRemoval(row(), TODAY);
+    expect(close).toEqual({ action: 'close', currentMonth: '2026-12', monthTo: '2026-11' });
+    expect(salaryByDaysRemoval(row({ date_to: '2027-03-31' }), TODAY).action).toBe('close');
+    expect(salaryByDaysRemoval(row({ date_from: '2026-12-01' }), TODAY)).toEqual({ action: 'delete', history: false });
+    expect(salaryByDaysRemoval(row({ date_from: '2027-02-01' }), TODAY)).toEqual({ action: 'delete', history: false });
+    const history = salaryByDaysRemoval(row({ date_to: '2026-11-30' }), TODAY);
+    expect(history).toEqual({ action: 'delete', history: true });
+    // Январь: прошлый месяц — декабрь прошлого года.
+    expect(salaryByDaysRemoval(row(), '2027-01-10')).toEqual({ action: 'close', currentMonth: '2027-01', monthTo: '2026-12' });
+
+    expect(salaryByDaysRemovalQuestion(row(), close)).toBe(
+      'Каримов Акмал: декабрь 2026 и дальше — снова по часам, ноябрь 2026 — по дням (строка останется в истории). Закрыть период?',
+    );
+    expect(salaryByDaysRemovalQuestion(row({ date_from: '2026-12-01' }), { action: 'delete', history: false }))
+      .toBe('Удалить строку: Каримов Акмал, декабрь 2026 и дальше? Эти месяцы будут по часам.');
+    expect(salaryByDaysRemovalQuestion(row({ date_to: '2026-11-30' }), history)).toContain('Эти месяцы пересчитаются по часам');
+  });
+
+  it('закрыть повторно нельзя: закрытый строкой прошлого месяца — уже история, второй 🗑 — удаление с предупреждением', () => {
+    const closed = row({ date_to: '2026-11-30' });
+    expect(salaryByDaysRemoval(closed, TODAY)).toEqual({ action: 'delete', history: true });
+  });
+
+  it('месяцы выбора — с ноября 2026 по 12 вперёд; месяцы строки остаются', () => {
+    const options = salaryByDaysMonthOptions('2026-12');
+    expect(options[0]).toBe('2026-11');
+    expect(options[options.length - 1]).toBe('2027-12');
+    expect(options).toHaveLength(14);
+    expect(salaryByDaysMonthOptions('2026-12', ['2026-09'])[0]).toBe('2026-09');
+    expect(salaryByDaysMonthOptions('2026-12', ['2028-03']).at(-1)).toBe('2028-03');
+  });
+
+  it('форма: сотрудник, «с» обязателен, «по» не раньше «с», пусто — бессрочно', () => {
+    expect(parseSalaryByDaysForm({ selected: false, monthFrom: '2026-11', monthTo: '' }))
+      .toEqual({ ok: false, field: 'employee', message: 'Выберите сотрудника' });
+    expect(parseSalaryByDaysForm({ selected: true, monthFrom: '', monthTo: '' }).ok).toBe(false);
+    expect(parseSalaryByDaysForm({ selected: true, monthFrom: '2026-12', monthTo: '2026-11' }))
+      .toEqual({ ok: false, field: 'month_to', message: 'Месяц «по» раньше месяца «с»' });
+    expect(parseSalaryByDaysForm({ selected: true, monthFrom: '2026-11', monthTo: '' }))
+      .toEqual({ ok: true, payload: { month_from: '2026-11', month_to: null } });
+    expect(parseSalaryByDaysForm({ selected: true, monthFrom: '2026-11', monthTo: '2026-11' }))
+      .toEqual({ ok: true, payload: { month_from: '2026-11', month_to: '2026-11' } });
   });
 });

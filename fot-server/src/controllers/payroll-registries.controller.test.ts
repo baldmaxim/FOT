@@ -72,6 +72,17 @@ const overtimeStops = vi.hoisted(() => ({
 }));
 vi.mock('../services/payroll/payroll-overtime-stops.service.js', () => overtimeStops);
 
+const byDays = vi.hoisted(() => ({
+  listSalaryByDays: vi.fn(),
+  getSalaryByDays: vi.fn(),
+  addSalaryByDays: vi.fn(),
+  updateSalaryByDays: vi.fn(),
+  deleteSalaryByDays: vi.fn(),
+}));
+vi.mock('../services/payroll/payroll-salary-by-days.service.js', () => byDays);
+const liveCounter = vi.hoisted(() => ({ resetLiveCounterCache: vi.fn() }));
+vi.mock('../services/payroll/payroll-live-counter.service.js', () => liveCounter);
+
 // «Удержания» пишут удержания staff_deductions — те же записи, что во вкладке кадров (миграция 321).
 const deductions = vi.hoisted(() => ({
   listPayrollDeductions: vi.fn(),
@@ -99,6 +110,7 @@ import { payrollHousingController as housingC } from './payroll-housing.controll
 import { payrollSupplementsController as supplementsC } from './payroll-supplements.controller.js';
 import { payrollCompensationStopsController as stopsC } from './payroll-compensation-stops.controller.js';
 import { payrollOvertimeStopsController as overtimeStopsC } from './payroll-overtime-stops.controller.js';
+import { payrollSalaryByDaysController as byDaysC } from './payroll-salary-by-days.controller.js';
 import { payrollRegistryController as registryC } from './payroll-registry.controller.js';
 import { payrollStaffDeductionsController as deductionsC } from './payroll-staff-deductions.controller.js';
 
@@ -790,6 +802,123 @@ describe('«Без переработки»', () => {
   });
 });
 
+describe('«Расчёты по дням»', () => {
+  const ROW = {
+    id: 7, employee_id: 42, full_name: 'Каримов Акмал', department: null, position: null,
+    date_from: '2026-11-01', date_to: null,
+  };
+  /** Сервис зовёт аудит тем же клиентом транзакции — как настоящий. */
+  const withAudit = (result: unknown, ...rows: unknown[]) => async (...args: unknown[]) => {
+    const auditFn = args[args.length - 1] as (client: unknown, ...rest: unknown[]) => Promise<void>;
+    await auditFn({ tx: true }, ...rows);
+    return result;
+  };
+
+  beforeEach(() => {
+    registryScope.canWritePayrollRegistryEmployee.mockResolvedValue(true);
+  });
+
+  it('добавление: месяцы → 1-е и последнее число, аудит в транзакции, сброс счётчика', async () => {
+    byDays.addSalaryByDays.mockImplementation(withAudit({ row: ROW, created: true }, ROW));
+    const res = makeRes();
+    await byDaysC.add(makeReq({ body: { employee_id: 42, month_from: '2026-11', month_to: '2027-02' } }), res);
+    expect(res.statusCode).toBe(200);
+    expect(res.body.data).toEqual(ROW);
+    expect(byDays.addSalaryByDays).toHaveBeenCalledWith(42, { date_from: '2026-11-01', date_to: '2027-02-28' }, expect.any(Function));
+    expect(audit.logFromRequestWithClient).toHaveBeenCalledWith(
+      { tx: true }, expect.anything(), 'user-1', 'PAYROLL_SALARY_BY_DAYS_ADDED',
+      expect.objectContaining({ entityType: 'payroll_salary_by_days', entityId: '7' }),
+    );
+    expect(audit.logFromRequest).not.toHaveBeenCalled();
+    expect(liveCounter.resetLiveCounterCache).toHaveBeenCalledTimes(1);
+  });
+
+  it('повтор того же периода — 200, та же строка, без аудита и сброса', async () => {
+    byDays.addSalaryByDays.mockResolvedValue({ row: ROW, created: false });
+    const res = makeRes();
+    await byDaysC.add(makeReq({ body: { employee_id: 42, month_from: '2026-11' } }), res);
+    expect(res.statusCode).toBe(200);
+    expect(res.body.data).toEqual(ROW);
+    expect(byDays.addSalaryByDays).toHaveBeenCalledWith(42, { date_from: '2026-11-01', date_to: null }, expect.any(Function));
+    expect(audit.logFromRequestWithClient).not.toHaveBeenCalled();
+    expect(liveCounter.resetLiveCounterCache).not.toHaveBeenCalled();
+  });
+
+  it('пересечение — 409; «по» раньше «с» и не месяц — 400; чужой — 403', async () => {
+    byDays.addSalaryByDays.mockResolvedValue('overlap');
+    const overlap = makeRes();
+    await byDaysC.add(makeReq({ body: { employee_id: 42, month_from: '2026-11' } }), overlap);
+    expect(overlap.statusCode).toBe(409);
+    expect(overlap.body.code).toBe('SALARY_BY_DAYS_OVERLAP');
+
+    for (const body of [
+      { employee_id: 42, month_from: '2026-12', month_to: '2026-11' },
+      { employee_id: 42, month_from: '2026-11-15' },
+      { employee_id: 42, month_from: '2026-13' },
+    ]) {
+      const bad = makeRes();
+      await byDaysC.add(makeReq({ body }), bad);
+      expect(bad.statusCode, JSON.stringify(body)).toBe(400);
+    }
+
+    registryScope.canWritePayrollRegistryEmployee.mockResolvedValue(false);
+    const denied = makeRes();
+    await byDaysC.add(makeReq({ body: { employee_id: 99, month_from: '2026-11' } }), denied);
+    expect(denied.statusCode).toBe(403);
+    expect(liveCounter.resetLiveCounterCache).not.toHaveBeenCalled();
+  });
+
+  it('закрыть: «было → стало» в аудите; те же месяцы — без аудита и сброса', async () => {
+    const closed = { ...ROW, date_to: '2026-11-30' };
+    byDays.getSalaryByDays.mockResolvedValue(ROW);
+    byDays.updateSalaryByDays.mockImplementation(withAudit({ before: ROW, after: closed, changed: true }, ROW, closed));
+    const res = makeRes();
+    await byDaysC.update(makeReq({ params: { id: '7' }, body: { month_from: '2026-11', month_to: '2026-11' } }), res);
+    expect(res.body.data.date_to).toBe('2026-11-30');
+    expect(byDays.updateSalaryByDays).toHaveBeenCalledWith(7, { date_from: '2026-11-01', date_to: '2026-11-30' }, expect.any(Function));
+    expect(audit.logFromRequestWithClient).toHaveBeenCalledWith(
+      { tx: true }, expect.anything(), 'user-1', 'PAYROLL_SALARY_BY_DAYS_UPDATED',
+      expect.objectContaining({ details: { from: expect.objectContaining({ date_to: null }), to: expect.objectContaining({ date_to: '2026-11-30' }) } }),
+    );
+    expect(liveCounter.resetLiveCounterCache).toHaveBeenCalledTimes(1);
+
+    vi.clearAllMocks();
+    registryScope.canWritePayrollRegistryEmployee.mockResolvedValue(true);
+    byDays.getSalaryByDays.mockResolvedValue(closed);
+    byDays.updateSalaryByDays.mockResolvedValue({ before: closed, after: closed, changed: false });
+    const same = makeRes();
+    await byDaysC.update(makeReq({ params: { id: '7' }, body: { month_from: '2026-11', month_to: '2026-11' } }), same);
+    expect(same.statusCode).toBe(200);
+    expect(audit.logFromRequestWithClient).not.toHaveBeenCalled();
+    expect(liveCounter.resetLiveCounterCache).not.toHaveBeenCalled();
+  });
+
+  it('удаление — аудит и сброс; второй раз строки нет — 404', async () => {
+    byDays.getSalaryByDays.mockResolvedValue(ROW);
+    byDays.deleteSalaryByDays.mockImplementation(withAudit(ROW, ROW));
+    const removed = makeRes();
+    await byDaysC.remove(makeReq({ params: { id: '7' } }), removed);
+    expect(removed.statusCode).toBe(200);
+    expect(audit.logFromRequestWithClient).toHaveBeenCalledWith(
+      { tx: true }, expect.anything(), 'user-1', 'PAYROLL_SALARY_BY_DAYS_DELETED', expect.objectContaining({ entityId: '7' }),
+    );
+    expect(liveCounter.resetLiveCounterCache).toHaveBeenCalledTimes(1);
+
+    byDays.getSalaryByDays.mockResolvedValue(null);
+    const missing = makeRes();
+    await byDaysC.remove(makeReq({ params: { id: '7' } }), missing);
+    expect(missing.statusCode).toBe(404);
+  });
+
+  it('список — охват «штата зарплаты» и can_edit по строке', async () => {
+    byDays.listSalaryByDays.mockResolvedValue([ROW, { ...ROW, id: 8, employee_id: 99 }]);
+    const res = makeRes();
+    await byDaysC.list(makeReq(), res);
+    expect(byDays.listSalaryByDays).toHaveBeenCalledWith(SCOPE);
+    expect(res.body.data.map((row: { can_edit: boolean }) => row.can_edit)).toEqual([true, false]);
+  });
+});
+
 describe('экспорт', () => {
   it('неизвестная таблица — 404', async () => {
     for (const table of ['unknown', 'constructor', '__proto__']) {
@@ -799,8 +928,8 @@ describe('экспорт', () => {
     }
   });
 
-  it('«Без переработки» и «Расчёты» — таблицы известны: пустой снимок — 400, не 404', async () => {
-    for (const table of ['overtime-stops', 'calc']) {
+  it('«Без переработки», «Расчёты по дням» и «Расчёты» — таблицы известны: пустой снимок — 400, не 404', async () => {
+    for (const table of ['overtime-stops', 'salary-by-days', 'calc']) {
       const res = makeRes();
       await registryC.exportTable(makeReq({ params: { table } }), res);
       expect(res.statusCode, table).toBe(400);

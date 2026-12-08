@@ -1,5 +1,5 @@
 import { lazy, Suspense, useId, useState, type FC } from 'react';
-import { Ban, BedDouble, CircleMinus, CirclePlus, ReceiptText, TimerOff, X } from 'lucide-react';
+import { Ban, BedDouble, CalendarDays, CircleMinus, CirclePlus, ReceiptText, TimerOff, X } from 'lucide-react';
 
 import { useAuth } from '../../contexts/AuthContext';
 import { ModalShell } from '../ui/ModalShell';
@@ -10,6 +10,7 @@ import { CompensationStopRegistry } from './registry/CompensationStopRegistry';
 import { DeductionRegistry } from './registry/DeductionRegistry';
 import { DormitoryRegistry } from './registry/DormitoryRegistry';
 import { OvertimeStopRegistry } from './registry/OvertimeStopRegistry';
+import { SalaryByDaysRegistry } from './registry/SalaryByDaysRegistry';
 import { SupplementRegistry } from './registry/SupplementRegistry';
 import modal from './PayrollModal.module.css';
 import styles from './PayrollDictionary.module.css';
@@ -25,13 +26,14 @@ interface IPayrollDictionaryModalProps {
 }
 
 /** Окно поверх «Справочника»; открыто одно. */
-type RegistryWindow = 'dormitory' | 'stops' | 'supplements' | 'overtime' | 'payslips' | 'deductions';
+type RegistryWindow = 'dormitory' | 'stops' | 'supplements' | 'overtime' | 'byDays' | 'payslips' | 'deductions';
 
 /**
  * Окно «Справочник» на «Расчётах»: виды удержаний, ставки и кому доступен раздел. Каждая правка
  * сохраняется сразу — общей кнопки «Сохранить» нет. Без права правки списки только показываются;
  * «Доступ к разделу» — всегда только просмотр. В шапке слева — «Общежитие» (кто живёт и кому доплата за
- * общежитие), «Без проезда», «Без переработки», «Расчётные листы»; справа, у крестика, — «Доплата» (в ней — вкладки
+ * общежитие), «Без проезда», «Без переработки», «Расчёты по дням» (кому оклад по дням, а не по часам табеля),
+ * «Расчётные листы»; справа, у крестика, — «Доплата» (в ней — вкладки
  * «Доплата за месяц», «Плановые доплаты» и «Квартира») и «Удержания» (удержания сотрудников). Каждая — своим окном поверх.
  */
 export const PayrollDictionaryModal: FC<IPayrollDictionaryModalProps> = ({
@@ -39,7 +41,7 @@ export const PayrollDictionaryModal: FC<IPayrollDictionaryModalProps> = ({
 }) => {
   const titleId = useId();
   const { canEditPage } = useAuth();
-  // Справочники, «Без проезда» и «Без переработки» — те же ключи, что у сервера (payroll.routes: deductionsEdit).
+  // Справочники, «Без проезда», «Без переработки» и «Расчёты по дням» — те же ключи, что у сервера (payroll.routes: deductionsEdit).
   const canEdit = canEditPage('/salary/terms') || canEditPage('/salary/payments');
   // Проживание, доплаты и сумма удержания — это условия оплаты (termsEdit).
   const canEditTerms = canEditPage('/salary/terms');
@@ -74,6 +76,10 @@ export const PayrollDictionaryModal: FC<IPayrollDictionaryModalProps> = ({
                 <TimerOff size={16} aria-hidden="true" />
                 <span>Без переработки</span>
               </button>
+              <button type="button" className={styles.headerButton} onClick={() => setOpened('byDays')}>
+                <CalendarDays size={16} aria-hidden="true" />
+                <span>Расчёты по дням</span>
+              </button>
               <button type="button" className={styles.headerButton} aria-haspopup="dialog" onClick={() => setOpened('payslips')}>
                 <ReceiptText size={16} aria-hidden="true" />
                 <span>Расчётные листы</span>
@@ -104,6 +110,7 @@ export const PayrollDictionaryModal: FC<IPayrollDictionaryModalProps> = ({
           {opened === 'stops' && <CompensationStopRegistry canEdit={canEdit} onClose={close} />}
           {opened === 'supplements' && <SupplementRegistry canEdit={canEditTerms} onClose={close} />}
           {opened === 'overtime' && <OvertimeStopRegistry canEdit={canEdit} onClose={close} />}
+          {opened === 'byDays' && <SalaryByDaysRegistry canEdit={canEdit} onClose={close} />}
           {opened === 'deductions' && <DeductionRegistry canEdit={canEditTerms} onClose={close} />}
           {opened === 'payslips' && (
             <Suspense fallback={null}>

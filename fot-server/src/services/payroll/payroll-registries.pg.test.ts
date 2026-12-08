@@ -91,6 +91,13 @@ import {
   listOvertimeStops,
   updateOvertimeStop,
 } from './payroll-overtime-stops.service.js';
+import {
+  addSalaryByDays,
+  deleteSalaryByDays,
+  listSalaryByDays,
+  updateSalaryByDays,
+} from './payroll-salary-by-days.service.js';
+import { loadSalaryByDaysIds } from './payroll-salary-by-days.loader.js';
 import { listDeductionKindTree } from './payroll-deduction-subkinds.service.js';
 import { deleteDeduction, listDeductions } from '../staff-deductions.service.js';
 import { canWritePayrollRegistryEmployee, isPayrollStaffEmployee } from './payroll-registry-scope.service.js';
@@ -144,7 +151,8 @@ describe.skipIf(!PG_URL)('таблицы «Справочника» на Postgre
   beforeAll(async () => {
     await run(`
       DROP TABLE IF EXISTS dormitory_addresses, employee_dormitory_stays, role_page_access, access_pages,
-        payroll_dormitory_allowances, payroll_compensation_stops, payroll_overtime_stops,
+        payroll_dormitory_allowances, payroll_compensation_stops, payroll_overtime_stops, payroll_salary_by_days,
+        salary_by_days_audit_test,
         payroll_one_time_supplement_files, payroll_one_time_supplements, payroll_supplement_reasons, payroll_paid_amounts,
         payroll_planned_supplements, payroll_settings, payroll_item_types, payroll_rate_values, payroll_rates,
         payroll_compensation_terms,
@@ -900,6 +908,96 @@ describe.skipIf(!PG_URL)('таблицы «Справочника» на Postgre
       ]);
       if (second !== 'overlap') expect(await deleteOvertimeStop(second.id)).toMatchObject({ id: second.id });
       expect((await listOvertimeStops(SCOPE)).length).toBe(1);
+    });
+  });
+
+  describe('«Расчёты по дням» (миграция 400)', () => {
+    /** Аудит — тем же клиентом транзакции, как в контроллере; здесь — в свою таблицу. */
+    const audit = async (client: import('pg').PoolClient, row: { id: number }) => {
+      await client.query(`INSERT INTO salary_by_days_audit_test (row_id) VALUES ($1)`, [row.id]);
+    };
+    const auditRows = async () => Number((await run(`SELECT count(*) AS n FROM salary_by_days_audit_test`)).rows[0].n);
+
+    beforeAll(async () => {
+      await run(migration('400_payroll_salary_by_days.sql'));
+      await run(migration('400_payroll_salary_by_days.sql'));
+      await run(`CREATE TABLE salary_by_days_audit_test (id serial PRIMARY KEY, row_id integer NOT NULL)`);
+    });
+
+    it('только целые месяцы; «по» не раньше «с»', async () => {
+      await expect(run(`INSERT INTO payroll_salary_by_days (employee_id, date_from) VALUES (1, '2026-11-15')`))
+        .rejects.toThrow(/payroll_salary_by_days_from_month_start/);
+      await expect(run(`INSERT INTO payroll_salary_by_days (employee_id, date_from, date_to)
+        VALUES (1, '2026-11-01', '2026-11-29')`)).rejects.toThrow(/payroll_salary_by_days_to_month_end/);
+      await expect(run(`INSERT INTO payroll_salary_by_days (employee_id, date_from, date_to)
+        VALUES (1, '2026-12-01', '2026-11-30')`)).rejects.toThrow(/payroll_salary_by_days_dates/);
+    });
+
+    it('повтор того же периода — та же строка без второго аудита; другое пересечение — overlap; стык — можно', async () => {
+      const first = await addSalaryByDays(1, { date_from: '2026-11-01', date_to: null }, audit);
+      if (first === 'overlap') throw new Error('первый период не добавился');
+      expect(first).toMatchObject({ created: true, row: { employee_id: 1, full_name: 'Акимов С.Ю.', date_to: null } });
+      const again = await addSalaryByDays(1, { date_from: '2026-11-01', date_to: null }, audit);
+      expect(again).toEqual({ row: first.row, created: false });
+      expect(await addSalaryByDays(1, { date_from: '2026-12-01', date_to: '2026-12-31' }, audit)).toBe('overlap');
+      expect(await auditRows()).toBe(1);
+
+      // «Убрать» с декабря: ноябрь остаётся по дням, декабрь — по часам; тот же PATCH ещё раз — ничего.
+      const closed = await updateSalaryByDays(first.row.id, { date_from: '2026-11-01', date_to: '2026-11-30' }, audit);
+      expect(closed).toMatchObject({ changed: true, after: { date_to: '2026-11-30' } });
+      const same = await updateSalaryByDays(first.row.id, { date_from: '2026-11-01', date_to: '2026-11-30' }, audit);
+      expect(same).toMatchObject({ changed: false });
+      expect(await auditRows()).toBe(2);
+      expect(await loadSalaryByDaysIds([1, 2], '2026-11')).toEqual(new Set([1]));
+      expect(await loadSalaryByDaysIds([1, 2], '2026-12')).toEqual(new Set());
+      expect(await loadSalaryByDaysIds([1], '2026-10')).toEqual(new Set());
+
+      const december = await addSalaryByDays(1, { date_from: '2026-12-01', date_to: null }, audit);
+      expect(december).toMatchObject({ created: true });
+      expect(await loadSalaryByDaysIds([1], '2027-03')).toEqual(new Set([1]));
+      expect((await listSalaryByDays(SCOPE)).map(row => [row.employee_id, row.date_from, row.date_to])).toEqual([
+        [1, '2026-11-01', '2026-11-30'],
+        [1, '2026-12-01', null],
+      ]);
+      if (december !== 'overlap') {
+        expect(await deleteSalaryByDays(december.row.id, audit)).toMatchObject({ id: december.row.id });
+        // Второй раз — строки уже нет.
+        expect(await deleteSalaryByDays(december.row.id, audit)).toBeNull();
+      }
+      expect(await auditRows()).toBe(4);
+    });
+
+    it('два добавления сразу — одна строка, один id, один аудит', async () => {
+      const [a, b] = await Promise.all([
+        addSalaryByDays(2, { date_from: '2026-11-01', date_to: null }, audit),
+        addSalaryByDays(2, { date_from: '2026-11-01', date_to: null }, audit),
+      ]);
+      if (a === 'overlap' || b === 'overlap') throw new Error('повтор не должен быть пересечением');
+      expect(a.row.id).toBe(b.row.id);
+      expect([a.created, b.created].sort()).toEqual([false, true]);
+      expect(Number((await run(`SELECT count(*) AS n FROM payroll_salary_by_days WHERE employee_id = 2`)).rows[0].n)).toBe(1);
+      expect(Number((await run(`SELECT count(*) AS n FROM salary_by_days_audit_test WHERE row_id = $1`, [a.row.id])).rows[0].n))
+        .toBe(1);
+    });
+
+    it('не записался аудит — нет и изменения', async () => {
+      const failing = async () => { throw new Error('аудит недоступен'); };
+      await expect(addSalaryByDays(6, { date_from: '2026-11-01', date_to: null }, failing)).rejects.toThrow('аудит недоступен');
+      expect(Number((await run(`SELECT count(*) AS n FROM payroll_salary_by_days WHERE employee_id = 6`)).rows[0].n)).toBe(0);
+
+      const row = await addSalaryByDays(6, { date_from: '2026-11-01', date_to: null }, audit);
+      if (row === 'overlap') throw new Error('период не добавился');
+      await expect(updateSalaryByDays(row.row.id, { date_from: '2026-11-01', date_to: '2026-11-30' }, failing)).rejects.toThrow();
+      await expect(deleteSalaryByDays(row.row.id, failing)).rejects.toThrow();
+      expect((await run(`SELECT to_char(date_to, 'YYYY-MM-DD') AS date_to FROM payroll_salary_by_days WHERE id = $1`, [row.row.id]))
+        .rows).toEqual([{ date_to: null }]);
+    });
+
+    it('подрядчика, уволенного и архивного в списке нет', async () => {
+      for (const id of [3, 4, 5]) await run(`INSERT INTO payroll_salary_by_days (employee_id, date_from) VALUES ($1, '2026-11-01')`, [id]);
+      expect((await listSalaryByDays(SCOPE)).map(row => row.employee_id).filter(id => [3, 4, 5].includes(id))).toEqual([]);
+      // Расчёт его прошлых месяцев период всё равно видит.
+      expect(await loadSalaryByDaysIds([4], '2026-11')).toEqual(new Set([4]));
     });
   });
 

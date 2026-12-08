@@ -26,6 +26,7 @@ import { payrollRatesController } from '../controllers/payroll-rates.controller.
 import { payrollRegistryController } from '../controllers/payroll-registry.controller.js';
 import { payrollRemainderApprovalsController } from '../controllers/payroll-remainder-approvals.controller.js';
 import { dormitoryStaysController } from '../controllers/dormitory-stays.controller.js';
+import { payrollSalaryByDaysController } from '../controllers/payroll-salary-by-days.controller.js';
 import { payrollSectionAccessController } from '../controllers/payroll-section-access.controller.js';
 import { payrollStaffDeductionsController } from '../controllers/payroll-staff-deductions.controller.js';
 import { payrollSummaryController } from '../controllers/payroll-summary.controller.js';
@@ -159,6 +160,11 @@ router.get('/overtime-stops', deductionsView, payrollOvertimeStopsController.lis
 router.post('/overtime-stops', deductionsEdit, payrollOvertimeStopsController.add);
 router.patch('/overtime-stops/:id', deductionsEdit, payrollOvertimeStopsController.update);
 router.delete('/overtime-stops/:id', deductionsEdit, payrollOvertimeStopsController.remove);
+// «Расчёты по дням» (миграция 400): кому месяцы периода считать по дням, а не по часам табеля.
+router.get('/salary-by-days', deductionsView, payrollSalaryByDaysController.list);
+router.post('/salary-by-days', deductionsEdit, payrollSalaryByDaysController.add);
+router.patch('/salary-by-days/:id', deductionsEdit, payrollSalaryByDaysController.update);
+router.delete('/salary-by-days/:id', deductionsEdit, payrollSalaryByDaysController.remove);
 // «Доплата за общежитие» (миграция 317): ручной список; с миграции 339 доплата автоматическая — POST/PATCH 409.
 router.get('/dormitory-allowances', deductionsView, payrollDormitoryAllowancesController.list);
 router.post('/dormitory-allowances', deductionsEdit, payrollDormitoryAllowancesController.add);

@@ -20,6 +20,7 @@ import { performance } from 'node:perf_hooks';
 import { query } from '../../config/postgres.js';
 import { listBrigadeSupervisorsByDepartment } from '../../controllers/timesheet-assigned-export.controller.js';
 import type { AuthenticatedRequest } from '../../types/index.js';
+import { loadCalendarMonth } from '../schedule.service.js';
 import { emptyAbsenceDays, type PayrollAbsenceDays, type PayrollBasisQuality } from './payroll-basis.service.js';
 import { resolvePreliminaryAsOf, type IBrigadeShares } from './brigade-salary.service.js';
 import {
@@ -63,6 +64,8 @@ import {
   type IPayslipWorkedDays,
 } from './payroll-payslip.rules.js';
 import { loadRateFacts, type RateFactsRow } from './payroll-rate-facts.service.js';
+import { loadSalaryByDaysIds } from './payroll-salary-by-days.loader.js';
+import { isSalaryByHoursMonth } from './payroll-salary-hours.js';
 import { loadSickWorkedCounts, sickWorkedCandidates } from './payroll-sick-worked.service.js';
 import { resolveMonthStaffCategories } from './payroll-staff-category.js';
 import { PLANNED_SUPPLEMENT_PERIODS_SQL } from './payroll-supplements.service.js';
@@ -238,12 +241,17 @@ export const loadAbsencePay1c = async (
   return result;
 };
 
-/** То, что не зависит от дней табеля: разовые доплаты, удержания, проживание, «Без переработки» и суммы 1С месяца. */
+/**
+ * То, что не зависит от дней табеля: разовые доплаты, удержания, проживание, «Без переработки», «Расчёты по дням» и
+ * суммы 1С месяца.
+ */
 interface IPayoutExtras {
   oneTime: Map<number, IOneTimeSupplementFact[]>;
   deductions: Map<number, IPayrollCalcDeduction[]>;
   rateFacts: Map<number, RateFactsRow>;
   overtimeStops: Map<number, IOvertimeStopPeriod[]>;
+  /** «Расчёты по дням» (миграция 400): месяц этих сотрудников — по дням. */
+  salaryByDays: Set<number>;
   absencePay1c: Map<number, IAbsencePay1c[]>;
   dismissalPay1c: Map<number, IDismissalPay1c>;
 }
@@ -277,7 +285,10 @@ export const loadDismissalPay1c = async (
   }
 };
 
-/** Разовые доплаты, удержания, факты ставок и «Без переработки» месяца — одно правило для карточки и вкладки табеля. */
+/**
+ * Разовые доплаты, удержания, факты ставок, «Без переработки» и «Расчёты по дням» месяца — одно правило для карточки и
+ * вкладки табеля. «Расчёты по дням» читаются без перехвата ошибки: сбой — ошибка расчёта, а не молчаливые часы.
+ */
 const loadPayoutExtras = async (
   ids: readonly number[],
   month: string,
@@ -285,7 +296,7 @@ const loadPayoutExtras = async (
   strictSources = false,
 ): Promise<IPayoutExtras> => {
   const monthStart = `${month}-01`;
-  const [oneTime, deductions, rateFacts, overtimeStops, absencePay1c, dismissalPay1c] = await Promise.all([
+  const [oneTime, deductions, rateFacts, overtimeStops, absencePay1c, dismissalPay1c, salaryByDays] = await Promise.all([
     query<IOneTimeSupplementFact & { employee_id: number }>(
       `SELECT employee_id, btrim(reason) AS reason, SUM(amount)::text AS amount
          FROM payroll_one_time_supplements
@@ -318,6 +329,7 @@ const loadPayoutExtras = async (
     ),
     loadAbsencePay1c(ids, month),
     loadDismissalPay1c(ids, month, strictSources),
+    loadSalaryByDaysIds(ids, month),
   ]);
   return {
     oneTime: new Map([...groupBy(oneTime)].map(([id, rows]) => [
@@ -335,7 +347,19 @@ const loadPayoutExtras = async (
     ])),
     absencePay1c,
     dismissalPay1c,
+    salaryByDays,
   };
+};
+
+/**
+ * Норма часов производственного календаря месяца в минутах для «Расчётов по дням» — как countMonthNormMinutes до ноября
+ * 2026 (payroll-basis.service). Только с ноября и только если такие сотрудники есть: до ноября её даёт основа.
+ */
+const loadCalendarNormMinutes = async (month: string, salaryByDays: ReadonlySet<number>): Promise<number | null> => {
+  if (salaryByDays.size === 0 || !isSalaryByHoursMonth(month)) return null;
+  const [year, mon] = month.split('-').map(Number);
+  const calendar = await loadCalendarMonth(year, mon);
+  return calendar && Number(calendar.norm_hours) > 0 ? Math.round(Number(calendar.norm_hours) * 60) : null;
 };
 
 /** Факты долей бригады по сотрудникам: те же строки расчёта, выработка и веса объектов — для расшифровки доли. */
@@ -518,7 +542,10 @@ const computePayouts = async (
       : Promise.resolve(new Map<string, Set<number>>()),
   ]);
   // Больничный из ведомостей при «РБ»: Б и РБ больничного подряд — только тем, у кого он есть (единицы на месяц).
-  const sickWorked = await loadSickWorkedCounts(sickWorkedCandidates(extras.absencePay1c), month);
+  const [sickWorked, calendarNormMinutes] = await Promise.all([
+    loadSickWorkedCounts(sickWorkedCandidates(extras.absencePay1c), month),
+    loadCalendarNormMinutes(month, extras.salaryByDays),
+  ]);
   lap('restMs');
   const plannedByEmployee = groupBy(planned);
   const factsByBrigade = new Map<string, Map<number, IBrigadeShareFact>>();
@@ -593,6 +620,7 @@ const computePayouts = async (
         Object.entries(basis.paidMinutes).filter(([date]) => !brigadeDates.has(date)),
       ),
       overtimeStops: extras.overtimeStops.get(employeeId) ?? [],
+      ...(extras.salaryByDays.has(employeeId) ? { salaryByDays: true, calendarNormMinutes } : {}),
       absenceDays: basis.absenceDays,
       terms: terms.map(toCalcTermsRow),
       plannedSupplements: (plannedByEmployee.get(employeeId) ?? []).map(({ amount, date_from, date_to }) => ({
