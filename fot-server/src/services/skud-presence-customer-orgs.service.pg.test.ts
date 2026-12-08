@@ -42,12 +42,14 @@ vi.mock('../config/postgres.js', async () => {
   };
 });
 
-const { invalidateDeptTreeMock, invalidatePresenceMock } = vi.hoisted(() => ({
+const { invalidateDeptTreeMock, invalidatePresenceMock, invalidateExportMock } = vi.hoisted(() => ({
   invalidateDeptTreeMock: vi.fn(),
   invalidatePresenceMock: vi.fn(),
+  invalidateExportMock: vi.fn(),
 }));
 vi.mock('./skud-shared.service.js', () => ({ invalidateDeptTreeCache: invalidateDeptTreeMock }));
 vi.mock('./skud-presence-by-object.service.js', () => ({ invalidatePresenceByObjectCache: invalidatePresenceMock }));
+vi.mock('./skud-presence-export.service.js', () => ({ invalidatePresenceExportCache: invalidateExportMock }));
 
 const { listCustomerOrgs, setCustomerOrgs } = await import('./skud-presence-customer-orgs.service.js');
 
@@ -89,6 +91,7 @@ describe.skipIf(!PG_URL)('«Организации заказчиков»: от�
   beforeEach(async () => {
     invalidateDeptTreeMock.mockClear();
     invalidatePresenceMock.mockClear();
+    invalidateExportMock.mockClear();
     await q(`
       DROP TABLE IF EXISTS skud_presence_customer_orgs, audit_logs, org_departments;
       CREATE TABLE org_departments (
@@ -137,12 +140,14 @@ describe.skipIf(!PG_URL)('«Организации заказчиков»: от�
     expect(first.orgs.filter(org => org.is_customer).map(org => org.id).sort()).toEqual([STROYINVEST, DEVELOPMENT].sort());
     expect(invalidateDeptTreeMock).toHaveBeenCalledTimes(1);
     expect(invalidatePresenceMock).toHaveBeenCalledTimes(1);
+    expect(invalidateExportMock).toHaveBeenCalledTimes(1);
 
     const second = await setCustomerOrgs([DEVELOPMENT, STROYINVEST], actor);
     expect(second.changed).toBe(false);
     expect(await marked()).toEqual([STROYINVEST, DEVELOPMENT].sort());
     expect(await auditRows()).toHaveLength(1);
     expect(invalidateDeptTreeMock).toHaveBeenCalledTimes(1);
+    expect(invalidateExportMock).toHaveBeenCalledTimes(1);
 
     const [audit] = await auditRows();
     expect(audit.added.map(org => org.name).sort()).toEqual(['СР.ДЕВЕЛОПМЕНТ ООО', 'Стройинвест ООО']);

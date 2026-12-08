@@ -35,6 +35,9 @@ export const PresenceCustomerOrgsModal: FC<IPresenceCustomerOrgsModalProps> = ({
     queryKey: CUSTOMER_ORGS_QUERY_KEY,
     queryFn: ({ signal }) => skudService.getPresenceCustomerOrgs(signal),
     staleTime: 0,
+    // Каждое открытие — свежий список: сохранение заменяет набор целиком, и старый список затёр бы
+    // отметки, которые другой администратор поставил после прошлого открытия.
+    refetchOnMount: 'always',
     retry: false,
   });
 

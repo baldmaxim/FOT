@@ -13,6 +13,7 @@ import { invalidateCaches } from '../middleware/cacheResponse.js';
 import { auditService } from './audit.service.js';
 import { getContractorOrgs } from './contractor-scope.service.js';
 import { invalidatePresenceByObjectCache } from './skud-presence-by-object.service.js';
+import { invalidatePresenceExportCache } from './skud-presence-export.service.js';
 import { invalidateDeptTreeCache } from './skud-shared.service.js';
 
 export interface IPresenceCustomerOrg {
@@ -60,11 +61,15 @@ export const diffCustomerOrgs = (
   };
 };
 
-/** Сбросить всё, что держит группировку: индекс компаний, кэш сервиса экрана и кэш ответа маршрута. */
+/**
+ * Сбросить всё, что держит группировку: индекс компаний, кэш сервиса экрана, кэш ответа маршрута и кэш
+ * датасета выгрузок (в нём группы уже с названием компании — Excel отставал бы от экрана).
+ */
 const invalidatePresenceGrouping = (): void => {
   invalidateDeptTreeCache();
   invalidatePresenceByObjectCache();
   invalidateCaches('skud-presence-by-object');
+  invalidatePresenceExportCache();
 };
 
 export const setCustomerOrgs = async (
