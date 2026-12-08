@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { buildPayrollCalc, type ICalcTermsRow, type IPayrollCalcFacts } from './payroll-calc.rules.js';
+import { allocateEmployeeDays } from './payroll-live-counter.rules.js';
 
 /** «Расчёты по дням» (миграция 400): месяц с ноября 2026 — дневная ветка, как до ноября. */
 
@@ -212,5 +213,46 @@ describe('«Расчёты по дням»: границы правила', () =
   it('повтор с теми же фактами — те же суммы', () => {
     const input = byDays({ dayoffDates: ['2026-11-21'], overtimeMinutes: { '2026-11-10': 120 } });
     expect(buildPayrollCalc(input)).toEqual(buildPayrollCalc(input));
+  });
+});
+
+describe('«Расчёты по дням» в счётчике «Условий оплаты»', () => {
+  it('ноябрь по дням: без «Часов по дням» оклад раскладывается по датам поровну, Σ по дням = строкам расчёта', () => {
+    const dayoff = novDate(21);
+    const input = byDays({
+      workdayDates: LINE_DAYS.slice(0, 20),
+      dayoffDates: [dayoff],
+      paidMinutes: { ...minutesOf(LINE_DAYS.slice(0, 20), 300), [dayoff]: 600 },
+      overtimeMinutes: { [LINE_DAYS[0]]: 120 },
+      // Как getLiveCounterPayouts: «Часы по дням» просят, но дневная ветка их не даёт.
+      hoursByDay: { brigadeDates: [], paidMinutes: { ...minutesOf(LINE_DAYS.slice(0, 20), 300), [dayoff]: 600 } },
+    });
+    const result = buildPayrollCalc(input);
+    expect(result.hours_by_day).toBeUndefined();
+    const days = allocateEmployeeDays({
+      calc: {
+        lines: result.lines,
+        period_to: '2026-11-30',
+        day_dates: {
+          workday_dates: [...input.workdayDates],
+          dayoff_dates: [...input.dayoffDates],
+          absence_dates: [],
+          paid_minutes: { ...input.paidMinutes },
+          overtime_minutes: { ...input.overtimeMinutes },
+          brigade_dates: [],
+        },
+      },
+      monthStart: '2026-11-01',
+      asOf: '2026-11-30',
+      brigadeMinutes: new Map(),
+      brigadeRates: new Map(),
+    });
+    const placed = [...days.byDate.values()].reduce((acc, value) => acc + value, 0);
+    // 21 день из 23 — 146 087 ₽; часы будней — от 159 ч: 160 000 × 2 / 159 = 2 012,58 ₽.
+    expect(line(result, 'contract')?.amount).toBe('146087.00');
+    expect(line(result, 'overtime')?.amount).toBe('2012.58');
+    expect(placed).toBe(Math.round(Number(result.accrued) * 100));
+    // Оклад — поровну по 21 дате (копейка остатка — наибольшим остаткам).
+    expect([Math.floor(14_608_700 / 21), Math.ceil(14_608_700 / 21)]).toContain(days.byDate.get(LINE_DAYS[1]));
   });
 });
