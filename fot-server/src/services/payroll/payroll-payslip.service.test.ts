@@ -9,9 +9,16 @@ vi.mock('../../config/postgres.js', () => ({
   execute: vi.fn(),
   withTransaction: vi.fn(),
 }));
+const resolver = vi.hoisted(() => ({ resolveSchedulesForPeriod: vi.fn() }));
+vi.mock('../schedule.service.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../schedule.service.js')>()),
+  resolveSchedulesForPeriod: resolver.resolveSchedulesForPeriod,
+}));
 
+import { queryOne } from '../../config/postgres.js';
 import {
   countPayslipNormDays,
+  loadPayslipSchedules,
   payslipPeriod,
   pickPayslipRateAllowances,
   proratedTravel,
@@ -591,5 +598,25 @@ describe('countPayslipNormDays — норма дней графика за ме�
     expect(countPayslipNormDays(makeData({}, { dailySchedulesMap: partial, calendarMonth: calendar() }), 60)).toBe(23);
     expect(countPayslipNormDays(makeData({}, { dailySchedulesMap: new Map(), calendarMonth: calendar() }), 60)).toBe(23);
     expect(countPayslipNormDays(makeData({}, { dailySchedulesMap: new Map() }), 60)).toBe(0);
+  });
+});
+
+describe('loadPayslipSchedules — графики месяца в листке', () => {
+  const novemberDates = Array.from({ length: 30 }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')}`);
+  const byDefault: IResolvedSchedule = { ...schedule, schedule_id: 'default', name: 'пятидневка + пт 7 час', source: 'default' };
+  const own: IResolvedSchedule = { ...schedule, schedule_id: 'line-10', name: '5дн +2суб 10 час', source: 'employee' };
+
+  it('месяц приёма: дни до приёма — графиком дня приёма, как норма (Ермаков — один график на месяц)', async () => {
+    resolver.resolveSchedulesForPeriod.mockResolvedValue(new Map([[15748, new Map(novemberDates.map(date => [
+      date, date < '2026-11-19' ? byDefault : own,
+    ]))]]));
+    vi.mocked(queryOne).mockResolvedValueOnce({ hire_date: '2026-11-19' });
+    expect(await loadPayslipSchedules(15748, '2026-11')).toEqual([{ name: '5дн +2суб 10 час', from: '2026-11-01', to: '2026-11-30' }]);
+    // Работал раньше — смена графика в месяце остаётся двумя интервалами.
+    vi.mocked(queryOne).mockResolvedValueOnce({ hire_date: '2025-03-01' });
+    expect(await loadPayslipSchedules(15748, '2026-11')).toEqual([
+      { name: 'пятидневка + пт 7 час', from: '2026-11-01', to: '2026-11-18' },
+      { name: '5дн +2суб 10 час', from: '2026-11-19', to: '2026-11-30' },
+    ]);
   });
 });

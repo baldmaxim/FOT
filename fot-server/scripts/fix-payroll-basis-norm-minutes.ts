@@ -25,6 +25,9 @@ const hours = (minutes: number | null): string => (minutes === null ? '—' : `$
 const days = (value: number | null): string => (value === null ? '—' : `${value} дн.`);
 
 const main = async (): Promise<void> => {
+  // Незнакомый аргумент (опечатка, «--employees 15748» через пробел) — ошибка: молча шёл бы прогон по всем.
+  const unknown = process.argv.slice(2).filter(arg => arg !== '--apply' && arg !== '--calendar' && !arg.startsWith('--employees='));
+  if (unknown.length > 0) throw new Error(`незнакомые аргументы: ${unknown.join(' ')}`);
   const apply = process.argv.includes('--apply');
   const mode = process.argv.includes('--calendar') ? 'calendar' : 'schedule';
   const employeesArg = process.argv.find(arg => arg.startsWith('--employees='));

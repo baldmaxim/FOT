@@ -97,12 +97,16 @@ export interface IPayslipOptions {
 }
 
 /**
- * Графики сотрудника по всем дням месяца — те же, по которым считается норма (назначение или по умолчанию). Общие с
- * расчётным листом ЛК (employee-payslip.service).
+ * Графики сотрудника по всем дням месяца — те же, по которым считается норма (назначение или по умолчанию; дни месяца
+ * до приёма — графиком дня приёма, withHireDaySchedule). Общие с расчётным листом ЛК (employee-payslip.service).
  */
 export const loadPayslipSchedules = async (employeeId: number, month: string): Promise<IPayslipSchedule[]> => {
-  const schedules = await resolveSchedulesForPeriod([{ id: employeeId }], `${month}-01`, lastDayOfMonth(month));
-  return groupPayslipSchedules([...(schedules.get(employeeId) ?? new Map()).entries()].sort(([a], [b]) => a.localeCompare(b)));
+  const [schedules, employee] = await Promise.all([
+    resolveSchedulesForPeriod([{ id: employeeId }], `${month}-01`, lastDayOfMonth(month)),
+    queryOne<{ hire_date: string | null }>('SELECT hire_date::text AS hire_date FROM employees WHERE id = $1', [employeeId]),
+  ]);
+  const byDate = withHireDaySchedule(schedules.get(employeeId), month, employee?.hire_date ?? null) ?? new Map();
+  return groupPayslipSchedules([...byDate.entries()].sort(([a], [b]) => a.localeCompare(b)));
 };
 
 const pad2 = (value: number): string => String(value).padStart(2, '0');
