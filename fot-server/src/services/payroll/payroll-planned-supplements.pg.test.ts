@@ -157,7 +157,7 @@ describe.skipIf(!PG_URL)('плановая доплата на PostgreSQL', () =
     await pg.pool!.query(`
       DROP TABLE IF EXISTS payroll_fss_payments, payroll_1c_payout_imports, payroll_1c_payout_lines, payroll_1c_payout_documents,
         employee_hr_profiles, employee_assignments, employee_dismissal_events, skud_daily_summary, attendance_adjustments,
-        employee_dormitory_stays, payroll_compensation_stops, payroll_rate_values, payroll_rates,
+        employee_dormitory_stays, payroll_compensation_stops, payroll_one_time_supplements, payroll_rate_values, payroll_rates,
         payroll_paid_amounts, payroll_planned_supplements, payroll_settings, payroll_item_types,
         payroll_compensation_terms, payroll_employee_deductions, payroll_deduction_kinds, employee_schedule_assignments, work_schedules, positions,
         user_profiles, employees, org_departments CASCADE;
@@ -233,6 +233,9 @@ describe.skipIf(!PG_URL)('плановая доплата на PostgreSQL', () =
     // Проезд (324): ставка за месяц и «Без проезда» — список читает их у строк порции.
     await pg.pool!.query(`CREATE TABLE payroll_compensation_stops (
       employee_id integer NOT NULL, date_from date NOT NULL, date_to date)`);
+    // Разовые доплаты (315) — пустые: уволенный с разовой в месяце виден в «Расчётах» (миграция 396), здесь их нет.
+    await pg.pool!.query(`CREATE TABLE payroll_one_time_supplements (
+      employee_id integer NOT NULL, month date NOT NULL)`);
     await pg.pool!.query(migration('306_payroll_rates.sql'));
     await pg.pool!.query(migration('313_payroll_rate_code.sql'));
     await pg.pool!.query(migration('324_payroll_rate_values.sql'));
