@@ -515,6 +515,31 @@ describe('основа расчёта: согласованная «УУ» в с
     expect(checks).toEqual([{ employee_id: 71, work_date: '2026-11-07', status: 'remote', in_quota: false }]);
   });
 
+  it('студент (08.12.2026): выход вне квоты тоже в рабочих днях — сверка квоты не помечает подачи зря', async () => {
+    const studentQuota = new Map(novemberDates.map(date => [
+      date, { ...fiveTwo, name: 'Для студентов (8оч)', expected_saturdays_per_month: 1 },
+    ]));
+    schedules.resolveSchedulesForPeriod.mockResolvedValue(new Map([[71, studentQuota]]));
+    remote.loadApprovedRemoteDays.mockResolvedValue(new Set());
+    monthExport.mockResolvedValue({ dataMap: new Map([[71, new Map([
+      ['2026-11-07', { status: 'manual', hours: 5, hoursOverridden: true }],
+      ['2026-11-14', { status: 'manual', hours: 3, hoursOverridden: true }],
+      ['2026-11-21', { status: 'manual', hours: 4, hoursOverridden: true }],
+    ])]]) });
+    const checks: IQuotaDayCheck[] = [];
+    const exec = { query: async () => ({ rows: [{ id: 71, employment_status: 'active' }] }) } as unknown as DbExecutor;
+    const [second] = await buildBasisDraftsForDays(exec, {
+      start_date: '2026-11-16', end_date: '2026-11-30',
+      employees: [{ employee_id: 71, days: { '2026-11-21': day('manual', 4, true) } }],
+    }, { closedApproval: true, otherQuotaDays: checks });
+    expect(second.workdayDates).toEqual(['2026-11-21']);
+    expect(second.dayoffDates).toEqual([]);
+    expect(checks).toEqual([
+      { employee_id: 71, work_date: '2026-11-07', status: 'manual', in_quota: true },
+      { employee_id: 71, work_date: '2026-11-14', status: 'manual', in_quota: true },
+    ]);
+  });
+
   it('сборка основы спрашивает согласованные «УУ» только у графиков с квотой и только с октября', async () => {
     remote.loadApprovedRemoteDays.mockClear();
     schedules.resolveSchedulesForPeriod.mockImplementation(async () => new Map([

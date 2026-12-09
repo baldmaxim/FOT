@@ -139,6 +139,13 @@ describe('правка шаблона', () => {
     expect(scheduleHoursChanged(base, { ...base, day_overrides: { 5: { work_hours: 8 } } })).toBe(true);
   });
 
+  it('оплата часами месяца (08.12.2026): название «в студента» и обратно — смена часов, внутри студенческих — нет', () => {
+    const student = { name: 'Для студентов (8оч)', work_days: [1, 2, 3, 4, 5] };
+    expect(scheduleHoursChanged(student, { ...student, name: 'Офис 4 ч' })).toBe(true);
+    expect(scheduleHoursChanged({ ...student, name: 'Офис 4 ч' }, student)).toBe(true);
+    expect(scheduleHoursChanged(student, { ...student, name: 'Студент (Бузаров) Временный' })).toBe(false);
+  });
+
   it('кому шаблон назначен: сотрудники с назначением с порога; шаблон по умолчанию — все', async () => {
     expect(await employeesUsingScheduleTemplate(makeExec([], { is_default: false, employee_ids: [1418, '104'] }).exec, 's-1'))
       .toEqual([1418, 104]);

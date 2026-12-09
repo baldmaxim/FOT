@@ -49,11 +49,11 @@ const fiveTwo: IResolvedSchedule = {
   source: 'employee',
 };
 
-// Студенческий график по 3 ч (как «Студент (Бузаров) Временный»): «Единый 1С» ставит полный день 8 ч, оплата — смена.
-const student: IResolvedSchedule = {
+// Короткая смена 3 ч: СКУД сверх смены срезается до неё.
+const shortShift: IResolvedSchedule = {
   ...fiveTwo,
-  schedule_id: 'sched-student',
-  name: 'Студент (Бузаров) Временный',
+  schedule_id: 'sched-3h',
+  name: 'Офис 3 ч',
   schedule_type: 'shift',
   work_end: '12:00:00',
   work_hours: 3,
@@ -113,7 +113,7 @@ describe('attachTimesheetPaidHours', () => {
       entry(1, '2026-11-06', 'work', 2.02),
       entry(2, '2026-11-02', 'work', 9.5),
       entry(2, '2026-11-06', 'work', 7.6),
-    ], new Map([[1, monthOf(student)], [2, monthOf(fiveTwo)]]));
+    ], new Map([[1, monthOf(shortShift)], [2, monthOf(fiveTwo)]]));
     expect(paid.get('1|2026-11-05')).toBe(3);
     expect(paid.get('1|2026-11-06')).toBe(2);
     expect(paid.get('2|2026-11-02')).toBe(8);
@@ -125,7 +125,7 @@ describe('attachTimesheetPaidHours', () => {
       entry(1, '2026-11-07', 'work', 8.04, { approval_status: 'approved', is_correction: true }),
       entry(1, '2026-11-08', 'work', 5),
       entry(2, '2026-11-07', 'work', 5.4, { approval_status: 'auto_approved', is_correction: true }),
-    ], new Map([[1, monthOf(student)], [2, monthOf(fiveTwo)]]));
+    ], new Map([[1, monthOf(shortShift)], [2, monthOf(fiveTwo)]]));
     expect(paid.get('1|2026-11-07')).toBe(3);
     expect(paid.get('1|2026-11-08')).toBe(0);
     expect(paid.get('2|2026-11-07')).toBe(5);
@@ -158,7 +158,7 @@ describe('attachTimesheetPaidHours', () => {
   it('правка часов — как внесена, до целого часа', () => {
     const paid = attach([
       entry(1, '2026-11-10', 'manual', 8.72, { is_correction: true, hours_overridden: true, approval_status: 'approved' }),
-    ], new Map([[1, monthOf(student)]]));
+    ], new Map([[1, monthOf(shortShift)]]));
     expect(paid.get('1|2026-11-10')).toBe(9);
   });
 
@@ -235,16 +235,16 @@ describe('attachTimesheetPaidHours', () => {
     expect([second.paid_hours, second.schedule_quota_day]).toEqual([3, 6]);
   });
 
-  it('Потапов, ноябрь: 7 дней графика и 13 согласованных выходов по 3 ч — 60 ч вместо 96 по СКУД', () => {
+  it('Потапов, ноябрь: студенту — целые часы каждого дня, 96 ч (08.12.2026); тот же табель на графике 3 ч — 60 ч', () => {
     const scheduled = ['05', '12', '13', '16', '17', '24', '30'];
     const scheduledHours = [3.08, 4.01, 3.01, 3, 5.01, 9.22, 4.09];
     const exits = ['02', '03', '06', '09', '10', '11', '18', '19', '20', '23', '25', '26', '27'];
     const exitHours = [5.01, 4.01, 4.03, 6.02, 9.01, 4.03, 4, 4.01, 3.01, 6.03, 8.04, 5.03, 3.02];
     // График «Студент (Бузаров)» цикличный; здесь рабочие дни — ровно дни графика из табеля.
     const workDates = new Set([...scheduled, '07', '14', '15', '21', '22', '29'].map(day => `2026-11-${day}`));
-    const cyclic = new Map(novemberDates.map(date => [date, workDates.has(date)
-      ? { ...student, work_days: [1, 2, 3, 4, 5, 6, 7] }
-      : { ...student, work_days: [] }]));
+    const cyclicOf = (schedule: IResolvedSchedule): Map<string, IResolvedSchedule> => new Map(novemberDates.map(date => [
+      date, { ...schedule, work_days: workDates.has(date) ? [1, 2, 3, 4, 5, 6, 7] : [] },
+    ]));
     const entries = [
       ...scheduled.map((day, i) => entry(2533, `2026-11-${day}`, 'work', scheduledHours[i])),
       ...exits.map((day, i) => entry(2533, `2026-11-${day}`, 'work', exitHours[i], {
@@ -252,10 +252,18 @@ describe('attachTimesheetPaidHours', () => {
       })),
       ...['07', '14', '15', '21', '22', '29'].map(day => entry(2533, `2026-11-${day}`, 'absent', 0)),
     ];
-    const paid = attach(entries, new Map([[2533, cyclic]]));
-    const total = [...paid.values()].reduce<number>((sum, hours) => sum + (hours ?? 0), 0);
-    expect(total).toBe(60);
-    expect(paid.get('2533|2026-11-25')).toBe(3);
-    expect(paid.get('2533|2026-11-24')).toBe(3);
+    const total = (paid: Map<string, number | null | undefined>): number => (
+      [...paid.values()].reduce<number>((sum, hours) => sum + (hours ?? 0), 0)
+    );
+    // Студенту в зачёт идёт месяц: «Часы» — сумма по дням, план графика расчёт применяет сам.
+    const student = { ...shortShift, name: 'Студент (Бузаров) Временный' };
+    const studentPaid = attach(entries.map(item => ({ ...item })), new Map([[2533, cyclicOf(student)]]));
+    expect(total(studentPaid)).toBe(96);
+    expect(studentPaid.get('2533|2026-11-25')).toBe(8);
+    expect(studentPaid.get('2533|2026-11-24')).toBe(9);
+    const capped = attach(entries.map(item => ({ ...item })), new Map([[2533, cyclicOf(shortShift)]]));
+    expect(total(capped)).toBe(60);
+    expect(capped.get('2533|2026-11-25')).toBe(3);
+    expect(capped.get('2533|2026-11-24')).toBe(3);
   });
 });

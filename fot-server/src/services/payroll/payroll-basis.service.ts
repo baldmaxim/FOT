@@ -30,6 +30,10 @@
  * 03.11.2026): те же целые часы, что «Единый 1С», но не больше смены по графику; правка часов — как есть. Подробно —
  * paidHoursOfDay. Заполняются у всех: почасовую ставку могут назначить задним числом.
  *
+ * Студенческий график с ноября 2026 (решения пользователя 08.12.2026, student-pay-schedule.ts): часы дня — целые часы
+ * факта без среза до смены, переработки нет, выход в выходной — рабочий день оклада: в зачёт идут часы месяца, сверх
+ * нормы не оплачиваются.
+ *
  * Запись — под SAVEPOINT: сбой основы не мешает закрыть табель и отдать его в 1С (основы нет — месяц
  * «Табель не закрыт»). Строки неизменяемы: новая revision — только при другом basis_hash.
  */
@@ -55,6 +59,7 @@ import { loadApprovedRemoteDays } from './approved-remote-days.js';
 import { allocateMonthQuota, exportedBasisHours, loadMonthQuotaDays, markOtherApprovalsWithChangedQuota, type IQuotaDayCheck } from './payroll-weekend-quota.js';
 import { isSalaryByHoursMonth, isScheduleRecalcMonth } from './payroll-salary-hours.js';
 import { scheduleMonthNorm, toNormPlan, withHireDaySchedule, type IPayrollNormPlan } from './schedule-month-norm.js';
+import { isStudentPayDate } from './student-pay-schedule.js';
 
 export type PayrollAbsenceStatus = 'vacation' | 'sick' | 'educational_leave' | 'unpaid';
 
@@ -139,12 +144,16 @@ export interface IClassifyBasisInput {
  * - Без правки и без графика — null: ограничить часы нечем, это неполный расчёт, а не весь СКУД и не ноль.
  * - «УУ» без правки и день без часов (учебный, работа на больничном) — смена по графику.
  * - Остальное — часы «Единого 1С», не больше смены: у выхода в выходной норма дня 0, и 1С срезала бы его не по графику.
+ *   Студенческий график с ноября 2026 (student-pay-schedule.ts) — целые часы факта без среза: в зачёт идёт месяц.
  */
 const paidHoursOfDay = (input: {
   status: string;
   overridden: boolean;
   exportedHours: number;
   correctedHours: number;
+  /** Целые часы факта без среза до нормы дня; берутся только у студенческого графика. */
+  factHours: number;
+  studentPay: boolean;
   schedule: IResolvedSchedule | undefined;
   date: Date;
   calendar: IProductionCalendarMonth | null;
@@ -153,6 +162,7 @@ const paidHoursOfDay = (input: {
   if (!input.schedule) return null;
   const shift = Math.round(getCorrectionCapHours(input.schedule, input.date, input.calendar));
   if (input.status === 'remote' || input.exportedHours <= 0) return shift > 0 ? shift : null;
+  if (input.studentPay) return input.factHours;
   return shift > 0 ? Math.min(input.exportedHours, shift) : input.exportedHours;
 };
 
@@ -186,12 +196,16 @@ export const classifyBasisDays = (input: IClassifyBasisInput, quota = allocateMo
     const overtimeHours = day.status === 'remote' && day.hours_overridden && hours > 0.001
       ? compute1CDayHours(hours, dayNorm, preHoliday, isStudentSchedule(schedule), true)
       : exportedHours;
+    // Студенту в зачёт идут часы месяца: часы дня без среза, без переработки (student-pay-schedule.ts).
+    const studentPay = isStudentPayDate(schedule, input.month);
     const recordPaidMinutes = (): void => {
       const paidHours = paidHoursOfDay({
         status: day.status,
         overridden: Boolean(day.hours_overridden),
         exportedHours,
         correctedHours: overtimeHours,
+        factHours: compute1CDayHours(hours, dayNorm, preHoliday, false, true),
+        studentPay,
         schedule,
         date: dateObj,
         calendar: input.calendar,
@@ -205,12 +219,13 @@ export const classifyBasisDays = (input: IClassifyBasisInput, quota = allocateMo
       // Порог — не ниже 8 ч: короткая пятница графика (7 ч) и предпраздничный день с правкой 8 ч — не переработка.
       const overtimeFrom = Math.max(Math.round(dayNorm), CALENDAR_DAY_HOURS);
       const extra = overtimeHours - overtimeFrom;
-      if (schedule && day.hours_overridden && extra > 0) overtimeMinutes[date] = extra * 60;
+      if (schedule && day.hours_overridden && extra > 0 && !studentPay) overtimeMinutes[date] = extra * 60;
     } else if (input.plannedWeekendDays.has(`${input.employeeId}|${date}`) || quota.has(date)) {
       workdayDates.push(date);
       recordPaidMinutes();
     } else if (DAYOFF_WORK_STATUSES.has(day.status) && hours > 0.001) {
-      dayoffDates.push(date);
+      // Выход студента — в рабочие дни: добирает норму с буднями, остаток «Переработкой» не оплачивается.
+      (studentPay ? workdayDates : dayoffDates).push(date);
       recordPaidMinutes();
     }
   }
@@ -422,8 +437,10 @@ export const buildBasisDraftsForDays = async (
           if (!(day.hours > 0) && !(day.status === 'remote' && approvedRemoteDays.has(`${employeeId}|${date}`))) continue;
           const schedule = employeeSchedules?.get(date);
           if (!schedule || isWorkingDay(schedule, new Date(date + 'T12:00:00'), calendar)) continue;
+          // in_quota — лежит ли выход в рабочих днях основы; у студента лежит всегда (classifyBasisDays).
           options.otherQuotaDays.push({ employee_id: employeeId, work_date: date, status: day.status,
-            in_quota: quota.has(date) || plannedWeekendDays.has(`${employeeId}|${date}`) });
+            in_quota: quota.has(date) || plannedWeekendDays.has(`${employeeId}|${date}`)
+              || isStudentPayDate(schedule, month) });
         }
       }
       // Норма — за весь месяц по графику сотрудника: дни до приёма — графиком дня приёма, а не по умолчанию.

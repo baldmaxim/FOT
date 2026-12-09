@@ -188,7 +188,7 @@ describe.skipIf(!PG_URL)('пересборка закрытых подач по�
   });
 
   it('смена графика в конце месяца пересчитывает норму обеих половин; повтор не плодит основу и редакцию 1С', async () => {
-    await q(`CREATE TEMP TABLE employees (id int, tab_number text, employment_status text, dismissal_date date, excluded_from_timesheet_date date);
+    await q(`CREATE TEMP TABLE employees (id int, tab_number text, employment_status text, hire_date date, dismissal_date date, excluded_from_timesheet_date date);
       CREATE TEMP TABLE work_schedules (id int, name text, work_hours int, work_days int[], is_default boolean);
       CREATE TEMP TABLE employee_schedule_assignments (employee_id int, schedule_id int, effective_from date, effective_to date, anchor_date date);
       CREATE TEMP TABLE production_calendar (year int, month int, norm_days int, norm_hours int, holidays date[], mandatory_holidays date[], pre_holidays date[]);

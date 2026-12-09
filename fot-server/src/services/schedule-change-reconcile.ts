@@ -14,6 +14,7 @@
  */
 import type { DbExecutor } from '../config/postgres.js';
 import { SCHEDULE_RECALC_FROM } from './payroll/payroll-salary-hours.js';
+import { isStudentPaySchedule } from './payroll/student-pay-schedule.js';
 import { isStudentSchedule } from './timesheet-excel.service.js';
 import { markVersionDirtyForOperatorRebuild } from './timesheet-version-maintenance.js';
 import { lockScheduleMonthsForChange } from './timesheet-lock.service.js';
@@ -158,7 +159,10 @@ export const employeesUsingScheduleTemplate = async (
   return (row.employee_ids ?? []).map(Number);
 };
 
-/** Настройки шаблона, влияющие на часы. Студенческий график дополнительно определяется по названию. */
+/**
+ * Настройки шаблона, влияющие на часы. Студенческий график дополнительно определяется по названию — дважды: Т-13
+ * выгрузки 1С («(студент», isStudentSchedule) и оплата часами месяца («студент», isStudentPaySchedule).
+ */
 export const SCHEDULE_HOURS_FIELDS = [
   'schedule_type',
   'work_start',
@@ -184,5 +188,10 @@ export const SCHEDULE_HOURS_FIELDS = [
 export const scheduleHoursChanged = (
   before: Readonly<Record<string, unknown>>,
   after: Readonly<Record<string, unknown>>,
-): boolean => isStudentSchedule({ name: String(before.name ?? '') }) !== isStudentSchedule({ name: String(after.name ?? '') })
-  || SCHEDULE_HOURS_FIELDS.some(field => JSON.stringify(before[field] ?? null) !== JSON.stringify(after[field] ?? null));
+): boolean => {
+  const nameBefore = { name: String(before.name ?? '') };
+  const nameAfter = { name: String(after.name ?? '') };
+  return isStudentSchedule(nameBefore) !== isStudentSchedule(nameAfter)
+    || isStudentPaySchedule(nameBefore) !== isStudentPaySchedule(nameAfter)
+    || SCHEDULE_HOURS_FIELDS.some(field => JSON.stringify(before[field] ?? null) !== JSON.stringify(after[field] ?? null));
+};
