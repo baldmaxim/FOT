@@ -54,6 +54,7 @@ import {
   loadMonthBasisSources,
   type ICalcMonthBasis,
   type IClosedMonthBasis,
+  type IMonthBasisSource,
   type MonthBasisNotClosedReason,
 } from './payroll-month-basis.service.js';
 import {
@@ -428,6 +429,11 @@ export interface IPayoutOptions {
    * пустые данные, а уходит выше. Экраны флаг не передают — их поведение прежнее.
    */
   strictSources?: boolean;
+  /**
+   * Основы подач вместо сохранённых — только отчёт «было → станет» пересборки (scripts/report-rebuild-payroll.ts):
+   * у сотрудника из карты его основы месяца берутся из неё, у остальных — сохранённые. Экраны флаг не передают.
+   */
+  basisSources?: ReadonlyMap<number, readonly IMonthBasisSource[]>;
 }
 
 /**
@@ -463,10 +469,13 @@ const computePayouts = async (
 
   // Условия — до живого табеля и проверки бригад: дни бригады, покрытые окладом, оплачивает оклад по табелю, а не доля
   // (payroll-terms-coverage).
-  const [sources, termsByEmployee] = await Promise.all([
+  const [storedSources, termsByEmployee] = await Promise.all([
     loadMonthBasisSources([...periods.keys()], month),
     getTermsForPeriod([...periods.keys()], monthStart, monthEnd),
   ]);
+  const sources: ReadonlyMap<number, readonly IMonthBasisSource[]> = options.basisSources
+    ? new Map([...storedSources, ...options.basisSources])
+    : storedSources;
   const termsOf = (employeeId: number): IPayrollTerms[] => termsByEmployee.get(employeeId) ?? [];
   // Оклад — покрытие дней бригады (почасовая ставка их не забирает).
   const salaryOf = (employeeId: number): IPayrollTerms[] => salaryTerms(termsOf(employeeId));
@@ -722,6 +731,18 @@ export const getLiveCounterPayouts = (
   metrics?: IPayoutMetrics,
 ): Promise<Map<number, PayrollCalcWithPreliminary>> => computePayouts(
   employeeIds, month, null, metrics, true, { fixBrigades: false, withHoursByDay: true, withDayDates: true },
+);
+
+/**
+ * Отчёт «было → станет» пересборки закрытых подач: тот же расчёт, что счётчик и «Расчёты» (без пользователя и без
+ * записи), но основы сотрудников из basisSources — черновики пересборки (buildPayrollBasisDrafts), а не сохранённые.
+ */
+export const getRebuildPreviewPayouts = (
+  employeeIds: readonly number[],
+  month: string,
+  basisSources: ReadonlyMap<number, readonly IMonthBasisSource[]>,
+): Promise<Map<number, PayrollCalcWithPreliminary>> => computePayouts(
+  employeeIds, month, null, undefined, true, { fixBrigades: false, withDayDates: true, basisSources },
 );
 
 /**

@@ -49,8 +49,10 @@ vi.mock('./payroll-staff-category.js', () => ({
 }));
 
 import {
-  getLiveCounterPayouts, getPayoutForEmployees, getPreliminaryPayoutForEmployees, previewBrigadePayouts,
+  getLiveCounterPayouts, getPayoutForEmployees, getPreliminaryPayoutForEmployees, getRebuildPreviewPayouts,
+  previewBrigadePayouts,
 } from './payroll-calc.service.js';
+import type { IMonthBasisSource } from './payroll-month-basis.service.js';
 
 const req = { user: { id: 'user-1' } } as unknown as AuthenticatedRequest;
 const BRIGADE = 'brigade-1';
@@ -161,6 +163,18 @@ describe('«К выплате (ФОТ)» с прежними условиями 
         { kind: 'one_time', amount: '5000.00', reason: 'Премия' },
       ],
     });
+  });
+
+  it('отчёт пересборки: основы из карты вместо сохранённых, остальное — то же; без карты — сохранённые', async () => {
+    const draft = source({
+      departmentId: 'office', isBrigade: false, overtimeMinutes: {}, workdayDates: septemberWeekdays.slice(0, 11),
+    }) as unknown as IMonthBasisSource;
+
+    const preview = (await getRebuildPreviewPayouts([8], '2026-09', new Map([[8, [draft]]]))).get(8);
+    const stored = (await getLiveCounterPayouts([8], '2026-09')).get(8);
+
+    expect(preview).toMatchObject({ state: 'closed', net: '108000.00', worked_days: { workday: 11, dayoff: 0 } });
+    expect(stored).toMatchObject({ state: 'closed', net: '208000.00', worked_days: { workday: 22, dayoff: 0 } });
   });
 });
 
