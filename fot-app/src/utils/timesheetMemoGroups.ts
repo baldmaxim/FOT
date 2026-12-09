@@ -2,8 +2,9 @@ import { APPROVAL_STATUS_LABELS, type ITimesheetMemoGroup } from '../services/ti
 import { formatTimesheetRangeLabel } from './timesheetApprovalPeriod';
 
 /**
- * Блок «Служебки» и окно дня берут одни группы: служебки отдела относятся ко всему табелю, личный
- * табель руководителя — к его сотрудникам. Одна выборка — одинаковые файлы в блоке и в окне.
+ * Кнопка «Служебки · N» табеля: служебки отдела относятся ко всему табелю, личный табель руководителя — к его
+ * сотрудникам. В окне дня служебок нет (решение 09.12.2026): служебка прикреплена к подаче за период, кого и какие
+ * дни она касается — программа не знает, и в окне дня она показывалась каждому сотруднику подачи в каждый день.
  */
 
 /** Группы табеля: подачи отдела и личные табели, где есть хотя бы один сотрудник из строк табеля. */
@@ -13,22 +14,6 @@ export const filterMemoGroupsForTable = (
 ): ITimesheetMemoGroup[] => groups.filter(group => (
   group.files.length > 0
   && (group.kind === 'department' || (group.employee_ids ?? []).some(id => employeeIds.has(id)))
-));
-
-/**
- * Группы окна дня: личные табели руководителей этого сотрудника, чей период включает день. Служебки
- * отдела относятся ко всему табелю — они в кнопке «Служебки», а не в каждом дне каждого человека.
- */
-export const memoGroupsForDay = (
-  groups: readonly ITimesheetMemoGroup[],
-  employeeId: number,
-  workDate: string,
-): ITimesheetMemoGroup[] => groups.filter(group => (
-  group.kind === 'personal'
-  && group.files.length > 0
-  && workDate >= group.start_date
-  && workDate <= group.end_date
-  && (group.employee_ids ?? []).includes(employeeId)
 ));
 
 export const countMemoFiles = (groups: readonly ITimesheetMemoGroup[]): number => (

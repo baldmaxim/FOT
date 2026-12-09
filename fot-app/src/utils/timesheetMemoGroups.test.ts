@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { IApprovalAttachment, ITimesheetMemoGroup } from '../services/timesheetApprovalService';
-import { countMemoFiles, filterMemoGroupsForTable, formatMemoGroupTitle, memoGroupsForDay } from './timesheetMemoGroups';
+import { countMemoFiles, filterMemoGroupsForTable, formatMemoGroupTitle } from './timesheetMemoGroups';
 
 const file = (id: number): IApprovalAttachment => ({
   document_id: id, file_name: `${id}.pdf`, file_size: 1, mime_type: 'application/pdf', r2_key: 'k',
@@ -34,28 +34,6 @@ describe('filterMemoGroupsForTable', () => {
 
   it('группы без файлов не показываются', () => {
     expect(filterMemoGroupsForTable([group({ files: [] })], new Set([1697]))).toEqual([]);
-  });
-});
-
-describe('memoGroupsForDay', () => {
-  it('Спичак 21.11: служебки второй половины личного табеля, без первой; служебки отдела — не в окне дня', () => {
-    expect(memoGroupsForDay(NOV, 1697, '2026-11-21').map(g => g.approval_id)).toEqual([3013]);
-  });
-
-  it('Спичак 07.11: первая половина; сотрудник не из табеля руководителя — пусто', () => {
-    expect(memoGroupsForDay(NOV, 1697, '2026-11-07').map(g => g.approval_id)).toEqual([2888]);
-    expect(memoGroupsForDay(NOV, 46, '2026-11-07')).toEqual([]);
-  });
-
-  it('день вне периода — пусто', () => {
-    expect(memoGroupsForDay(NOV, 1697, '2026-12-01')).toEqual([]);
-  });
-
-  it('окно дня ⊆ блок табеля: те же группы, те же файлы', () => {
-    const table = filterMemoGroupsForTable(NOV, new Set([1697]));
-    for (const day of ['2026-11-07', '2026-11-21']) {
-      for (const g of memoGroupsForDay(NOV, 1697, day)) expect(table).toContain(g);
-    }
   });
 });
 

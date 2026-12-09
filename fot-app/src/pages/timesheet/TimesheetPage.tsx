@@ -46,7 +46,7 @@ import { sortTimesheetRows } from '../../utils/timesheetRowOrder';
 import { TimesheetApprovalBar } from '../../components/timesheet/TimesheetApprovalBar';
 import { TimesheetMemosButton } from '../../components/timesheet/TimesheetMemosButton';
 import { useTimesheetMemoGroups } from '../../hooks/useTimesheetMemoGroups';
-import { filterMemoGroupsForTable, memoGroupsForDay } from '../../utils/timesheetMemoGroups';
+import { filterMemoGroupsForTable } from '../../utils/timesheetMemoGroups';
 import { TimesheetReviewControl } from '../../components/timesheet/TimesheetReviewControl';
 import { STATUS_COLORS, STATUS_ICONS } from '../../components/timesheet/timesheetApprovalStatus';
 import type {
@@ -3262,7 +3262,6 @@ export const TimesheetPage: FC = () => {
             // с правкой табеля (у сотрудника «только просмотр» — нет). Сервер гардит так же.
             showDayFiles={canManageAsHrAdmin('/timesheet-hr')
               || (isTimekeeperRole && canEditPage('/timesheet') && !modalViewOnly)}
-            dayMemoGroups={modalEmployee ? memoGroupsForDay(tableMemoGroups, modalEmployee.id, modalDayIso) : undefined}
             viewOnly={modalViewOnly}
             onDelete={
               modalViewOnly ? undefined
