@@ -19,6 +19,10 @@ interface IAttachmentListProps {
   deletingId?: number | null;
   /** Разбивать на блоки «Руководитель»/«Сотрудники» по is_submitter_file. По умолчанию true. */
   grouped?: boolean;
+  /** Подпись «Период: …» у файла (служебка другой подачи периода); null — без подписи. */
+  periodLabel?: (att: IApprovalAttachment) => string | null;
+  /** Имя файла переносится целиком, а не обрезается: у служебок даты — в конце имени. */
+  wrapNames?: boolean;
 }
 
 const subjectLabel = (att: IApprovalAttachment): string | null => {
@@ -42,7 +46,9 @@ const AttachmentRow: FC<{
   onDelete?: (documentId: number) => void;
   canDelete: boolean;
   deleting: boolean;
-}> = ({ att, index, onPreview, onDelete, canDelete, deleting }) => {
+  period: string | null;
+  wrapName: boolean;
+}> = ({ att, index, onPreview, onDelete, canDelete, deleting, period, wrapName }) => {
   const subject = subjectLabel(att);
   const showUploader =
     !!att.uploaded_by_name && (!subject || (att.employees?.length ?? 0) > 1 || att.uploaded_by_name !== att.employee_name);
@@ -54,7 +60,9 @@ const AttachmentRow: FC<{
       <div className={styles.info}>
         <div className={styles.topLine}>
           {att.reason_label && <span className={styles.badge}>{att.reason_label}</span>}
-          <span className={styles.name} title={att.file_name}>{displayFileName(att.file_name)}</span>
+          <span className={wrapName ? `${styles.name} ${styles.nameWrap}` : styles.name} title={att.file_name}>
+            {displayFileName(att.file_name)}
+          </span>
           <span className={styles.size}>{formatFileSize(att.file_size)}</span>
         </div>
         {(subject || dates) && (
@@ -67,6 +75,12 @@ const AttachmentRow: FC<{
             )}
             {subject && dates && <span className={styles.dot}>·</span>}
             {dates && <span className={styles.dates}>{dates}</span>}
+          </div>
+        )}
+        {period && (
+          <div className={styles.metaLine}>
+            <span className={styles.metaKey}>Период:</span>
+            <span className={styles.metaVal}>{period}</span>
           </div>
         )}
         {showUploader && (
@@ -108,6 +122,8 @@ export const AttachmentList: FC<IAttachmentListProps> = ({
   canDelete,
   deletingId = null,
   grouped = true,
+  periodLabel,
+  wrapNames = false,
 }) => {
   const [preview, setPreview] = useState<IApprovalAttachment | null>(null);
   const [openSubmitter, setOpenSubmitter] = useState(true);
@@ -129,6 +145,8 @@ export const AttachmentList: FC<IAttachmentListProps> = ({
       onDelete={onDelete}
       canDelete={Boolean(canDelete?.(att))}
       deleting={deletingId === att.document_id}
+      period={periodLabel?.(att) ?? null}
+      wrapName={wrapNames}
     />
   );
 

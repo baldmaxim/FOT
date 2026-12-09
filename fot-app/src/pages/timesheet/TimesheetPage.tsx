@@ -44,6 +44,9 @@ import { decideModalRefresh, pickModalDayData } from '../../utils/timesheetModal
 import { canUseBulkCorrections } from '../../utils/timesheetBulkAccess';
 import { sortTimesheetRows } from '../../utils/timesheetRowOrder';
 import { TimesheetApprovalBar } from '../../components/timesheet/TimesheetApprovalBar';
+import { TimesheetMemosButton } from '../../components/timesheet/TimesheetMemosButton';
+import { useTimesheetMemoGroups } from '../../hooks/useTimesheetMemoGroups';
+import { filterMemoGroupsForTable, memoGroupsForDay } from '../../utils/timesheetMemoGroups';
 import { TimesheetReviewControl } from '../../components/timesheet/TimesheetReviewControl';
 import { STATUS_COLORS, STATUS_ICONS } from '../../components/timesheet/timesheetApprovalStatus';
 import type {
@@ -678,6 +681,24 @@ export const TimesheetPage: FC = () => {
       periodEnd: rangeEnd,
     });
   }, [deferredTimesheetData, isEmployeeMode, employeeModeData, activeGridDeptId, rangeEnd]);
+
+  // «Служебки» (админ, кадровый админ): служебки подач отдела и личных табелей руководителей за период,
+  // черновики включительно. Сервер пускает только при глобальном скоупе, иначе 403 — блока нет.
+  // Админ компании (список корней) — без блока: сервер ответил бы 403, чужие личные табели ему не видны.
+  // Не-админу профиль отдаёт roots: [] всегда, его глобальный скоуп — all_departments_scope внутри canManageAsHrAdmin.
+  const canSeeMemoGroups = canManageAsHrAdmin('/timesheet-hr')
+    && (!profile?.is_admin || profile.company_scope?.roots === 'all');
+  const memoGroupsQuery = useTimesheetMemoGroups(
+    approvalBarDeptId,
+    rangeStart,
+    rangeEnd,
+    canSeeMemoGroups && approvalSubmissionMode === 'department' && !isEmployeeMode && !isViewOnlyGrid,
+  );
+  const tableMemoGroups = useMemo(
+    () => filterMemoGroupsForTable(memoGroupsQuery.data ?? [], new Set(employees.map(e => e.id))),
+    [memoGroupsQuery.data, employees],
+  );
+  const memosButton = tableMemoGroups.length > 0 ? <TimesheetMemosButton groups={tableMemoGroups} /> : null;
   const canBulkEdit = canUseBulkCorrections({
     canWriteActiveDept,
     canEditTimesheet,
@@ -2791,6 +2812,9 @@ export const TimesheetPage: FC = () => {
                 />
               </div>
             )}
+            {mobileApprovalVisible && !isAssignedMode && !isEmployeeMode && !isViewOnlyGrid && memosButton && (
+              <div className="ts-mobile-approval-panel">{memosButton}</div>
+            )}
           </section>
         ) : (
           <section className="ts-top-panel">
@@ -2824,6 +2848,7 @@ export const TimesheetPage: FC = () => {
                     submitProblems={submitProblems}
                   />
                 )}
+                {!isEmployeeMode && !isViewOnlyGrid && memosButton}
               </div>
             </div>
 
@@ -3237,6 +3262,7 @@ export const TimesheetPage: FC = () => {
             // с правкой табеля (у сотрудника «только просмотр» — нет). Сервер гардит так же.
             showDayFiles={canManageAsHrAdmin('/timesheet-hr')
               || (isTimekeeperRole && canEditPage('/timesheet') && !modalViewOnly)}
+            dayMemoGroups={modalEmployee ? memoGroupsForDay(tableMemoGroups, modalEmployee.id, modalDayIso) : undefined}
             viewOnly={modalViewOnly}
             onDelete={
               modalViewOnly ? undefined

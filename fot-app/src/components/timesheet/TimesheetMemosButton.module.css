@@ -1,0 +1,45 @@
+.wrap {
+  position: relative;
+  display: inline-flex;
+  align-self: flex-start;
+}
+
+/* Телефон: панель снизу во всю ширину — кнопка у левого края, выпадающее вправо-налево ушло бы за экран. */
+.popover {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  /* Выше sticky-шапки таблицы (объекты 80/90, сотрудники 40), но ниже модалок (1100+). */
+  z-index: 200;
+  max-height: 70dvh;
+  overflow: hidden;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-elevated, var(--bg-secondary));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+}
+
+.body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Шире 768 px (раскладка шапки табеля, useIsMobile(768)): выпадает под кнопкой, к правому краю. */
+@media (min-width: 769px) {
+  .popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    left: auto;
+    bottom: auto;
+    width: 360px;
+    max-width: calc(100vw - 24px);
+    max-height: min(70dvh, 480px);
+  }
+}

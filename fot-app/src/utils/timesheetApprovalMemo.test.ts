@@ -36,6 +36,22 @@ describe('canDeleteApprovalMemo', () => {
     expect(canDeleteApprovalMemo(draft, { kind: 'weekend_memo', deletable: false })).toBe(false);
   });
 
+  it('служебка другой подачи периода — по своей подаче, а не по выбранному периоду', () => {
+    const draft = { status: 'draft' as const, unlocked_at: null };
+    // «1–15» — черновик, служебка согласованной подачи месяца: корзины нет.
+    expect(canDeleteApprovalMemo(draft, {
+      kind: 'weekend_memo', deletable: false, approval_status: 'approved', approval_unlocked_at: null,
+    })).toBe(false);
+    // Выбран согласованный период, служебка из черновика месяца: удалить можно.
+    expect(canDeleteApprovalMemo({ status: 'approved', unlocked_at: null }, {
+      kind: 'weekend_memo', deletable: true, approval_status: 'draft', approval_unlocked_at: null,
+    })).toBe(true);
+    // Своя подача открыта — только приложенная после открытия.
+    expect(canDeleteApprovalMemo(draft, {
+      kind: 'weekend_memo', deletable: false, approval_status: 'approved', approval_unlocked_at: UNLOCKED_AT,
+    })).toBe(false);
+  });
+
   it('согласованный без открытия и файлы корректировок — никогда', () => {
     expect(canDeleteApprovalMemo({ status: 'approved', unlocked_at: null }, { kind: 'weekend_memo', deletable: true })).toBe(false);
     expect(canDeleteApprovalMemo(opened, { kind: 'correction', deletable: true })).toBe(false);

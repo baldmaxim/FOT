@@ -94,6 +94,8 @@ interface IActiveCardProps {
   submitDisabledReason: string;
   showMemoToggle: boolean;
   memoOpen: boolean;
+  /** Число служебок периода (с половинами и месяцем); 0 — без числа на кнопке. */
+  memoCount: number;
   submitError: string | null;
   missingDays: IMissingDay[];
   onApprove: () => Promise<void>;
@@ -127,6 +129,7 @@ const ActiveCard: FC<IActiveCardProps> = ({
   submitDisabledReason,
   showMemoToggle,
   memoOpen,
+  memoCount,
   submitError,
   missingDays,
   onApprove,
@@ -262,10 +265,13 @@ const ActiveCard: FC<IActiveCardProps> = ({
               className={`ts-btn ts-btn-split-toggle${memoOpen ? ' ts-btn-split-toggle--open' : ''}`}
               onClick={onToggleMemo}
               type="button"
-              aria-label="Открыть служебную записку о работе в выходные"
+              aria-label={memoCount > 0
+                ? `Открыть служебные записки о работе в выходные: ${memoCount}`
+                : 'Открыть служебную записку о работе в выходные'}
               aria-expanded={memoOpen}
-              title="Служебная записка о работе в выходные"
+              title={memoCount > 0 ? `Служебки периода: ${memoCount}` : 'Служебная записка о работе в выходные'}
             >
+              {memoCount > 0 && <span className="ts-memo-count">{memoCount}</span>}
               <ChevronDown size={14} />
             </button>
           )}
@@ -281,7 +287,7 @@ const ActiveCard: FC<IActiveCardProps> = ({
           aria-expanded={memoOpen}
           title="Файлы, приложенные к табелю и корректировкам"
         >
-          <FileText size={14} /> Файлы табеля
+          <FileText size={14} /> {memoCount > 0 ? `Файлы табеля · ${memoCount}` : 'Файлы табеля'}
         </button>
       )}
       {reviewComment && reviewCommentOpen && (
@@ -434,6 +440,8 @@ interface IWeekendMemoPopoverProps {
   onDeleteAttachment: (documentId: number) => void;
   onClose: () => void;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
+  /** Подпись периода у служебки другой подачи («Весь месяц» → «1–15 ноя»). */
+  periodLabel: (attachment: IApprovalAttachment) => string | null;
 }
 
 const WeekendMemoPopover: FC<IWeekendMemoPopoverProps> = ({
@@ -451,6 +459,7 @@ const WeekendMemoPopover: FC<IWeekendMemoPopoverProps> = ({
   onDeleteAttachment,
   onClose,
   fileInputRef,
+  periodLabel,
 }) => {
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
@@ -538,6 +547,7 @@ const WeekendMemoPopover: FC<IWeekendMemoPopoverProps> = ({
           // открытия. Файлы корректировок и заявлений управляются в своих местах, здесь read-only.
           canDelete={(att) => !readOnly && canDeleteAttachment(att)}
           deletingId={deletingId}
+          periodLabel={periodLabel}
         />
       </div>
 
@@ -634,6 +644,8 @@ export const TimesheetApprovalBar: FC<IProps> = ({
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const memoFileInputRef = useRef<HTMLInputElement>(null);
 
+  // Просмотр файлов (служебка + файлы корректировок) — на любом статусе для роли с доступом.
+  const memoViewAllowed = weekendMemoEnabled && canSubmitDepartment;
   const attachmentsKey = ['timesheet-approval-attachments', submissionMode, departmentId, startDate, endDate];
   const attachmentsQuery = useQuery({
     queryKey: attachmentsKey,
@@ -645,11 +657,40 @@ export const TimesheetApprovalBar: FC<IProps> = ({
     enabled: memoOpen && (isPersonal || !!departmentId),
     staleTime: 30_000,
   });
+  // Число служебок на кнопке — сразу, без открытия окна; те же подачи периода, что в списке.
+  const memoCountKey = ['timesheet-approval-attachments-count', submissionMode, departmentId, startDate, endDate];
+  const memoCountQuery = useQuery({
+    queryKey: memoCountKey,
+    queryFn: () => timesheetApprovalService.countAttachments({
+      target: submissionTarget,
+      start_date: startDate,
+      end_date: endDate,
+    }),
+    enabled: memoViewAllowed && (isPersonal || !!departmentId),
+    staleTime: 30_000,
+  });
+  const refreshMemoLists = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: attachmentsKey }),
+    queryClient.invalidateQueries({ queryKey: memoCountKey }),
+    queryClient.invalidateQueries({ queryKey: ['timesheet-memo-groups'] }),
+  ]);
+  // Служебка другой подачи периода: «Весь месяц» показывает служебки половин, половина — месяца.
+  const memoPeriodLabel = (att: IApprovalAttachment): string | null => (
+    att.kind === 'weekend_memo' && att.approval_start_date && att.approval_end_date
+      && (att.approval_start_date !== startDate || att.approval_end_date !== endDate)
+      ? formatTimesheetRangeLabel(att.approval_start_date, att.approval_end_date)
+      : null
+  );
 
   const invalidate = () => Promise.all([
     queryClient.invalidateQueries({ queryKey: ['timesheet-approval'] }),
     queryClient.invalidateQueries({ queryKey: ['timesheet-overview'] }),
     queryClient.invalidateQueries({ queryKey: ['timesheet-page'] }),
+    // Подача переносит служебки пересекающихся черновиков в поданную строку — список, число и
+    // блок «Служебки» перечитываются вместе со статусом.
+    queryClient.invalidateQueries({ queryKey: ['timesheet-approval-attachments'] }),
+    queryClient.invalidateQueries({ queryKey: ['timesheet-approval-attachments-count'] }),
+    queryClient.invalidateQueries({ queryKey: ['timesheet-memo-groups'] }),
   ]);
 
   const runAction = async (action: () => Promise<void>) => {
@@ -783,7 +824,7 @@ export const TimesheetApprovalBar: FC<IProps> = ({
         file,
       });
       setMemoRequired(false);
-      await queryClient.invalidateQueries({ queryKey: attachmentsKey });
+      await refreshMemoLists();
       await invalidate();
       toast.success('Файл прикреплён');
     } catch (err) {
@@ -799,7 +840,7 @@ export const TimesheetApprovalBar: FC<IProps> = ({
     setDeletingId(documentId);
     try {
       await timesheetApprovalService.deleteAttachment(documentId);
-      await queryClient.invalidateQueries({ queryKey: attachmentsKey });
+      await refreshMemoLists();
       toast.success('Файл удалён');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Ошибка удаления файла');
@@ -837,8 +878,6 @@ export const TimesheetApprovalBar: FC<IProps> = ({
   // «Весь месяц» — только просмотр: файл относится к половине.
   const memoSectionAllowed = weekendMemoEnabled && canSubmitDepartment && !monthSummary
     && isApprovalMemoEditable(activeApproval);
-  // Просмотр файлов (служебка + файлы корректировок) — на любом статусе для роли с доступом.
-  const memoViewAllowed = weekendMemoEnabled && canSubmitDepartment;
   const memoErrorText = memoRequired ? submitError : null;
 
   return (
@@ -868,6 +907,7 @@ export const TimesheetApprovalBar: FC<IProps> = ({
           submitDisabledReason={submitDisabledReason}
           showMemoToggle={memoViewAllowed && !submitPending}
           memoOpen={memoOpen}
+          memoCount={memoCountQuery.data ?? 0}
           submitError={memoRequired ? null : submitError}
           missingDays={memoRequired ? [] : missingDays}
           onApprove={handleApprove}
@@ -1054,6 +1094,7 @@ export const TimesheetApprovalBar: FC<IProps> = ({
             onDeleteAttachment={handleDeleteAttachment}
             onClose={() => setMemoOpen(false)}
             fileInputRef={memoFileInputRef}
+            periodLabel={memoPeriodLabel}
           />
         )}
       </div>

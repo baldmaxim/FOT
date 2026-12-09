@@ -65,6 +65,15 @@ export interface IApprovalAttachment {
   /** Подписанные URL (агрегатор отдаёт их сразу — у корректировок свой авторизационный путь). */
   download_url?: string;
   preview_url?: string;
+  /**
+   * Служебка: подача, к которой она прикреплена. «Весь месяц» показывает служебки половин, а половина —
+   * служебки месяца; по этим полям — подпись периода и правило удаления своей подачи.
+   */
+  approval_id?: number;
+  approval_start_date?: string;
+  approval_end_date?: string;
+  approval_status?: string;
+  approval_unlocked_at?: string | null;
 }
 
 /** Статусы подачи, в которых служебку прикладывают и удаляют свободно (до подачи и после возврата). */
@@ -117,36 +126,45 @@ export async function findOrCreateDraftApproval(params: {
   }
 
   type ExistingRow = { id: number | string; status: string; unlocked_at: Date | string | null };
-  const existing = managerEmployeeId != null
-    ? await queryOne<ExistingRow>(
-        `SELECT id, status, unlocked_at FROM timesheet_approvals
-           WHERE manager_employee_id = $1 AND start_date = $2 AND end_date = $3
-           LIMIT 1`,
-        [managerEmployeeId, startDate, endDate],
-      )
-    : await queryOne<ExistingRow>(
-        `SELECT id, status, unlocked_at FROM timesheet_approvals
-           WHERE department_id = $1 AND start_date = $2 AND end_date = $3
-             AND manager_employee_id IS NULL
-           LIMIT 1`,
-        [departmentId, startDate, endDate],
-      );
+  const owner = managerEmployeeId != null ? `m:${managerEmployeeId}` : `d:${departmentId}`;
+  // Уникального индекса на черновик нет: две одновременные первые загрузки к одному периоду идут
+  // по очереди под advisory-локом, вторая находит черновик первой.
+  return withTransaction(async (client) => {
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+      `timesheet_approval_draft:${owner}:${startDate}:${endDate}`,
+    ]);
+    const existing = managerEmployeeId != null
+      ? await client.query<ExistingRow>(
+          `SELECT id, status, unlocked_at FROM timesheet_approvals
+             WHERE manager_employee_id = $1 AND start_date = $2 AND end_date = $3
+             LIMIT 1`,
+          [managerEmployeeId, startDate, endDate],
+        )
+      : await client.query<ExistingRow>(
+          `SELECT id, status, unlocked_at FROM timesheet_approvals
+             WHERE department_id = $1 AND start_date = $2 AND end_date = $3
+               AND manager_employee_id IS NULL
+             LIMIT 1`,
+          [departmentId, startDate, endDate],
+        );
+    const found = existing.rows[0];
+    if (found) {
+      return { id: Number(found.id), status: String(found.status), unlocked_at: found.unlocked_at ?? null };
+    }
 
-  if (existing) {
-    return { id: Number(existing.id), status: String(existing.status), unlocked_at: existing.unlocked_at ?? null };
-  }
-
-  const now = new Date().toISOString();
-  const inserted = await queryOne<{ id: number | string; status: string }>(
-    `INSERT INTO timesheet_approvals (department_id, manager_employee_id, start_date, end_date, status, updated_at)
-       VALUES ($1, $2, $3, $4, 'draft', $5)
-       RETURNING id, status`,
-    [departmentId, managerEmployeeId, startDate, endDate, now],
-  );
-  if (!inserted) {
-    throw new Error('Failed to create draft approval');
-  }
-  return { id: Number(inserted.id), status: String(inserted.status), unlocked_at: null };
+    const now = new Date().toISOString();
+    const inserted = await client.query<{ id: number | string; status: string }>(
+      `INSERT INTO timesheet_approvals (department_id, manager_employee_id, start_date, end_date, status, updated_at)
+         VALUES ($1, $2, $3, $4, 'draft', $5)
+         RETURNING id, status`,
+      [departmentId, managerEmployeeId, startDate, endDate, now],
+    );
+    const row = inserted.rows[0];
+    if (!row) {
+      throw new Error('Failed to create draft approval');
+    }
+    return { id: Number(row.id), status: String(row.status), unlocked_at: null };
+  });
 }
 
 export async function listApprovalAttachments(approvalId: number): Promise<IApprovalAttachment[]> {
@@ -480,6 +498,13 @@ export async function listApprovalPeriodAttachments(approvalId: number): Promise
     work_dates: [],
     is_submitter_file: Boolean(submittedBy && doc.uploaded_by && String(doc.uploaded_by) === submittedBy),
     deletable: approval ? resolveApprovalMemoDelete(approval, memoAfterUnlock.has(doc.document_id)) === 'ok' : false,
+    approval_id: approvalId,
+    ...(approval ? {
+      approval_start_date: String(approval.start_date),
+      approval_end_date: String(approval.end_date),
+      approval_status: String(approval.status),
+      approval_unlocked_at: approval.unlocked_at == null ? null : new Date(approval.unlocked_at).toISOString(),
+    } : {}),
   }));
 
   const corrItems: IApprovalAttachment[] = [];
@@ -515,20 +540,22 @@ export async function listApprovalPeriodAttachments(approvalId: number): Promise
     });
   }
 
-  // Сортировка: файлы подавшего табель — первыми; внутри — служебки, затем по ФИО и дате.
   const all = [...weekendItems, ...corrItems];
-  all.sort((a, b) => {
-    if (a.is_submitter_file !== b.is_submitter_file) return a.is_submitter_file ? -1 : 1;
-    const aMemo = a.kind === 'weekend_memo' ? 0 : 1;
-    const bMemo = b.kind === 'weekend_memo' ? 0 : 1;
-    if (aMemo !== bMemo) return aMemo - bMemo;
-    const n = String(a.employee_name ?? '').localeCompare(String(b.employee_name ?? ''));
-    if (n !== 0) return n;
-    return String(a.work_date ?? '').localeCompare(String(b.work_date ?? ''));
-  });
+  all.sort(compareApprovalAttachments);
 
   return Promise.all(all.map(signUrls));
 }
+
+/** Порядок «Файлов табеля»: файлы подавшего табель — первыми; внутри — служебки, затем по ФИО и дате. */
+export const compareApprovalAttachments = (a: IApprovalAttachment, b: IApprovalAttachment): number => {
+  if (Boolean(a.is_submitter_file) !== Boolean(b.is_submitter_file)) return a.is_submitter_file ? -1 : 1;
+  const aMemo = a.kind === 'weekend_memo' ? 0 : 1;
+  const bMemo = b.kind === 'weekend_memo' ? 0 : 1;
+  if (aMemo !== bMemo) return aMemo - bMemo;
+  const n = String(a.employee_name ?? '').localeCompare(String(b.employee_name ?? ''));
+  if (n !== 0) return n;
+  return String(a.work_date ?? '').localeCompare(String(b.work_date ?? ''));
+};
 
 export async function countApprovalAttachments(approvalId: number): Promise<number> {
   const row = await queryOne<{ count: number | string }>(
@@ -577,9 +604,42 @@ export async function relinkApprovalAttachments(
   );
 }
 
+/** created: false — тот же файл уже прикреплён к этой подаче, новая запись не создана. */
 export type CreateApprovalMemoResult =
-  | { ok: true; attachment: IApprovalAttachment }
+  | { ok: true; attachment: IApprovalAttachment; created: boolean }
   | { ok: false; reason: 'period_closed' };
+
+type MemoDocRow = {
+  id: number | string;
+  file_name: string;
+  file_size: number | string;
+  mime_type: string;
+  r2_key: string;
+  uploaded_by: string;
+  created_at: string;
+};
+
+const toMemoAttachment = (doc: MemoDocRow): IApprovalAttachment => ({
+  document_id: Number(doc.id),
+  file_name: String(doc.file_name),
+  file_size: Number(doc.file_size),
+  mime_type: String(doc.mime_type),
+  r2_key: String(doc.r2_key),
+  uploaded_by: String(doc.uploaded_by),
+  uploaded_by_name: null,
+  created_at: String(doc.created_at),
+});
+
+// Тот же файл в той же подаче: по sha256; у записей без sha256 (загружены до него) — по имени и размеру.
+// Правило как у файлов дня (timesheet-day-files.service.ts). В другой подаче периода — отдельная запись.
+const SAME_APPROVAL_MEMO_SQL = `
+  SELECT d.id, d.file_name, d.file_size, d.mime_type, d.r2_key, d.uploaded_by, d.created_at
+    FROM document_links dl
+    JOIN documents d ON d.id = dl.document_id
+   WHERE dl.entity_type = $1 AND dl.purpose = $2 AND dl.entity_id = $3
+     AND (d.sha256 = $4 OR (d.sha256 IS NULL AND d.file_name = $5 AND d.file_size = $6))
+   ORDER BY d.created_at, d.id
+   LIMIT 1`;
 
 export type DeleteApprovalMemoResult =
   | { ok: true; r2Key: string; approvalId: number }
@@ -592,10 +652,12 @@ export async function createAttachmentRecord(params: {
   mimeType: string;
   r2Key: string;
   uploadedBy: string;
+  sha256: string;
 }): Promise<CreateApprovalMemoResult> {
   return withTransaction(async (client) => {
     // Окончательная проверка под той же блокировкой, что берёт «Закрыть табель»: файл не прилипнет
-    // к периоду, который закрыли между проверкой контроллера и записью.
+    // к периоду, который закрыли между проверкой контроллера и записью. Та же блокировка ставит
+    // загрузки одной подачи в очередь: двойной клик и повтор после обрыва связи не дают второй копии.
     const lock = await client.query<{ status: string; unlocked_at: Date | string | null }>(
       'SELECT status, unlocked_at FROM timesheet_approvals WHERE id = $1 FOR UPDATE',
       [params.approvalId],
@@ -605,17 +667,21 @@ export async function createAttachmentRecord(params: {
       return { ok: false, reason: 'period_closed' } as const;
     }
 
-    const docResult = await client.query<{
-      id: number | string;
-      file_name: string;
-      file_size: number | string;
-      mime_type: string;
-      r2_key: string;
-      uploaded_by: string;
-      created_at: string;
-    }>(
-      `INSERT INTO documents (employee_id, leave_request_id, category, file_name, file_size, mime_type, r2_key, uploaded_by)
-         VALUES (NULL, NULL, $1, $2, $3, $4, $5, $6)
+    const same = await client.query<MemoDocRow>(SAME_APPROVAL_MEMO_SQL, [
+      APPROVAL_ATTACHMENT_ENTITY_TYPE,
+      APPROVAL_ATTACHMENT_PURPOSE,
+      String(params.approvalId),
+      params.sha256,
+      params.fileName,
+      params.fileSize,
+    ]);
+    if (same.rows[0]) {
+      return { ok: true, attachment: toMemoAttachment(same.rows[0]), created: false } as const;
+    }
+
+    const docResult = await client.query<MemoDocRow>(
+      `INSERT INTO documents (employee_id, leave_request_id, category, file_name, file_size, mime_type, r2_key, uploaded_by, sha256)
+         VALUES (NULL, NULL, $1, $2, $3, $4, $5, $6, $7)
          RETURNING id, file_name, file_size, mime_type, r2_key, uploaded_by, created_at`,
       [
         APPROVAL_ATTACHMENT_CATEGORY,
@@ -624,6 +690,7 @@ export async function createAttachmentRecord(params: {
         params.mimeType,
         params.r2Key,
         params.uploadedBy,
+        params.sha256,
       ],
     );
     const doc = docResult.rows[0];
@@ -637,19 +704,7 @@ export async function createAttachmentRecord(params: {
       [doc.id, APPROVAL_ATTACHMENT_ENTITY_TYPE, String(params.approvalId), APPROVAL_ATTACHMENT_PURPOSE],
     );
 
-    return {
-      ok: true,
-      attachment: {
-        document_id: Number(doc.id),
-        file_name: String(doc.file_name),
-        file_size: Number(doc.file_size),
-        mime_type: String(doc.mime_type),
-        r2_key: String(doc.r2_key),
-        uploaded_by: String(doc.uploaded_by),
-        uploaded_by_name: null,
-        created_at: String(doc.created_at),
-      },
-    } as const;
+    return { ok: true, attachment: toMemoAttachment(doc), created: true } as const;
   });
 }
 

@@ -2591,6 +2591,13 @@
 .ts-btn-split-toggle--open svg {
   transform: rotate(180deg);
 }
+/* Число служебок периода у шеврона «Прикрепить файл к табелю». */
+.ts-memo-count {
+  margin-right: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
 
 .ts-memo-popover {
   position: absolute;

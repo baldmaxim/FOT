@@ -5,6 +5,7 @@ import { timesheetApprovalController } from '../controllers/timesheet-approval.c
 import { timesheetReviewController } from '../controllers/timesheet-review.controller.js';
 import { closeTimesheetMonth } from '../controllers/timesheet-month-close.controller.js';
 import { timesheetDepartmentPeriodController } from '../controllers/timesheet-department-period.controller.js';
+import { timesheetApprovalMemosController } from '../controllers/timesheet-approval-memos.controller.js';
 import { authenticate, requireAnyPageAccess, requirePageAccess, resolveTimesheetLockToggle } from '../middleware/auth.js';
 import { noStore } from '../middleware/noStore.js';
 import { registerCache } from '../middleware/cacheResponse.js';
@@ -128,7 +129,12 @@ router.post('/:id/return-to-rework', requireTimesheetReviewAccess('edit'), times
 // Вложения к подаче табеля (подтверждения работы в выходные).
 // Загрузка — multipart через бэкенд (файл идёт в R2 серверно, без браузерного PUT).
 router.post('/attachments', requirePageAccess('/timesheet', 'edit'), upload.single('file'), timesheetApprovalController.uploadAttachment);
-router.get('/attachments', requirePageAccess('/timesheet', 'view'), timesheetApprovalController.listAttachments);
+// Списки — только с сервера: глобальный `private, max-age=30` (app.ts) отдавал после загрузки список,
+// снятый до неё, — файл «не прикреплялся», и его грузили ещё раз.
+router.get('/attachments', requirePageAccess('/timesheet', 'view'), noStore, timesheetApprovalController.listAttachments);
+router.get('/attachments/count', requirePageAccess('/timesheet', 'view'), noStore, timesheetApprovalController.countAttachments);
+// Блок «Служебки» (админ, кадровый админ): служебки отдела и личных табелей руководителей за период.
+router.get('/memos', requirePageAccess('/timesheet', 'view'), noStore, timesheetApprovalMemosController.listMemoGroups);
 router.get('/attachments/:document_id/download', requirePageAccess('/timesheet', 'view'), timesheetApprovalController.getAttachmentDownloadUrl);
 router.delete('/attachments/:document_id', requirePageAccess('/timesheet', 'edit'), timesheetApprovalController.deleteAttachment);
 

@@ -1,5 +1,5 @@
 import { type FC, type ReactNode, useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { X, LogIn, LogOut, Timer, Pencil, Trash2, Check, XCircle } from 'lucide-react';
+import { X, LogIn, LogOut, Timer, Pencil, Trash2, Check, XCircle, FileText } from 'lucide-react';
 import type { TimesheetEntry, TimesheetObjectEntry, TimesheetStatus, SkudEvent, SkudEventFailure } from '../../types';
 import { useAuth } from '../../contexts/AuthContext';
 import { useAccessPointMapViewer } from '../../hooks/useAccessPointMapViewer';
@@ -14,6 +14,8 @@ import { CorrectionAuthorLine } from './CorrectionAuthorLine';
 import { CorrectionAuthorBlock } from './CorrectionAuthorBlock';
 import { StagedCorrectionAttachments } from './StagedCorrectionAttachments';
 import { TimesheetDayFiles } from './TimesheetDayFiles';
+import { TimesheetMemoGroupList } from './TimesheetMemoGroupList';
+import type { ITimesheetMemoGroup } from '../../services/timesheetApprovalService';
 import {
   buildDisplayItems,
   calculateWorkSeconds,
@@ -116,6 +118,9 @@ interface ICorrectionModalProps {
   // Блок «Файлы дня» (кадровый админ): файл к дню без корректировки. Включает родитель
   // по праву canManageAsHrAdmin('/timesheet-hr') — остальным блок не показывается.
   showDayFiles?: boolean;
+  // «Служебки» (админ, кадровый админ): служебки подач отдела и личных табелей руководителей,
+  // чей период включает день и к которым относится сотрудник. Только просмотр.
+  dayMemoGroups?: ITimesheetMemoGroup[];
   // Показать верхнюю вкладку «Передвижения» (есть превышение лимита/непривязанная точка).
   // Если true — модалка открывается на вкладке «Передвижения», рядом вкладка «Корректировки»
   // с обычным содержимым. Размер модалки при переключении не меняется.
@@ -1700,6 +1705,7 @@ const ModalContent: FC<Omit<ICorrectionModalProps, 'open'>> = ({
   initialMode,
   allowAttachmentsOnCreate,
   showDayFiles = false,
+  dayMemoGroups,
   showTravelTab,
   companionWorkRequest,
   canAddRemote,
@@ -1951,6 +1957,15 @@ const ModalContent: FC<Omit<ICorrectionModalProps, 'open'>> = ({
       {approvalBanner}
       {showDayFiles && employeeId && workDate && (
         <TimesheetDayFiles employeeId={employeeId} workDate={workDate} />
+      )}
+      {dayMemoGroups && dayMemoGroups.length > 0 && (
+        <div className="ts-corr-attachments ts-corr-attachments--modal ts-day-files">
+          <div className="ts-corr-attachments__header">
+            <FileText size={14} />
+            <span>Служебки</span>
+          </div>
+          <TimesheetMemoGroupList groups={dayMemoGroups} />
+        </div>
       )}
     </div>
   ) : null;

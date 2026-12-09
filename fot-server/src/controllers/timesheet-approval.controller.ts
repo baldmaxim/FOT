@@ -212,6 +212,12 @@ import {
   relinkApprovalAttachments,
 } from '../services/timesheet-approval-attachments.service.js';
 import { r2Service } from '../services/r2.service.js';
+import {
+  countPeriodMemos,
+  findOverlappingOwnerApprovals,
+  listOverlappingPeriodAttachments,
+  type IPeriodApproval,
+} from '../services/timesheet-approval-period-memos.service.js';
 import { firedHiddenSql } from '../services/timesheet-fired-cutoff.service.js';
 import {
   type IApprovalEmployeeSnapshot,
@@ -225,7 +231,7 @@ import { listDirectReportDepartmentIds } from '../services/employee-direct-repor
 import { sanitizeFileName } from '../utils/file-validation.utils.js';
 import { decodeMulterFilename } from '../utils/multer-filename.utils.js';
 import path from 'path';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { departmentManagerConditionSql } from '../services/department-managers.service.js';
 
 interface MulterRequest extends AuthenticatedRequest {
@@ -2176,6 +2182,7 @@ const uploadAttachment = async (req: MulterRequest, res: Response): Promise<void
         mimeType,
         r2Key,
         uploadedBy: req.user.id,
+        sha256: createHash('sha256').update(file.buffer).digest('hex'),
       });
     } catch (err) {
       try { await r2Service.deleteObject(r2Key); } catch { /* best-effort cleanup */ }
@@ -2188,6 +2195,13 @@ const uploadAttachment = async (req: MulterRequest, res: Response): Promise<void
       return;
     }
     const created = result.attachment;
+    if (!result.created) {
+      // Тот же файл уже в этой подаче (двойной клик, повтор после обрыва связи): отдаём прежний,
+      // новый объект R2 убираем, аудит не пишем.
+      try { await r2Service.deleteObject(r2Key); } catch { /* best-effort cleanup */ }
+      res.json({ success: true, data: created });
+      return;
+    }
 
     await logApprovalAudit(req, draft.id, 'TIMESHEET_APPROVAL_ATTACHMENT_UPLOADED', {
       department_id: deptId,
@@ -2246,60 +2260,71 @@ async function ensureAttachmentWriteAccess(
   return false;
 }
 
+/**
+ * Подачи периода для «Файлов табеля»: все подачи того же владельца (отдел или личный табель), что
+ * пересекают выбранный период, — «Весь месяц» видит служебки половин, половина — служебки месяца.
+ * null — ответ уже отправлен (400/403); [] — подач нет.
+ */
+async function resolveAttachmentPeriodApprovals(
+  req: AuthenticatedRequest,
+  res: Response,
+): Promise<IPeriodApproval[] | null> {
+  const personal = req.query.personal === 'true' || req.query.personal === '1';
+  const range = parseRangeFromQuery(req.query as Record<string, unknown>);
+  if (!range) {
+    res.status(400).json({ success: false, error: 'approval_id или start_date+end_date обязательны' });
+    return null;
+  }
+  if (personal) {
+    if (!req.user.employee_id) return [];
+    return findOverlappingOwnerApprovals(
+      { departmentId: null, managerEmployeeId: req.user.employee_id },
+      range.startDate,
+      range.endDate,
+    );
+  }
+  const deptIdRaw = typeof req.query.department_id === 'string' ? req.query.department_id : null;
+  const deptId = await resolveTimesheetActionDepartmentId(req, deptIdRaw);
+  if (deptIdRaw && !deptId) {
+    res.status(403).json({ success: false, error: 'Access denied to this department', code: 'DEPARTMENT_ACCESS_DENIED' });
+    return null;
+  }
+  if (!deptId) {
+    res.status(400).json({ success: false, error: 'approval_id или department_id+start_date+end_date обязательны' });
+    return null;
+  }
+  if (!(await ensureAttachmentReadAccess(req, { department_id: deptId, manager_employee_id: null }))) {
+    res.status(403).json({ success: false, error: 'Нет доступа к этому табелю' });
+    return null;
+  }
+  return findOverlappingOwnerApprovals({ departmentId: deptId, managerEmployeeId: null }, range.startDate, range.endDate);
+}
+
+/** Руководитель / HR: число служебок периода — для кнопки «Файлы табеля · N», тем же списком подач. */
+const countAttachments = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  try {
+    const approvals = await resolveAttachmentPeriodApprovals(req, res);
+    if (!approvals) return;
+    res.json({ success: true, data: { memo_count: approvals.length > 0 ? await countPeriodMemos(approvals) : 0 } });
+  } catch (err) {
+    console.error('timesheet-approval.countAttachments error:', err);
+    res.status(500).json({ success: false, error: 'Ошибка получения вложений' });
+  }
+};
+
 /** Руководитель / HR: список вложений подачи табеля. */
 const listAttachments = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     let approvalId: number | null = null;
     const approvalIdRaw = req.query.approval_id;
     if (approvalIdRaw && typeof approvalIdRaw === 'string') {
+      // Окно согласующего — ровно эта подача, без пересекающихся черновиков.
       approvalId = Number(approvalIdRaw);
     } else {
-      const personal = req.query.personal === 'true' || req.query.personal === '1';
-      const range = parseRangeFromQuery(req.query as Record<string, unknown>);
-      if (!range) {
-        res.status(400).json({ success: false, error: 'approval_id или start_date+end_date обязательны' });
-        return;
-      }
-      if (personal) {
-        if (!req.user.employee_id) {
-          res.json({ success: true, data: [] });
-          return;
-        }
-        const match = await queryOne<{ id: number | string }>(
-          `SELECT id FROM timesheet_approvals
-             WHERE manager_employee_id = $1 AND start_date = $2 AND end_date = $3
-             LIMIT 1`,
-          [req.user.employee_id, range.startDate, range.endDate],
-        );
-        if (!match) {
-          res.json({ success: true, data: [] });
-          return;
-        }
-        approvalId = Number(match.id);
-      } else {
-        const deptIdRaw = typeof req.query.department_id === 'string' ? req.query.department_id : null;
-        const deptId = await resolveTimesheetActionDepartmentId(req, deptIdRaw);
-        if (deptIdRaw && !deptId) {
-          res.status(403).json({ success: false, error: 'Access denied to this department', code: 'DEPARTMENT_ACCESS_DENIED' });
-          return;
-        }
-        if (!deptId) {
-          res.status(400).json({ success: false, error: 'approval_id или department_id+start_date+end_date обязательны' });
-          return;
-        }
-        const match = await queryOne<{ id: number | string }>(
-          `SELECT id FROM timesheet_approvals
-             WHERE department_id = $1 AND start_date = $2 AND end_date = $3
-               AND manager_employee_id IS NULL
-             LIMIT 1`,
-          [deptId, range.startDate, range.endDate],
-        );
-        if (!match) {
-          res.json({ success: true, data: [] });
-          return;
-        }
-        approvalId = Number(match.id);
-      }
+      const approvals = await resolveAttachmentPeriodApprovals(req, res);
+      if (!approvals) return;
+      res.json({ success: true, data: approvals.length > 0 ? await listOverlappingPeriodAttachments(approvals) : [] });
+      return;
     }
 
     if (!approvalId) {
@@ -3666,6 +3691,7 @@ export const timesheetApprovalController = {
   saveResponsibles,
   uploadAttachment,
   listAttachments,
+  countAttachments,
   deleteAttachment,
   getAttachmentDownloadUrl,
   getReviewList,

@@ -231,11 +231,20 @@ describe('правила служебки: черновик и «Открыть 
 });
 
 /** Клиент транзакции: отвечает по SQL и запоминает запросы. */
-const makeTxClient = (responses: { approval?: Record<string, unknown> | null; link?: string | null; doc?: Record<string, unknown> | null }) => {
+const makeTxClient = (responses: {
+  approval?: Record<string, unknown> | null;
+  link?: string | null;
+  doc?: Record<string, unknown> | null;
+  /** Тот же файл в подаче (поиск копии по sha256 / имени и размеру). */
+  same?: Record<string, unknown> | null;
+}) => {
   const calls: string[] = [];
   const client = {
     query: vi.fn(async (sql: string) => {
       calls.push(sql);
+      if (/d\.sha256 = \$4/.test(sql)) {
+        return { rows: responses.same ? [responses.same] : [] };
+      }
       if (/FROM document_links/i.test(sql) && /SELECT/i.test(sql)) {
         return { rows: responses.link ? [{ entity_id: responses.link }] : [] };
       }
@@ -258,7 +267,10 @@ const makeTxClient = (responses: { approval?: Record<string, unknown> | null; li
 describe('createAttachmentRecord — проверка под блокировкой подачи', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  const params = { approvalId: 2269, fileName: 'Служебка.pdf', fileSize: 1, mimeType: 'application/pdf', r2Key: 'k', uploadedBy: 'u' };
+  const params = {
+    approvalId: 2269, fileName: 'Служебка.pdf', fileSize: 1, mimeType: 'application/pdf', r2Key: 'k', uploadedBy: 'u',
+    sha256: 'a'.repeat(64),
+  };
 
   it('табель закрыли до записи: period_closed, документ не создан', async () => {
     const calls = makeTxClient({ approval: { status: 'approved', unlocked_at: null } });
@@ -269,9 +281,21 @@ describe('createAttachmentRecord — проверка под блокировк�
   it('открытый согласованный: документ и ссылка созданы', async () => {
     const calls = makeTxClient({ approval: { status: 'approved', unlocked_at: UNLOCKED_AT } });
     const result = await createAttachmentRecord(params);
-    expect(result.ok).toBe(true);
+    expect(result).toMatchObject({ ok: true, created: true });
     expect(calls[0]).toMatch(/FOR UPDATE/);
     expect(calls.filter(sql => /INSERT/i.test(sql))).toHaveLength(2);
+  });
+
+  it('тот же файл уже в подаче (повтор, двойной клик): прежняя запись, новой нет', async () => {
+    const calls = makeTxClient({
+      approval: { status: 'draft', unlocked_at: null },
+      same: { id: 77, file_name: 'Служебка.pdf', file_size: 1, mime_type: 'application/pdf', r2_key: 'old', uploaded_by: 'u', created_at: 'then' },
+    });
+    const result = await createAttachmentRecord(params);
+    expect(result).toMatchObject({ ok: true, created: false, attachment: { document_id: 77, r2_key: 'old' } });
+    expect(calls.filter(sql => /INSERT/i.test(sql))).toHaveLength(0);
+    // Поиск копии — после блокировки подачи: два одновременных запроса идут по очереди.
+    expect(calls[0]).toMatch(/FOR UPDATE/);
   });
 });
 

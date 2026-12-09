@@ -124,6 +124,12 @@
   text-align: right;
 }
 
+.nameWrap {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
 .size {
   flex: 0 0 auto;
   font-size: 11px;

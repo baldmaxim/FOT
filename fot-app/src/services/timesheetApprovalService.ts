@@ -199,6 +199,30 @@ export interface IApprovalAttachment {
   /** Подписанные URL из агрегатора (превью без отдельного getAttachmentDownloadUrl). */
   download_url?: string;
   preview_url?: string;
+  /**
+   * Служебка: подача, к которой она прикреплена. «Весь месяц» показывает служебки половин, половина —
+   * служебки месяца; по ним — подпись периода и правило удаления своей подачи.
+   */
+  approval_id?: number;
+  approval_start_date?: string;
+  approval_end_date?: string;
+  approval_status?: TimesheetApprovalStatus;
+  approval_unlocked_at?: string | null;
+}
+
+/** Блок «Служебки» (админ, кадровый админ): служебки одной подачи — отдела или личного табеля руководителя. */
+export interface ITimesheetMemoGroup {
+  approval_id: number;
+  kind: 'department' | 'personal';
+  /** Отдел — название; личный табель — ФИО руководителя. */
+  owner_name: string | null;
+  manager_employee_id: number | null;
+  start_date: string;
+  end_date: string;
+  status: TimesheetApprovalStatus;
+  /** Чьи табели ведёт руководитель (сам, прямые подчинённые, «Только просмотр», состав подачи); у отдела — null. */
+  employee_ids: number[] | null;
+  files: IApprovalAttachment[];
 }
 
 /** Состояние выгрузки табеля в 1С. */
@@ -540,6 +564,26 @@ export const timesheetApprovalService = {
     if (params.start_date) qs.set('start_date', params.start_date);
     if (params.end_date) qs.set('end_date', params.end_date);
     const res = await apiClient.get<ApiResponse<IApprovalAttachment[]>>(`/timesheet-approvals/attachments?${qs.toString()}`);
+    return res.data;
+  },
+
+  /** Число служебок периода (те же подачи, что в listAttachments) — для «Файлы табеля · N». */
+  countAttachments: async (params: { target: ISubmissionTarget; start_date: string; end_date: string }) => {
+    const qs = new URLSearchParams({ start_date: params.start_date, end_date: params.end_date });
+    if (params.target.mode === 'personal') {
+      qs.set('personal', 'true');
+    } else if (params.target.department_id) {
+      qs.set('department_id', params.target.department_id);
+    }
+    const res = await apiClient.get<ApiResponse<{ memo_count: number }>>(`/timesheet-approvals/attachments/count?${qs.toString()}`);
+    return res.data.memo_count;
+  },
+
+  /** Блок «Служебки»: служебки отдела и личных табелей руководителей за период (админ, кадровый админ). */
+  listMemoGroups: async (params: { department_id: string | null; start_date: string; end_date: string }) => {
+    const qs = new URLSearchParams({ start_date: params.start_date, end_date: params.end_date });
+    if (params.department_id) qs.set('department_id', params.department_id);
+    const res = await apiClient.get<ApiResponse<ITimesheetMemoGroup[]>>(`/timesheet-approvals/memos?${qs.toString()}`);
     return res.data;
   },
 
