@@ -5788,6 +5788,18 @@
   justify-content: center;
   touch-action: manipulation;
 }
+/* Выходной: файл часы не ставит — нужна корректировка на часы. */
+.ts-day-files__hint {
+  margin: 4px 0 8px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--warning);
+  border-radius: 6px;
+  background: var(--warning-muted);
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
 @media (min-width: 1024px) {
   .ts-day-files__add {
     min-height: 32px;

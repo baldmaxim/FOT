@@ -1950,7 +1950,13 @@ const ModalContent: FC<Omit<ICorrectionModalProps, 'open'>> = ({
       )}
       {approvalBanner}
       {showDayFiles && employeeId && workDate && (
-        <TimesheetDayFiles employeeId={employeeId} workDate={workDate} />
+        <TimesheetDayFiles
+          employeeId={employeeId}
+          workDate={workDate}
+          // Выход в выходной оплачивает корректировка на часы, а не файл: без неё (или при 0 ч) — подсказка.
+          paidHoursHint={Boolean(dayStatusContext?.isScheduledDayOff)
+            && !(timesheetEntry?.is_correction && (timesheetEntry.hours_worked ?? 0) > 0)}
+        />
       )}
     </div>
   ) : null;

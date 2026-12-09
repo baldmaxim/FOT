@@ -8,7 +8,11 @@ import { displayFileName } from '../../utils/fileNameDisplay';
 interface ITimesheetDayFilesProps {
   employeeId: number;
   workDate: string;
+  /** Выходной без корректировки с часами: файл часы не ставит — под файлами подсказка. */
+  paidHoursHint?: boolean;
 }
+
+const PAID_HOURS_HINT = 'Для оплаты выхода нужна корректировка на часы. 0 ч — только без служебки.';
 
 const MAX_BYTES = 25 * 1024 * 1024;
 // Тот же список, что принимает сервер (без SVG).
@@ -21,7 +25,7 @@ const formatSize = (bytes: number): string => {
 };
 
 /** «Файлы дня» в окне дня: кадровый админ прикладывает файл/фото к дню без корректировки. */
-export const TimesheetDayFiles: FC<ITimesheetDayFilesProps> = ({ employeeId, workDate }) => {
+export const TimesheetDayFiles: FC<ITimesheetDayFilesProps> = ({ employeeId, workDate, paidHoursHint = false }) => {
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<ITimesheetDayFile | null>(null);
@@ -122,6 +126,10 @@ export const TimesheetDayFiles: FC<ITimesheetDayFilesProps> = ({ employeeId, wor
             </li>
           ))}
         </ul>
+      )}
+
+      {paidHoursHint && items.length > 0 && (
+        <div className="ts-day-files__hint" role="note">{PAID_HOURS_HINT}</div>
       )}
 
       <div className="ts-corr-attachments__upload">
