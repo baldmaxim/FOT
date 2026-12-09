@@ -23,6 +23,9 @@ Thumbs.db
 # Temporary exports
 exports/
 
+# Файлы загрузок «Зарплаты» (SQL, откаты, manifest, сверки): ФИО и суммы — не в git
+/payroll-imports/
+
 # Dependencies
 node_modules/
 /package-lock.json

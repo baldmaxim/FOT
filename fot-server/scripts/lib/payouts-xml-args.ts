@@ -25,7 +25,7 @@ const SINGLE = [
   '--month', '--replace-method', '--out-dir', '--env-file', '--database', '--tag', '--payment-method', '--organization-inn',
 ] as const;
 
-export const parseXmlSqlArgs = (argv: readonly string[], homeDir: string): IXmlSqlArgs => {
+export const parseXmlSqlArgs = (argv: readonly string[], homeDir: string, outDirDefault = homeDir): IXmlSqlArgs => {
   const values = new Map<string, string>();
   const lists = new Map<string, string[]>(REPEATABLE.map(name => [name, []]));
   for (let i = 0; i < argv.length; i += 2) {
@@ -64,7 +64,7 @@ export const parseXmlSqlArgs = (argv: readonly string[], homeDir: string): IXmlS
     moveDocs: listOf('--move-doc'),
     links: listOf('--link'),
     unmatched: listOf('--unmatched'),
-    outDir: values.get('--out-dir') ?? homeDir,
+    outDir: values.get('--out-dir') ?? outDirDefault,
     envFile: values.get('--env-file') ?? path.join(homeDir, '.config', 'mcp', 'env'),
     database: values.get('--database') ?? 'FOT_Prod',
     paymentMethod,

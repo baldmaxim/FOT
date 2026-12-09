@@ -36,15 +36,16 @@
  * поэтому стоп, если у её сотрудников (или их кодов 1С) в месяце уже есть строки этого вида, «Зарплаты за месяц» или
  * «Премий»; выгрузка ведомостей ЗУП в такой месяц предупреждает о строках «ЗП к выплате» у своих сотрудников.
  *
- * Работает на read-only проде (роль mcp_readonly из --env-file) и в базу ничего не пишет. Файлы — в --out-dir,
- * права 600, не в git (ФИО и суммы); имена — с --tag; существующий файл не перезаписывается. Исходники с
- * незакоммиченными правками — отказ: SQL и manifest подписаны HEAD.
+ * Работает на read-only проде (роль mcp_readonly из --env-file) и в базу ничего не пишет. Файлы — в --out-dir
+ * (по умолчанию payroll-imports/ в корне FOT), права 600, не в git (ФИО и суммы); имена — с --tag; существующий
+ * файл не перезаписывается. Исходники с незакоммиченными правками — отказ: SQL и manifest подписаны HEAD.
  * SQL — с открытой транзакцией: \i в интерактивном psql, сверка КОНТРОЛЯ, затем COMMIT; или ROLLBACK;.
  *
  * Запуск:
  *   cd fot-server && TZ=UTC npx tsx scripts/build-payouts-xml-sql.ts --file <xml> [--file <xml> …] --month 2026-10 \
  *     [--tag sm] [--move-doc <номер> …] [--link "ФИО=id" …] [--unmatched "ФИО" …] \
- *     [--skip-method Премии | --replace-method Премии] [--out-dir ~] [--env-file ~/.config/mcp/env] [--database FOT_Prod]
+ *     [--skip-method Премии | --replace-method Премии] [--out-dir ../payroll-imports] \
+ *     [--env-file ~/.config/mcp/env] [--database FOT_Prod]
  *   «ЗП к выплате»: … --file <xml> --month 2026-10 --tag zp-k-vyplate --payment-method "Зарплата за месяц" \
  *     --organization-inn 7736255508
  */
@@ -180,7 +181,7 @@ const groupBy = <T>(items: readonly T[], keyOf: (item: T) => string): Map<string
 interface IMonthTotals { docs: number; lines: number; total: string; lines_emp: number; total_emp: string; lines_none: number; total_none: string }
 
 const main = async (): Promise<void> => {
-  const args = parseXmlSqlArgs(process.argv.slice(2), os.homedir());
+  const args = parseXmlSqlArgs(process.argv.slice(2), os.homedir(), path.join(REPO, 'payroll-imports'));
   const gitHead = sourceHead();
   loadReadonlyEnv(args.envFile);
   const { query, closeDb, withReadOnlySnapshot } = await import('../src/config/postgres.js');
@@ -209,6 +210,7 @@ const main = async (): Promise<void> => {
       report: path.join(args.outDir, outNames.report),
       manifest: `${base}.manifest.json`,
     };
+    fs.mkdirSync(args.outDir, { recursive: true, mode: 0o700 });
     const existing = Object.values(files).filter(file => fs.existsSync(file));
     if (existing.length > 0) throw new Error(`Результаты уже есть — не перезаписываю (другой --tag или удалить):\n  ${existing.join('\n  ')}`);
 

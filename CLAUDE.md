@@ -91,6 +91,7 @@ cd fot-data-api && uvicorn app.main:app --reload --port 4001
 - **Middleware**: `auth.ts`, `rateLimit.ts` (`apiLimiter` 500/15мин, `authLimiter` 10/15мин, `twoFactorLimiter` 5/5мин, `importLimiter` 5/1ч; в dev лимиты выше), `cacheResponse.ts` — LRU-кеш JSON-ответов (max 200, настраиваемый TTL/key), `noStore` (отключение кэша на чувствительных эндпоинтах), `skipCacheForToday` (инвалидация дневного кэша), `serverTiming` (Server-Timing header).
 - **Загрузка файлов**: multer в `memoryStorage` (используется в `admin.routes.ts`, `employees.routes.ts`).
 - **Утилитные скрипты** (`fot-server/scripts/`): миграционные/back-fill таски (backfill-dedup-hash, backfill-employee-ids и т.п.), запуск через `npx tsx`.
+- **Файлы загрузок «Зарплаты»** — SQL загрузки, откат (`-rollback.sql`), `manifest.json`, `.sha256`, сверки xlsx, папки разовых генераторов — только в `payroll-imports/` в корне FOT, не в домашнюю папку. В git не попадает (ФИО и суммы, `.gitignore`). `build-*-sql.ts` пишут туда по умолчанию, разовые генераторы — тоже туда.
 
 ## Фоновые сервисы
 

@@ -9,16 +9,16 @@
  * --overrides (JSON), строго: id только из кандидатов (другое написание ФИО — явным name_mismatch), подрядчик
  * запрещён, неиспользованное или конфликтующее правило — ошибка.
  *
- * Работает на read-only проде (роль mcp_readonly из --env-file) и в базу ничего не пишет. Файлы — в --out-dir,
- * права 600, не в git (ФИО и суммы). Исходники генератора с незакоммиченными правками — отказ: manifest и SQL
- * подписаны HEAD, из которого собраны.
+ * Работает на read-only проде (роль mcp_readonly из --env-file) и в базу ничего не пишет. Файлы — в --out-dir
+ * (по умолчанию payroll-imports/ в корне FOT), права 600, не в git (ФИО и суммы). Исходники генератора
+ * с незакоммиченными правками — отказ: manifest и SQL подписаны HEAD, из которого собраны.
  *
  * --replace — месяц уже загружен (этим генератором, без правок после): SQL замены документов месяца на набор файла
  * и обратный SQL отката (scripts/lib/payouts-register-replace.ts). Документы с тем же ГУИДом и хешем не трогаются.
  *
  * Запуск:
  *   cd fot-server && npx tsx scripts/build-payouts-register-sql.ts --file <регистр.xlsx> --month 2026-09 \
- *     [--overrides <решения.json>] [--out-dir ~] [--env-file ~/.config/mcp/env] [--replace]
+ *     [--overrides <решения.json>] [--out-dir ../payroll-imports] [--env-file ~/.config/mcp/env] [--replace]
  * Затем на проде: psql -X -v ON_ERROR_STOP=1 -f payroll-1c-payouts-<месяц>[-replace].sql
  *
  * Формат --overrides: { "rules": [{ "key": "<Регистратор>|<НомерСтроки>" или "<ФИО>|<Подразделение>",
@@ -99,7 +99,7 @@ const parseArgs = (argv: readonly string[]): IArgs => {
     file,
     month,
     overrides: values.get('--overrides') ?? null,
-    outDir: values.get('--out-dir') ?? os.homedir(),
+    outDir: values.get('--out-dir') ?? path.join(REPO, 'payroll-imports'),
     envFile: values.get('--env-file') ?? path.join(os.homedir(), '.config', 'mcp', 'env'),
     replace,
   };
@@ -525,6 +525,7 @@ const main = async (): Promise<void> => {
       report: path.join(args.outDir, `Перечислено_1С_${args.month}${replace ? '_замена' : ''}_сверка.xlsx`),
       manifest: `${base}.manifest.json`,
     };
+    fs.mkdirSync(args.outDir, { recursive: true, mode: 0o700 });
     const sourceSha = sha256(args.file);
     const overridesSha = args.overrides ? sha256(args.overrides) : null;
     const collapsed = documents.flatMap(doc => doc.lines).filter(line => line.sourceRows.length > 1).length;

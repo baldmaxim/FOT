@@ -8,13 +8,13 @@
  * ФИО → иначе без сотрудника. Стоп: то же ФИО в «Перечислено (1С)» этого месяца сопоставлено с другим сотрудником.
  *
  * Работает на read-only проде (роль mcp_readonly из --env-file) и в базу ничего не пишет; таблица 356 для сборки не
- * нужна. Файлы — в --out-dir, права 600, не в git (ФИО и суммы). Исходники с незакоммиченными правками — отказ: SQL и
- * manifest подписаны HEAD. SQL — с открытой транзакцией: \i в интерактивном psql, сверка КОНТРОЛЯ, затем COMMIT; или
- * ROLLBACK;. Запускать после миграции 356.
+ * нужна. Файлы — в --out-dir (по умолчанию payroll-imports/ в корне FOT), права 600, не в git (ФИО и суммы).
+ * Исходники с незакоммиченными правками — отказ: SQL и manifest подписаны HEAD. SQL — с открытой транзакцией: \i в
+ * интерактивном psql, сверка КОНТРОЛЯ, затем COMMIT; или ROLLBACK;. Запускать после миграции 356.
  *
  * Запуск:
  *   cd fot-server && TZ=UTC npx tsx scripts/build-fss-payments-sql.ts --file <xml> --month 2026-09 \
- *     [--out-dir ~] [--env-file ~/.config/mcp/env] [--database FOT_Prod]
+ *     [--out-dir ../payroll-imports] [--env-file ~/.config/mcp/env] [--database FOT_Prod]
  */
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -64,7 +64,7 @@ const parseArgs = (argv: readonly string[]): IArgs => {
   return {
     file,
     month,
-    outDir: values.get('--out-dir') ?? os.homedir(),
+    outDir: values.get('--out-dir') ?? path.join(REPO, 'payroll-imports'),
     envFile: values.get('--env-file') ?? path.join(os.homedir(), '.config', 'mcp', 'env'),
     database: values.get('--database') ?? 'FOT_Prod',
   };
@@ -308,6 +308,7 @@ const main = async (): Promise<void> => {
       report: path.join(args.outDir, `ФСС_${args.month}_сверка.xlsx`),
       manifest: `${base}.manifest.json`,
     };
+    fs.mkdirSync(args.outDir, { recursive: true, mode: 0o700 });
     const existing = Object.values(files).filter(file => fs.existsSync(file));
     if (existing.length > 0) throw new Error(`Файлы уже есть — не перезаписываю:\n  ${existing.join('\n  ')}`);
     const header = [
