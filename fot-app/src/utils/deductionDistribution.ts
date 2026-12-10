@@ -8,14 +8,14 @@ import { formatFioShort } from './formatFio';
 import type { IRegistryColumn } from './tableView';
 
 /**
- * «Питание на участок» (миграции 404, 406): подписи строк участка, доли в окне, итоги в копейках и столбцы xlsx. Расчёт —
+ * «Питание на участок» (миграция 404): подписи строк участка, доли в окне, итоги в копейках и столбцы xlsx. Расчёт —
  * только на сервере; здесь — показ того, что он прислал.
  */
 
 /** Поля строки удержания, по которым видно участок (снимок расчёта этой строки). */
 export type DistributionCells = Pick<IStaffDeduction,
   'distribution_id' | 'worked_days' | 'distribution_total_days' | 'distribution_supervisor_name'
-  | 'distribution_brigade_names' | 'distribution_object_name' | 'distribution_calculated_at'>;
+  | 'distribution_brigade_names' | 'distribution_calculated_at'>;
 
 const daysFormatter = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 });
 const dayMonthFormatter = new Intl.DateTimeFormat('ru-RU', { timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit' });
@@ -48,14 +48,10 @@ export const supervisorShort = (name: string | null | undefined): string => {
   return trimmed.includes('.') ? trimmed : formatFioShort(trimmed) ?? trimmed;
 };
 
-/**
- * Подпись под видом: «Участок Абдурахмонов У.У. · ЖК Дом 56 · 27 из 1 234 дн. · расчёт 10.12» (версия до 406 — без
- * объекта); не строка участка — null.
- */
+/** Подпись под видом: «Участок Абдурахмонов У.У. · 27 из 1 234 дн. · расчёт 10.12»; не строка участка — null. */
 export const distributionCaption = (row: Partial<DistributionCells>): string | null => {
   if (!isDistributionRow(row)) return null;
   const parts = [`Участок ${supervisorShort(row.distribution_supervisor_name)}`];
-  if (row.distribution_object_name) parts.push(row.distribution_object_name);
   if (row.worked_days != null && row.distribution_total_days != null) {
     parts.push(`${formatDays(row.worked_days)} из ${formatDays(row.distribution_total_days)} дн.`);
   }
@@ -128,7 +124,7 @@ type MonthRowWithStaff = { staff?: Partial<DistributionCells> };
 
 const cells = (row: MonthRowWithStaff): Partial<DistributionCells> => row.staff ?? {};
 
-/** xlsx: «Участок», «Объект», «Дни», «Σ дней участка», «Расчёт от» — по расчёту каждой строки (у удалённой — её прежний). */
+/** xlsx: «Участок», «Дни», «Σ дней участка», «Расчёт от» — по расчёту каждой строки (у удалённой — её прежний). */
 export const distributionExportColumns = <Row extends MonthRowWithStaff>(): Array<IRegistryColumn<Row>> => [
   {
     key: 'distribution_site', label: 'Участок', type: 'text',
@@ -139,11 +135,6 @@ export const distributionExportColumns = <Row extends MonthRowWithStaff>(): Arra
       return brigades ? `${supervisorShort(staff.distribution_supervisor_name)} (${brigades})` : supervisorShort(staff.distribution_supervisor_name);
     },
     sortValue: row => cells(row).distribution_supervisor_name ?? null,
-  },
-  {
-    key: 'distribution_object', label: 'Объект', type: 'text',
-    text: row => (isDistributionRow(cells(row)) ? cells(row).distribution_object_name || '—' : '—'),
-    sortValue: row => cells(row).distribution_object_name ?? null,
   },
   {
     key: 'distribution_days', label: 'Дни', type: 'int',

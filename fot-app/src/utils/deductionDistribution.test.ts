@@ -26,15 +26,12 @@ const meals = (over: Partial<IStaffDeduction> = {}): IStaffDeduction => ({
 const SITE = {
   distribution_id: 3, worked_days: 27, distribution_total_days: 1234, distribution_total_amount: '397650.00',
   distribution_supervisor_name: 'Абдурахмонов Умид Уктамович', distribution_brigade_names: ['бр.Менгбоев'],
-  distribution_object_name: 'ЖК Дом 56',
   distribution_calculated_at: '2026-12-10T21:30:00.000000Z',
 };
 
 describe('«Питание на участок»: подписи и итоги', () => {
   it('подпись строки участка — начальник кратко, дни из Σ, дата расчёта по Москве; обычное удержание — без подписи', () => {
-    expect(distributionCaption(meals(SITE))).toBe(`Участок Абдурахмонов У. У. · ЖК Дом 56 · 27 из ${formatDays(1234)} дн. · расчёт 11.12`);
-    expect(distributionCaption(meals({ ...SITE, distribution_object_name: null })))
-      .toBe(`Участок Абдурахмонов У. У. · 27 из ${formatDays(1234)} дн. · расчёт 11.12`);
+    expect(distributionCaption(meals(SITE))).toBe(`Участок Абдурахмонов У. У. · 27 из ${formatDays(1234)} дн. · расчёт 11.12`);
     expect(distributionCaption(meals())).toBeNull();
     expect(distributionCaption(meals({ distribution_id: null }))).toBeNull();
   });
@@ -83,15 +80,14 @@ describe('«Питание на участок»: подписи и итоги',
       .toBe('Удалить «Питание» участка Абдурахмонов У. У. за 11.2026 целиком (54 сотр., 397650.00 ₽)?');
   });
 
-  it('xlsx: «Участок», «Объект», «Дни», «Σ дней участка», «Расчёт от» — по снимку строки; у обычной — «—»', () => {
+  it('xlsx: «Участок», «Дни», «Σ дней участка», «Расчёт от» — по снимку строки; у обычной — «—»', () => {
     const rows = buildDeductionMonthRows([meals(SITE), meals({ id: 2, employee_id: 8, full_name: 'Нуралиев Ф.Ш.' })], [], () => true)!;
     const table = buildDeductionMonthExport(rows);
     const at = (label: string) => table.columns.findIndex(column => column.label === label);
-    const pick = (cells: ReadonlyArray<unknown>) => ['Участок', 'Объект', 'Дни', 'Σ дней участка', 'Расчёт от']
-      .map(label => cells[at(label)]);
+    const pick = (cells: ReadonlyArray<unknown>) => ['Участок', 'Дни', 'Σ дней участка', 'Расчёт от'].map(label => cells[at(label)]);
     expect(table.rows.map(item => pick(item.cells))).toEqual([
-      ['Абдурахмонов У. У. (бр.Менгбоев)', 'ЖК Дом 56', 27, 1234, '11.12.2026'],
-      ['—', '—', '—', '—', '—'],
+      ['Абдурахмонов У. У. (бр.Менгбоев)', 27, 1234, '11.12.2026'],
+      ['—', '—', '—', '—'],
     ]);
   });
 });

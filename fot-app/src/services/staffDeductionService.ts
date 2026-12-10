@@ -66,8 +66,6 @@ export interface IStaffDeduction {
   distribution_total_amount?: string | null;
   distribution_supervisor_name?: string | null;
   distribution_brigade_names?: string[] | null;
-  /** Объект расчёта (миграция 406); версия до неё — null. */
-  distribution_object_name?: string | null;
   /** ISO-момент снимка табеля. */
   distribution_calculated_at?: string | null;
 }
