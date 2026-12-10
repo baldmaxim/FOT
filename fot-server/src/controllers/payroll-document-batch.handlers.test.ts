@@ -11,6 +11,8 @@ const batch = vi.hoisted(() => ({ addStaffDeductionBatch: vi.fn() }));
 vi.mock('../services/staff-deduction-batch.service.js', () => batch);
 const supplementBatch = vi.hoisted(() => ({ addPlannedSupplementBatch: vi.fn() }));
 vi.mock('../services/payroll/payroll-planned-supplement-batch.service.js', () => supplementBatch);
+const plannedBatch = vi.hoisted(() => ({ addPlannedDeductionBatch: vi.fn() }));
+vi.mock('../services/payroll/payroll-planned-deduction-batch.service.js', () => plannedBatch);
 
 const operations = vi.hoisted(() => ({ findPayrollBatchOperation: vi.fn() }));
 vi.mock('../services/payroll/payroll-document-batch.service.js', async importOriginal => ({
@@ -43,6 +45,7 @@ const paid = vi.hoisted(() => ({ getPaidAmounts: vi.fn() }));
 vi.mock('../services/payroll/payroll-paid.service.js', () => paid);
 
 import { createStaffDeductionBatchHandler } from './staff-deduction-batch.handlers.js';
+import { createPlannedDeductionBatchHandler } from './planned-deduction-batch.handlers.js';
 import { addPlannedSupplementBatchHandler } from './payroll-planned-supplement-batch.controller.js';
 
 const canWrite = vi.fn();
@@ -228,5 +231,98 @@ describe('плановая доплата на нескольких', () => {
     const reversed = makeRes();
     await addPlannedSupplementBatchHandler(makeReq({ body: { ...BODY, date_to: '2026-11-30' } }), reversed);
     expect(reversed.statusCode).toBe(400);
+  });
+});
+
+// Тела ровно в том виде, в каком их шлют окна фронта (894f3cef), — сняты со стенда Playwright: JSON или multipart
+// (data + files). Каждое проходит проверку полей настоящего обработчика и доходит до записи с теми же полями.
+describe('тела окон фронта', () => {
+  const STAFF_TB = {
+    operation_id: '10d178f6-6893-4865-9721-549565c20003', kind_id: 47, subkind_id: null, month: '2026-12',
+    violation_object_id: '7f1c2d3e-4b5a-4c6d-8e7f-901234567890', violation_place: '3 этаж', violation_date: '2026-12-01',
+    comment: 'Акт № 7', items: [{ employee_id: 100, amount: 5000 }, { employee_id: 101, amount: 2500.5 }],
+  };
+  const PLANNED_OPEN = {
+    operation_id: '8d056c5d-7b67-4c15-9abd-397567ae82ad', kind_id: 45, subkind_id: 1, month_from: '2026-12',
+    month_to: null, last_month_amount: null, comment: null,
+    items: [{ employee_id: 100, amount: 700 }, { employee_id: 101, amount: 700 }],
+  };
+  const PLANNED_LAST = {
+    operation_id: '9f307b43-f250-4430-86f2-45251314b5b5', kind_id: 45, subkind_id: null, month_from: '2026-12',
+    month_to: '2027-03', last_month_amount: 300, comment: null,
+    items: [{ employee_id: 100, amount: 1500 }, { employee_id: 101, amount: 1500 }, { employee_id: 102, amount: 1500 }],
+  };
+  const SUPPLEMENT_OPEN = {
+    operation_id: '0ee0a357-231a-4f61-afcd-9a52c18d61bf', date_from: '2026-12-01', date_to: null, comment: null,
+    items: [{ employee_id: 100, amount: 3000 }, { employee_id: 101, amount: 3000 }],
+  };
+  const SUPPLEMENT_DATED = {
+    ...SUPPLEMENT_OPEN, operation_id: '1833af55-8953-44f1-a764-c2fe677399e4', date_to: '2027-03-31', comment: 'Совмещение',
+  };
+  const plannedAdd = createPlannedDeductionBatchHandler({ source: 'deduction_registry', canWrite, logPrefix: 'test' });
+
+  it('удержание с ТБ и файлом (multipart): место, дата и уточнение доходят до записи', async () => {
+    batch.addStaffDeductionBatch.mockResolvedValueOnce({ status: 'created', rows: [ROW(100), ROW(101)] });
+    const res = makeRes();
+    await addBatch(multipart(STAFF_TB), res);
+    expect(res.statusCode).toBe(200);
+    expect(batch.addStaffDeductionBatch.mock.calls[0][0]).toMatchObject({
+      fields: {
+        kind_id: 47, subkind_id: null, month: '2026-12', comment: 'Акт № 7',
+        violation_object_id: '7f1c2d3e-4b5a-4c6d-8e7f-901234567890', violation_place: '3 этаж', violation_date: '2026-12-01',
+      },
+      items: [{ employeeId: 100, amount: 5000 }, { employeeId: 101, amount: 2500.5 }],
+      files: [{ fileName: 'prikaz.pdf' }],
+    });
+  });
+
+  it('плановое бессрочно (JSON) и с последним месяцем (multipart)', async () => {
+    plannedBatch.addPlannedDeductionBatch.mockResolvedValue({ status: 'created', rows: [] });
+    const open = makeRes();
+    await plannedAdd(makeReq({ body: PLANNED_OPEN }), open);
+    expect(open.statusCode).toBe(200);
+    expect(plannedBatch.addPlannedDeductionBatch.mock.calls[0][0]).toMatchObject({
+      fields: { kind_id: 45, subkind_id: 1, month_from: '2026-12', month_to: null, last_month_amount: null, comment: null },
+      items: [{ employeeId: 100, amount: 700 }, { employeeId: 101, amount: 700 }],
+      files: [],
+    });
+
+    const last = makeRes();
+    await plannedAdd(multipart(PLANNED_LAST), last);
+    expect(last.statusCode).toBe(200);
+    expect(plannedBatch.addPlannedDeductionBatch.mock.calls[1][0]).toMatchObject({
+      fields: { kind_id: 45, subkind_id: null, month_from: '2026-12', month_to: '2027-03', last_month_amount: 300 },
+      files: [{ fileName: 'prikaz.pdf' }],
+    });
+    expect(r2.uploadObject).toHaveBeenCalledTimes(1);
+  });
+
+  it('плановая доплата без даты окончания и с ней', async () => {
+    scope.canWritePayrollRegistryEmployee.mockResolvedValue(true);
+    supplementBatch.addPlannedSupplementBatch.mockResolvedValue({ status: 'created', rows: [{}, {}] });
+    for (const body of [SUPPLEMENT_OPEN, SUPPLEMENT_DATED]) {
+      const res = makeRes();
+      await addPlannedSupplementBatchHandler(makeReq({ body }), res);
+      expect(res.statusCode).toBe(200);
+    }
+    expect(supplementBatch.addPlannedSupplementBatch.mock.calls.map(call => call[0].fields)).toEqual([
+      { dateFrom: '2026-12-01', dateTo: null, comment: null },
+      { dateFrom: '2026-12-01', dateTo: '2027-03-31', comment: 'Совмещение' },
+    ]);
+  });
+
+  it('нет права (multipart) — 403 BATCH_NO_ACCESS с причиной у строки, а не 400 разбора', async () => {
+    canWrite.mockImplementation(async (_req: unknown, id: number) => id !== 101);
+    const staff = makeRes();
+    await addBatch(multipart(STAFF_TB), staff);
+    expect(staff.statusCode).toBe(403);
+    expect(staff.body).toMatchObject({
+      code: 'BATCH_NO_ACCESS', refusals: [{ employee_id: 101, code: 'BATCH_NO_ACCESS', error: 'Нет доступа к сотруднику' }],
+    });
+    const planned = makeRes();
+    await plannedAdd(multipart(PLANNED_LAST), planned);
+    expect(planned.statusCode).toBe(403);
+    expect(planned.body).toMatchObject({ code: 'BATCH_NO_ACCESS', employee_ids: [101] });
+    expect(r2.uploadObject).not.toHaveBeenCalled();
   });
 });
