@@ -8,7 +8,12 @@ import {
   type FileUrlDisposition,
   type IDocumentFileChanges,
 } from './documentFilesRequest';
-import { sendPayrollBatch, type IPayrollBatchItem, type IPayrollBatchResult } from './payrollBatchRequest';
+import {
+  sendPayrollBatch,
+  type IDocumentCopyFields,
+  type IPayrollBatchItem,
+  type IPayrollBatchResult,
+} from './payrollBatchRequest';
 import { payrollService } from './payrollService';
 import {
   plannedDeductionApi,
@@ -248,7 +253,7 @@ export interface IOneTimeCandidate {
 }
 
 /** Разовая доплата нескольким сотрудникам: сумма у каждого своя, остальное общее. */
-export interface IOneTimeBatchPayload {
+export interface IOneTimeBatchPayload extends IDocumentCopyFields {
   /** YYYY-MM. */
   month: string;
   reason: string;

@@ -14,6 +14,15 @@ export interface IPayrollBatchItem {
   amount: number;
 }
 
+/**
+ * «Копировать» (этап 4): файлы исходного документа того же вида, переносимые в новые (удержания — строки на те же
+ * объекты, разовая доплата — копия объекта каждой). Нет — обычное добавление.
+ */
+export interface IDocumentCopyFields {
+  copy_from_id?: number;
+  copy_file_ids?: number[];
+}
+
 /** replayed — это был повтор уже сохранённого, новых строк нет; count — сотрудников в операции. */
 export interface IPayrollBatchResult {
   replayed: boolean;

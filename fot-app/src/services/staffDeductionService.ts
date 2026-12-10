@@ -9,7 +9,12 @@ import {
   type IDocumentFileChanges,
 } from './documentFilesRequest';
 import type { IDormitoryCandidate } from './dormitoryService';
-import { sendPayrollBatch, type IPayrollBatchItem, type IPayrollBatchResult } from './payrollBatchRequest';
+import {
+  sendPayrollBatch,
+  type IDocumentCopyFields,
+  type IPayrollBatchItem,
+  type IPayrollBatchResult,
+} from './payrollBatchRequest';
 
 /** Файл удержания (миграция 403): ссылку на него выдаёт fileUrl раздела по клику. */
 export interface IDeductionFile {
@@ -82,7 +87,9 @@ export interface IStaffDeductionPayload {
 }
 
 /** Удержание сразу нескольким (миграция 405): сумма у каждого своя, вид, месяц, место, комментарий — общие. */
-export type IStaffDeductionBatchPayload = Omit<IStaffDeductionPayload, 'amount'> & { items: IPayrollBatchItem[] };
+export type IStaffDeductionBatchPayload = Omit<IStaffDeductionPayload, 'amount'>
+  & IDocumentCopyFields
+  & { items: IPayrollBatchItem[] };
 
 /** Объект для «Места» нарушения (skud_objects). */
 export interface IDeductionViolationObject {
@@ -148,7 +155,9 @@ export interface IPlannedDeductionPayload {
 }
 
 /** Плановое удержание сразу нескольким (миграция 405): сумма в месяц у каждого своя, остальное общее. */
-export type IPlannedDeductionBatchPayload = Omit<IPlannedDeductionPayload, 'amount'> & { items: IPayrollBatchItem[] };
+export type IPlannedDeductionBatchPayload = Omit<IPlannedDeductionPayload, 'amount'>
+  & IDocumentCopyFields
+  & { items: IPayrollBatchItem[] };
 
 /** Что сделал «Убрать»: закрыл период месяцем перед текущим или удалил строку. */
 export type PlannedDeductionRemoval = 'closed' | 'removed';

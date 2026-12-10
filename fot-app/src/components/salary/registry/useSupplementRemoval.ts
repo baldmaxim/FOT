@@ -4,6 +4,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '../../../api/client';
 import { useToast } from '../../../contexts/ToastContext';
 import { DORMITORY_STAYS_KEY } from '../../../services/dormitoryService';
+import { PAYROLL_SUMMARY_KEYS } from '../../../services/payrollSummaryService';
+import { TIMESHEET_SALARY_KEY_PREFIX } from '../../../utils/deductionQueries';
 import {
   PAYROLL_TERMS_PREFIX,
   payrollRegistryService,
@@ -35,8 +37,13 @@ export const useSupplementRemoval = () => {
   /** Квартира, из которой выселяют, — окно «Дата выезда» открыто. */
   const [housingCheckout, setHousingCheckout] = useState<IHousingAllowanceRow | null>(null);
 
-  // Плановая — та же, что в окне сотрудника: префикс перечитывает и список «Расчётов», и окно, и таблицы «Справочника».
-  const refreshSupplements = () => queryClient.invalidateQueries({ queryKey: PAYROLL_TERMS_PREFIX });
+  // Плановая — та же, что в окне сотрудника: префикс перечитывает и список «Расчётов», и окно, и таблицы «Справочника»;
+  // доплаты входят и в «К выплате» «Свода» и «Табеля → Зарплата».
+  const refreshSupplements = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: PAYROLL_TERMS_PREFIX }),
+    queryClient.invalidateQueries({ queryKey: [PAYROLL_SUMMARY_KEYS.months[0]] }),
+    queryClient.invalidateQueries({ queryKey: TIMESHEET_SALARY_KEY_PREFIX }),
+  ]);
   // Квартира — ещё и вкладка кадров «Проживание».
   const refreshHousing = () => Promise.all([
     queryClient.invalidateQueries({ queryKey: PAYROLL_TERMS_PREFIX }),

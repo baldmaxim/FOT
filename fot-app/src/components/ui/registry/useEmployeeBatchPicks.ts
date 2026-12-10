@@ -18,13 +18,14 @@ export interface IBatchSaveFailure {
 /**
  * Выбранные окна «на нескольких» (доплаты и удержания): клик по подсказке выбирает или снимает, у строки своя сумма и
  * ✕. Ответ сервера по строке (нет доступа, уволен, пересечение) держится до правки этой строки. onEdit — снять
- * ошибку окна при любой правке выбора.
+ * ошибку окна при любой правке выбора. initial — выбранные при открытии («Копировать»: сотрудник строки).
  */
 export const useEmployeeBatchPicks = <C extends IBatchCandidate>(
   isUnavailable: (candidate: C) => boolean,
   onEdit: () => void,
+  initial: readonly IBatchPick<C>[] = [],
 ) => {
-  const [picks, setPicks] = useState<IBatchPick<C>[]>([]);
+  const [picks, setPicks] = useState<IBatchPick<C>[]>(() => [...initial]);
   const [serverErrors, setServerErrors] = useState<ReadonlyMap<number, string>>(new Map());
   const selectedIds = useMemo(() => new Set(picks.map(pick => pick.candidate.id)), [picks]);
 

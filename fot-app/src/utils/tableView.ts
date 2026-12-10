@@ -86,6 +86,9 @@ export const REGISTRY_NUM_WIDTH = 48;
 export const REGISTRY_NAME_MIN_WIDTH = 170;
 export const REGISTRY_ACTIONS_WIDTH = 84;
 export const REGISTRY_ACTIONS_WIDTH_TOUCH = 116;
+/** С «Копировать» — третья кнопка: +28 и зазор 4 (на телефоне +44 и 4). */
+export const REGISTRY_ACTIONS_WIDE_WIDTH = 116;
+export const REGISTRY_ACTIONS_WIDE_WIDTH_TOUCH = 164;
 /** Заголовку столбца кроме подписи: паддинги 24 + стрелка 16 (12 и зазор 4) + зазор 2 + воронка 16. */
 export const REGISTRY_HEADER_EXTRA = 58;
 /** Ячейке кроме текста: паддинги 24 + запас 4 на расхождение замера canvas и вёрстки. */

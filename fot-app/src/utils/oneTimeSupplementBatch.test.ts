@@ -78,5 +78,7 @@ describe('строки и итог', () => {
     expect(firedMonthError(candidate, '2026-05')).toBe('Уволен 15.11.2026 — выберите месяц не позже: апрель 2026');
     expect(firedMonthError(fired(2, []), '2026-05')).toBe('Уволен 15.11.2026 — доплату за эти месяцы не внести');
     expect(firedMonthError(active(3), '2030-01')).toBeNull();
+    // «Копировать»: уволенный строки — месяцы не известны (не из поиска), проверит сервер.
+    expect(firedMonthError({ ...fired(4, []), allowed_months: null }, '2030-01')).toBeNull();
   });
 });

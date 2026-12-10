@@ -100,8 +100,9 @@ interface IDeductionRegistryTabsProps<Staff extends IStaffDeduction> {
 }
 
 type EditorState =
-  | { mode: 'add-staff' }
-  | { mode: 'add-planned' }
+  /** source — «Копировать» (этап 4): окно добавления, заполненное этой строкой. */
+  | { mode: 'add-staff'; source?: IStaffDeduction }
+  | { mode: 'add-planned'; source?: IPlannedDeduction }
   | { mode: 'staff'; row: IStaffDeduction }
   | { mode: 'planned'; row: IPlannedDeduction }
   /** document — ✎ строки участка (пересчёт документа); нет — новый. */
@@ -113,6 +114,10 @@ const monthRowKey = (row: IDeductionMonthRow): string => row.key;
 const plannedRowKey = (row: IPlannedDeduction): string => `planned:${row.id}`;
 const canEditMonthRow = (row: IDeductionMonthRow): boolean => row.can_edit;
 const canEditPlannedRow = (row: IPlannedDeduction): boolean => row.can_edit;
+/** «Копировать» — у разового и планового, и у удалённых; строку участка (миграция 404) — нет: её создаёт документ. */
+const canCopyMonthRow = (row: IDeductionMonthRow): boolean => (
+  row.planned !== undefined || (row.staff !== undefined && !isDistributionRow(row.staff))
+);
 
 /** Файлы удержания строки (миграция 403): документ и путь ссылки — у разового и планового свои. */
 interface IFilesTarget {
@@ -293,6 +298,11 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
     else if (row.staff?.distribution_id != null) void editDistribution(row.staff.distribution_id, row.key);
     else if (row.staff) setEditor({ mode: 'staff', row: row.staff });
   };
+  // Плановое из «Удержаний за месяц» — строкой периода (сумма в месяц периода, не этого месяца).
+  const copyMonthRow = (row: IDeductionMonthRow) => {
+    if (row.planned) setEditor({ mode: 'add-planned', source: row.planned });
+    else if (row.staff) setEditor({ mode: 'add-staff', source: row.staff });
+  };
   const deleteMonthRow = (row: IDeductionMonthRow) => {
     if (row.planned) void removePlanned(row.planned, row.key);
     else if (row.staff?.distribution_id != null) void removeDistribution(row.staff.distribution_id, row.key);
@@ -343,6 +353,8 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
           onEdit={canEdit ? editMonthRow : undefined}
           onDelete={canEdit ? deleteMonthRow : undefined}
           canEditRow={canEditMonthRow}
+          onCopy={canEdit ? copyMonthRow : undefined}
+          canCopyRow={canCopyMonthRow}
           busyKey={busyKey}
           groupRows={EMPLOYEE_ROW_GROUP}
           isDeleted={isDeletedDocument}
@@ -372,6 +384,7 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
           onAdd={canEdit ? () => setEditor({ mode: 'add-planned' }) : undefined}
           onEdit={canEdit ? row => setEditor({ mode: 'planned', row }) : undefined}
           onDelete={canEdit ? row => { void removePlanned(row, plannedRowKey(row)); } : undefined}
+          onCopy={canEdit ? row => setEditor({ mode: 'add-planned', source: row }) : undefined}
           deleteLabel="Убрать"
           canEditRow={canEditPlannedRow}
           busyKey={busyKey}
@@ -406,6 +419,7 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
         <StaffDeductionBatchForm
           kinds={kinds}
           api={api.staffEditor}
+          source={editor.source}
           raised={raised}
           onClose={() => setEditor(null)}
           onSaved={() => { void refresh(); }}
@@ -434,6 +448,7 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
         <PlannedDeductionBatchForm
           kinds={kinds}
           api={api.plannedEditor}
+          source={editor.source}
           raised={raised}
           onClose={() => setEditor(null)}
           onSaved={() => { void refresh(); }}

@@ -64,8 +64,9 @@ const SUPPLEMENT_TABS: ReadonlyArray<IRegistryTab<SupplementTab>> = [
 
 /** Вид операции, а не вкладка: из «Доплаты за месяц» правятся строки всех видов. */
 type EditorState =
-  | { mode: 'add-one-time' }
-  | { mode: 'add-planned' }
+  /** source — «Копировать» (этап 4): окно добавления, заполненное этой доплатой. */
+  | { mode: 'add-one-time'; source?: IPayrollSupplementRow }
+  | { mode: 'add-planned'; source?: IPayrollSupplementRow }
   | { mode: 'add-housing' }
   | { mode: 'supplement'; row: IPayrollSupplementRow }
   | { mode: 'housing'; row: IHousingAllowanceRow }
@@ -76,6 +77,11 @@ const sendHousingExport = payrollRegistryService.exportTable('housing');
 const rowKey = (row: ISupplementRegistryRow): string => row.key;
 const rowName = (row: { full_name: string }): string => row.full_name;
 const canEditHousing = (row: IHousingAllowanceRow): boolean => row.can_edit;
+/** «Копировать» — разовая и плановая (и удалённые); квартиры — нет. */
+const canCopySupplementRow = (row: ISupplementRegistryRow): boolean => row.supplement !== null;
+const copyEditor = (row: IPayrollSupplementRow): EditorState => (
+  row.kind === 'one_time' ? { mode: 'add-one-time', source: row } : { mode: 'add-planned', source: row }
+);
 
 /** Комментарий плановой (миграция 364): в ячейке — до двух строк, полностью — подсказкой; пусто — обычное «—». */
 const commentCell = (comment: string | null | undefined): ReactNode | undefined => (
@@ -207,6 +213,9 @@ export const SupplementRegistry: FC<ISupplementRegistryProps> = ({ canEdit, onCl
     if (row.supplement) setEditor({ mode: 'supplement', row: row.supplement });
     else if (row.housing) setEditor({ mode: 'housing', row: row.housing });
   };
+  const handleCopy = (row: ISupplementRegistryRow) => {
+    if (row.supplement) setEditor(copyEditor(row.supplement));
+  };
   const handleDelete = (row: ISupplementRegistryRow) => {
     if (row.supplement) void removeSupplement(row.supplement);
     else if (row.housing) void removeHousing(row.housing, row.key);
@@ -257,6 +266,8 @@ export const SupplementRegistry: FC<ISupplementRegistryProps> = ({ canEdit, onCl
           onDelete={canEdit ? handleDelete : undefined}
           deleteLabel="Убрать"
           canEditRow={canEditSupplementRow}
+          onCopy={canEdit ? handleCopy : undefined}
+          canCopyRow={canCopySupplementRow}
           busyKey={busyKey}
           groupRows={EMPLOYEE_ROW_GROUP}
           cellRenderers={cellRenderers}
@@ -287,6 +298,7 @@ export const SupplementRegistry: FC<ISupplementRegistryProps> = ({ canEdit, onCl
           onDelete={canEdit ? row => { void removeSupplement(row); } : undefined}
           deleteLabel="Убрать"
           canEditRow={canEditSupplement}
+          onCopy={canEdit ? row => setEditor(copyEditor(row)) : undefined}
           busyKey={busyKey}
           cellRenderers={PLANNED_CELL_RENDERERS}
           isDeleted={isDeletedDocument}
@@ -331,11 +343,13 @@ export const SupplementRegistry: FC<ISupplementRegistryProps> = ({ canEdit, onCl
         />
       ) : editor?.mode === 'add-one-time' ? (
         <OneTimeSupplementAddForm
+          source={editor.source}
           onClose={() => setEditor(null)}
           onSaved={() => { void refreshSupplements(); }}
         />
       ) : editor?.mode === 'add-planned' ? (
         <PlannedSupplementBatchForm
+          source={editor.source}
           onClose={() => setEditor(null)}
           onSaved={() => { void refreshSupplements(); }}
         />

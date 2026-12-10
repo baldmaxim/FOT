@@ -2,7 +2,13 @@ import { useId, useMemo, useRef, useState, type FC } from 'react';
 
 import { ApiError } from '../../../api/client';
 import { useToast } from '../../../contexts/ToastContext';
-import { payrollRegistryService, type IOneTimeCandidate } from '../../../services/payrollRegistryService';
+import {
+  payrollRegistryService,
+  type IOneTimeCandidate,
+  type IPayrollSupplementFile,
+  type IPayrollSupplementRow,
+} from '../../../services/payrollRegistryService';
+import { copyInitialPicks, documentCopyFields, withKeptMonth } from '../../../utils/documentCopy';
 import { formatDate, formatMonthLabel } from '../../../utils/formatMoney';
 import { moscowTodayIso } from '../../../utils/moscowDate';
 import {
@@ -11,9 +17,11 @@ import {
   parseOneTimeBatch,
   type OneTimeBatchField,
 } from '../../../utils/oneTimeSupplementBatch';
+import { rateAmountInputValue } from '../../../utils/payrollDictionary';
 import { oneTimeMonthOptions, reasonAfterDelete, reasonAfterRename } from '../../../utils/payrollRegistryForms';
 import { supplementFilesError } from '../../../utils/payrollSupplementFiles';
 import { PLANNED_SUPPLEMENT_COMMENT_MAX_LENGTH } from '../../../utils/plannedSupplementComment';
+import { FilePreviewModal } from '../../documents/FilePreviewModal';
 import { ClearableInput } from '../../ui/ClearableInput';
 import { EmployeeMultiSearchField } from '../../ui/EmployeeMultiSearchField';
 import { BatchEmployeeAmounts } from '../../ui/registry/BatchEmployeeAmounts';
@@ -24,8 +32,14 @@ import { useEmployeeBatchPicks } from '../../ui/registry/useEmployeeBatchPicks';
 import { SupplementFilesField } from './SupplementFilesField';
 import { SupplementReasonField } from './SupplementReasonField';
 import { SupplementReasonsModal } from './SupplementReasonsModal';
+import { useSupplementFileOpen } from './useSupplementFileOpen';
 
 interface IOneTimeSupplementAddFormProps {
+  /**
+   * «Копировать» (этап 4): разовая, с которой окно заполнено, — её сотрудник выбран, «Сумма всем» — её сумма, месяц,
+   * основание, комментарий и файлы — её (каждой новой доплате — своя копия файла, ✕ — не переносить).
+   */
+  source?: IPayrollSupplementRow;
   onClose: () => void;
   /** Таблицу — обновить (сохранено или уже было сохранено). */
   onSaved: () => void;
@@ -56,25 +70,39 @@ const errorEmployeeIds = (err: ApiError): number[] => {
  * он числится работающим (как «Свод»). ✎ готовой доплаты — по одному сотруднику (SupplementForm). Окно широкое, как
  * все окна «на нескольких» (RegistryBatchLayout): выбранные — справа.
  */
-export const OneTimeSupplementAddForm: FC<IOneTimeSupplementAddFormProps> = ({ onClose, onSaved }) => {
+export const OneTimeSupplementAddForm: FC<IOneTimeSupplementAddFormProps> = ({ source, onClose, onSaved }) => {
   const errorId = useId();
   const toast = useToast();
   const operationId = useRef(crypto.randomUUID());
   const currentMonth = moscowTodayIso().slice(0, 7);
-  const monthOptions = useMemo(() => oneTimeMonthOptions(currentMonth), [currentMonth]);
-  const [commonAmount, setCommonAmount] = useState('');
-  const [month, setMonth] = useState(currentMonth);
-  const [reason, setReason] = useState('');
+  const sourceMonth = source?.month ?? null;
+  const monthOptions = useMemo(
+    () => withKeptMonth(oneTimeMonthOptions(currentMonth), sourceMonth),
+    [currentMonth, sourceMonth],
+  );
+  const [commonAmount, setCommonAmount] = useState(source ? rateAmountInputValue(source.amount) : '');
+  const [month, setMonth] = useState(sourceMonth ?? currentMonth);
+  const [reason, setReason] = useState(source?.reason ?? '');
   const [reasonsOpen, setReasonsOpen] = useState(false);
-  const [comment, setComment] = useState('');
+  const [comment, setComment] = useState(source?.comment ?? '');
   const [files, setFiles] = useState<File[]>([]);
+  // Файлы копируемой доплаты: переносятся копией объекта каждой новой; ✕ — не переносить.
+  const [keptFiles, setKeptFiles] = useState<readonly IPayrollSupplementFile[]>(source?.files ?? []);
+  const fileOpen = useSupplementFileOpen();
   const [error, setError] = useState<{ field: OneTimeBatchField | null; message: string } | null>(null);
   // После первой попытки сохранить строки показывают и «Укажите сумму»; месяц уволенного — сразу.
   const [attempted, setAttempted] = useState(false);
   const [saving, setSaving] = useState(false);
   const clearError = () => setError(null);
   // Ответ сервера по строкам (нет доступа, месяц уволенного) — до правки строки или месяца.
-  const batch = useEmployeeBatchPicks(isUnavailable, clearError);
+  // Сотрудник строки: месяцы уволенного не известны (allowed_months null) — их проверит сервер.
+  const [initialPicks] = useState(() => copyInitialPicks(source, {
+    employment_status: source?.employment_status ?? 'active',
+    dismissal_date: source?.dismissal_date ?? null,
+    can_edit: true,
+    allowed_months: null,
+  }));
+  const batch = useEmployeeBatchPicks<IOneTimeCandidate>(isUnavailable, clearError, initialPicks);
   const { picks, serverErrors } = batch;
 
   const rowErrors = useMemo(() => {
@@ -92,7 +120,7 @@ export const OneTimeSupplementAddForm: FC<IOneTimeSupplementAddFormProps> = ({ o
   }, [attempted, picks, commonAmount, month, serverErrors]);
 
   const pickFiles = (picked: File[]) => {
-    const message = supplementFilesError(picked, 0, files);
+    const message = supplementFilesError(picked, keptFiles.length, files);
     if (message) {
       setError({ field: null, message });
       return;
@@ -111,7 +139,11 @@ export const OneTimeSupplementAddForm: FC<IOneTimeSupplementAddFormProps> = ({ o
     }
     setSaving(true);
     try {
-      const result = await payrollRegistryService.addOneTimeBatch(operationId.current, parsed.payload, files);
+      const result = await payrollRegistryService.addOneTimeBatch(
+        operationId.current,
+        { ...parsed.payload, ...documentCopyFields(source?.id ?? null, keptFiles) },
+        files,
+      );
       toast.success(`Разовая доплата добавлена: ${result.created.length} сотр.`);
       onSaved();
       requestClose();
@@ -137,7 +169,7 @@ export const OneTimeSupplementAddForm: FC<IOneTimeSupplementAddFormProps> = ({ o
   return (
     <>
       <RegistryFormModal
-        title="Разовая доплата"
+        title={source ? 'Копия разовой доплаты' : 'Разовая доплата'}
         onClose={onClose}
         onSubmit={requestClose => { void handleSubmit(requestClose); }}
         saving={saving}
@@ -145,7 +177,7 @@ export const OneTimeSupplementAddForm: FC<IOneTimeSupplementAddFormProps> = ({ o
         errorId={errorId}
         raised
         wide
-        closeOnEscape={!reasonsOpen}
+        closeOnEscape={!reasonsOpen && !fileOpen.preview}
       >
         <RegistryBatchLayout
           search={(
@@ -223,15 +255,15 @@ export const OneTimeSupplementAddForm: FC<IOneTimeSupplementAddFormProps> = ({ o
               </label>
 
               <SupplementFilesField
-                kept={[]}
+                kept={keptFiles}
                 staged={files}
                 onPick={pickFiles}
-                onRemoveKept={() => undefined}
+                onRemoveKept={fileId => { setKeptFiles(current => current.filter(file => file.id !== fileId)); clearError(); }}
                 onRemoveStaged={index => { setFiles(current => current.filter((_, i) => i !== index)); clearError(); }}
-                onOpenKept={() => undefined}
+                onOpenKept={file => { if (source?.id != null) fileOpen.open(source.id, file); }}
                 disabled={saving}
               />
-              {files.length > 0 && picks.length > 1 && (
+              {files.length + keptFiles.length > 0 && picks.length > 1 && (
                 <p className={styles.hint}>Файлы прикрепятся к доплате каждого сотрудника.</p>
               )}
             </>
@@ -255,6 +287,14 @@ export const OneTimeSupplementAddForm: FC<IOneTimeSupplementAddFormProps> = ({ o
           onClose={() => setReasonsOpen(false)}
           onRenamed={(from, to) => setReason(current => reasonAfterRename(current, from, to))}
           onDeleted={name => setReason(current => reasonAfterDelete(current, name, null))}
+        />
+      )}
+      {fileOpen.preview && (
+        <FilePreviewModal
+          fileName={fileOpen.preview.fileName}
+          mimeType={fileOpen.preview.mimeType}
+          urlLoader={fileOpen.preview.urlLoader}
+          onClose={fileOpen.closePreview}
         />
       )}
     </>

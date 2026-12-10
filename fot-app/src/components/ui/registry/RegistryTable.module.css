@@ -42,6 +42,7 @@
  */
 .colNum        { width: 48px; }
 .colActions    { width: 84px; }
+.colActionsWide { width: 116px; }
 
 .table thead th {
   /* Ручка ширины столбца — у правого края (в таблице с закреплённой шапкой ниже — sticky, тоже позиционирован). */
@@ -245,6 +246,7 @@
   .table { min-width: var(--registry-min-width-touch); }
   .table td { height: 52px; }
   .colActions { width: 116px; }
+  .colActionsWide { width: 164px; }
   .iconBtn {
     width: 44px;
     height: 44px;

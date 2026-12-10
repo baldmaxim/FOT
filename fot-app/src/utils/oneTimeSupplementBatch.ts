@@ -36,8 +36,9 @@ const fail = (field: OneTimeBatchField, message: string) => ({ ok: false as cons
  * сервера). Работающий или месяц подходит — null.
  */
 export const firedMonthError = (candidate: IOneTimeCandidate, month: string): string | null => {
-  if (candidate.employment_status !== 'fired') return null;
-  const allowed = candidate.allowed_months ?? [];
+  // Месяцы не известны (сотрудник строки при «Копировать», не из поиска) — проверит сервер, ответ ляжет в строку.
+  if (candidate.employment_status !== 'fired' || candidate.allowed_months === null) return null;
+  const allowed = candidate.allowed_months;
   if (allowed.includes(month)) return null;
   const dismissed = `Уволен ${formatDate(candidate.dismissal_date)}`;
   const first = allowed[0];
