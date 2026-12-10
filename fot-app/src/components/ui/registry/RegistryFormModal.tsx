@@ -22,6 +22,8 @@ interface IRegistryFormModalProps {
   closeOnEscape?: boolean;
   /** Подпись кнопки отправки; по умолчанию «Сохранить». */
   submitLabel?: string;
+  /** Широкое окно «на нескольких» (до 1040px, RegistryBatchLayout): постоянной высоты, от 800px — список справа. */
+  wide?: boolean;
   /** Поля; функция — получает requestClose (своя кнопка внутри закрывает окно после записи). */
   children: ReactNode | ((requestClose: () => void) => ReactNode);
 }
@@ -33,7 +35,7 @@ interface IRegistryFormModalProps {
  */
 export const RegistryFormModal: FC<IRegistryFormModalProps> = ({
   title, onClose, onSubmit, saving, error, errorId, raised = false, submitDisabled = false, closeOnEscape = true,
-  submitLabel = 'Сохранить', children,
+  submitLabel = 'Сохранить', wide = false, children,
 }) => {
   const titleId = useId();
 
@@ -41,7 +43,7 @@ export const RegistryFormModal: FC<IRegistryFormModalProps> = ({
     <ModalShell
       onClose={onClose}
       overlayClassName={raised ? `${styles.overlay} ${styles.overlayRaised}` : styles.overlay}
-      containerClassName={styles.container}
+      containerClassName={wide ? `${styles.container} ${styles.containerWide}` : styles.container}
       closeOnEscape={closeOnEscape && !saving}
       aria-labelledby={titleId}
     >

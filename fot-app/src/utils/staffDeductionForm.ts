@@ -44,8 +44,8 @@ type ViolationPayload = Pick<IStaffDeductionPayload, 'violation_object_id' | 'vi
 
 const NO_VIOLATION: ViolationPayload = { violation_object_id: null, violation_place: null, violation_date: null };
 
-/** Поля нарушения для запроса; у вида без признака — пусто. */
-const parseViolation = (
+/** Поля нарушения для запроса; у вида без признака — пусто. Общее у окна на одного и на нескольких. */
+export const parseViolation = (
   draft: IViolationDraft,
 ): { ok: true; value: ViolationPayload } | { ok: false; field: StaffDeductionField; message: string } => {
   if (!draft.requiresPlaceDate) return { ok: true, value: NO_VIOLATION };

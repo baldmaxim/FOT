@@ -37,6 +37,7 @@ import { deletedRowTone } from '../../ui/registry/registryDeletedTone';
 import { RegistryTabs, type IRegistryTab } from '../../ui/registry/RegistryTabs';
 import { HousingAllowanceForm } from './HousingAllowanceForm';
 import { OneTimeSupplementAddForm } from './OneTimeSupplementAddForm';
+import { PlannedSupplementBatchForm } from './PlannedSupplementBatchForm';
 import { PayrollRegistryModal } from './PayrollRegistryModal';
 import { SupplementFilesModal } from './SupplementFilesModal';
 import { SupplementForm } from './SupplementForm';
@@ -105,7 +106,8 @@ const PLANNED_CELL_RENDERERS = {
  * на всех вкладках (useSupplementRemoval).
  * «Файлы» разовой (миграция 354): 📎N — один файл открывается сразу, несколько — окно списка; ссылка — по клику.
  * «Разовая доплата» (миграция 396) — окно OneTimeSupplementAddForm: сразу нескольким сотрудникам, и уволенным (под ФИО —
- * «Уволен дд.мм.гггг», отдел — из которого уволен).
+ * «Уволен дд.мм.гггг», отдел — из которого уволен). «Плановая доплата» (миграция 405) — PlannedSupplementBatchForm, тоже
+ * нескольким; оба окна широкие, выбранные — справа.
  * Комментарий разовой (миграция 385) — под основанием, до двух строк, полностью — подсказкой.
  */
 export const SupplementRegistry: FC<ISupplementRegistryProps> = ({ canEdit, onClose }) => {
@@ -332,10 +334,15 @@ export const SupplementRegistry: FC<ISupplementRegistryProps> = ({ canEdit, onCl
           onClose={() => setEditor(null)}
           onSaved={() => { void refreshSupplements(); }}
         />
+      ) : editor?.mode === 'add-planned' ? (
+        <PlannedSupplementBatchForm
+          onClose={() => setEditor(null)}
+          onSaved={() => { void refreshSupplements(); }}
+        />
       ) : editor && (
         <SupplementForm
-          kind={editor.mode === 'add-planned' ? 'planned' : 'one_time'}
-          row={editor.mode === 'supplement' ? editor.row : undefined}
+          kind={editor.row.kind}
+          row={editor.row}
           onClose={() => setEditor(null)}
           onSaved={() => { void refreshSupplements(); }}
         />

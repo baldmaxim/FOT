@@ -9,6 +9,7 @@ import {
   type IDocumentFileChanges,
 } from './documentFilesRequest';
 import type { IDormitoryCandidate } from './dormitoryService';
+import { sendPayrollBatch, type IPayrollBatchItem, type IPayrollBatchResult } from './payrollBatchRequest';
 
 /** Файл удержания (миграция 403): ссылку на него выдаёт fileUrl раздела по клику. */
 export interface IDeductionFile {
@@ -80,6 +81,9 @@ export interface IStaffDeductionPayload {
   comment?: string | null;
 }
 
+/** Удержание сразу нескольким (миграция 405): сумма у каждого своя, вид, месяц, место, комментарий — общие. */
+export type IStaffDeductionBatchPayload = Omit<IStaffDeductionPayload, 'amount'> & { items: IPayrollBatchItem[] };
+
 /** Объект для «Места» нарушения (skud_objects). */
 export interface IDeductionViolationObject {
   id: string;
@@ -142,6 +146,9 @@ export interface IPlannedDeductionPayload {
   /** Комментарий (миграция 403): null — снять; нет ключа — сервер оставит прежний. */
   comment?: string | null;
 }
+
+/** Плановое удержание сразу нескольким (миграция 405): сумма в месяц у каждого своя, остальное общее. */
+export type IPlannedDeductionBatchPayload = Omit<IPlannedDeductionPayload, 'amount'> & { items: IPayrollBatchItem[] };
 
 /** Что сделал «Убрать»: закрыл период месяцем перед текущим или удалил строку. */
 export type PlannedDeductionRemoval = 'closed' | 'removed';
@@ -217,6 +224,13 @@ export const plannedDeductionApi = (base: string) => ({
     await sendWithFiles('POST', base, { employee_id: employeeId, ...payload }, files);
   },
 
+  /** Нескольким сразу (миграция 405); пересечение у кого-то — 409 BATCH_EMPLOYEES_REFUSED, не записан никто. */
+  addBatch: (
+    operationId: string,
+    payload: IPlannedDeductionBatchPayload,
+    files: readonly File[] = [],
+  ): Promise<IPayrollBatchResult> => sendPayrollBatch(`${base}/batch`, operationId, payload, files),
+
   /** Строку уже изменили — ApiError 409 PLANNED_DEDUCTION_STALE. */
   update: async (
     row: Pick<IPlannedDeduction, 'id' | 'updated_at'>,
@@ -272,6 +286,13 @@ export const staffDeductionService = {
     );
     return res.data;
   },
+
+  /** Нескольким сразу (миграция 405): всё или ничего, файлы — один объект на всех. */
+  addBatch: (
+    operationId: string,
+    payload: IStaffDeductionBatchPayload,
+    files: readonly File[] = [],
+  ): Promise<IPayrollBatchResult> => sendPayrollBatch('/staff-deductions/batch', operationId, payload, files),
 
   /** Снимаемого файла уже нет — ApiError 409 FILES_STALE; стало бы больше 10 файлов — 400 SUPPLEMENT_FILES_LIMIT. */
   update: async (

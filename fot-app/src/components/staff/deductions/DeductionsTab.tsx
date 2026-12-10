@@ -27,6 +27,7 @@ const STAFF_DEDUCTIONS_API: IDeductionRegistryApi<IStaffDeduction> = {
   staffEditor: {
     searchEmployees: staffDeductionService.searchEmployees,
     add: staffDeductionService.add,
+    addBatch: staffDeductionService.addBatch,
     update: staffDeductionService.update,
     fileUrl: staffDeductionService.fileUrl,
     objects: { key: ['deduction-violation-objects', 'staff'], list: staffDeductionService.listObjects },
@@ -35,6 +36,7 @@ const STAFF_DEDUCTIONS_API: IDeductionRegistryApi<IStaffDeduction> = {
   plannedEditor: {
     searchEmployees: staffDeductionService.searchEmployees,
     add: planned.add,
+    addBatch: planned.addBatch,
     update: planned.update,
     fileUrl: planned.fileUrl,
   },

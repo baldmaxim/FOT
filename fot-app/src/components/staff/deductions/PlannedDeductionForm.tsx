@@ -2,8 +2,10 @@ import { useId, useMemo, useState, type FC } from 'react';
 
 import { ApiError } from '../../../api/client';
 import type { DocumentFileUrl, IDocumentFileChanges } from '../../../services/documentFilesRequest';
+import type { IPayrollBatchResult } from '../../../services/payrollBatchRequest';
 import type {
   IPlannedDeduction,
+  IPlannedDeductionBatchPayload,
   IPlannedDeductionPayload,
   IStaffDeductionKind,
 } from '../../../services/staffDeductionService';
@@ -33,13 +35,19 @@ import { DeductionKindFields } from './DeductionKindFields';
 import { useDeductionAttachments } from './useDeductionAttachments';
 
 /** Кандидат «Добавить сотрудника»: can_edit false — неактивен; dismissal_date — уволен (начало не позже увольнения). */
-type PlannedCandidate = IEmployeeSearchCandidate & { can_edit?: boolean; dismissal_date?: string | null };
+export type PlannedCandidate = IEmployeeSearchCandidate & { can_edit?: boolean; dismissal_date?: string | null };
 
 /** Где правят плановое: кадры или «Зарплата» — те же записи, у разделов свои поиск, права и охват. */
 export interface IPlannedDeductionEditorApi {
   searchEmployees: (term: string, signal: AbortSignal) => Promise<PlannedCandidate[]>;
   /** Файлы (миграция 403) — тем же запросом, удержание и файлы сохраняются вместе или никак. */
   add: (employeeId: number, payload: IPlannedDeductionPayload, files: readonly File[]) => Promise<unknown>;
+  /** Нескольким сразу (миграция 405, окно PlannedDeductionBatchForm): всё или ничего. */
+  addBatch: (
+    operationId: string,
+    payload: IPlannedDeductionBatchPayload,
+    files: readonly File[],
+  ) => Promise<IPayrollBatchResult>;
   update: (
     row: Pick<IPlannedDeduction, 'id' | 'updated_at'>,
     payload: IPlannedDeductionPayload,

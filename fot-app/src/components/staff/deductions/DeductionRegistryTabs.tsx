@@ -49,7 +49,9 @@ import { deletedRowTone } from '../../ui/registry/registryDeletedTone';
 import { RegistryTabs, type IRegistryTab } from '../../ui/registry/RegistryTabs';
 import tabStyles from '../../ui/registry/RegistryTabs.module.css';
 import { DeductionDistributionModal } from './DeductionDistributionModal';
+import { PlannedDeductionBatchForm } from './PlannedDeductionBatchForm';
 import { PlannedDeductionForm, type IPlannedDeductionEditorApi } from './PlannedDeductionForm';
+import { StaffDeductionBatchForm } from './StaffDeductionBatchForm';
 import { StaffDeductionModal, type IStaffDeductionEditorApi } from './StaffDeductionModal';
 
 type DeductionTab = 'month' | 'planned';
@@ -125,7 +127,8 @@ type KindCellRow = IDeductionMonthRow | IPlannedDeduction;
 /**
  * «Удержания» кадров и «Справочника» «Зарплаты» (миграции 321, 357) — вкладки одного окна, месяц общий, поиск и
  * фильтры у каждой свои. «Удержания за месяц» — помесячные и плановые выбранных месяцев (плановые сервер
- * разворачивает тем же SQL, что и расчёт), столбец «Тип»; «Добавить сотрудника» — помесячное. «Плановые удержания» —
+ * разворачивает тем же SQL, что и расчёт), столбец «Тип»; «Добавить сотрудника» — помесячное нескольким сразу (миграция
+ * 405, StaffDeductionBatchForm; плановое — PlannedDeductionBatchForm), ✎ — по одному. «Плановые удержания» —
  * периоды; «Убрать» идущее закрывает месяцем перед текущим (прошлые месяцы остаются), остальное удаляет.
  * Удалённые (миграция 402) остаются зачёркнутыми, под видом — когда и кто удалил; «Удалённые» в фильтре ФИО — скрыть.
  */
@@ -399,9 +402,18 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
         />
       )}
 
-      {(editor?.mode === 'add-staff' || editor?.mode === 'staff') && (
+      {editor?.mode === 'add-staff' && (
+        <StaffDeductionBatchForm
+          kinds={kinds}
+          api={api.staffEditor}
+          raised={raised}
+          onClose={() => setEditor(null)}
+          onSaved={() => { void refresh(); }}
+        />
+      )}
+      {editor?.mode === 'staff' && (
         <StaffDeductionModal
-          deduction={editor.mode === 'staff' ? editor.row : undefined}
+          deduction={editor.row}
           kinds={kinds}
           api={api.staffEditor}
           raised={raised}
@@ -418,9 +430,18 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
           onSaved={() => { void refresh(); }}
         />
       )}
-      {(editor?.mode === 'add-planned' || editor?.mode === 'planned') && (
+      {editor?.mode === 'add-planned' && (
+        <PlannedDeductionBatchForm
+          kinds={kinds}
+          api={api.plannedEditor}
+          raised={raised}
+          onClose={() => setEditor(null)}
+          onSaved={() => { void refresh(); }}
+        />
+      )}
+      {editor?.mode === 'planned' && (
         <PlannedDeductionForm
-          deduction={editor.mode === 'planned' ? editor.row : undefined}
+          deduction={editor.row}
           kinds={kinds}
           api={api.plannedEditor}
           raised={raised}

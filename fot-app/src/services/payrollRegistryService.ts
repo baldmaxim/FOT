@@ -8,11 +8,13 @@ import {
   type FileUrlDisposition,
   type IDocumentFileChanges,
 } from './documentFilesRequest';
+import { sendPayrollBatch, type IPayrollBatchItem, type IPayrollBatchResult } from './payrollBatchRequest';
 import { payrollService } from './payrollService';
 import {
   plannedDeductionApi,
   type IDeductionViolationObject,
   type IStaffDeduction,
+  type IStaffDeductionBatchPayload,
   type IStaffDeductionPayload,
 } from './staffDeductionService';
 
@@ -213,6 +215,14 @@ export interface IPlannedSupplementFields {
   comment?: string | null;
 }
 
+/** Плановая доплата сразу нескольким (миграция 405): сумма ₽/мес у каждого своя, даты и комментарий — общие. */
+export interface IPlannedSupplementBatchPayload {
+  date_from: string;
+  date_to: string | null;
+  comment: string | null;
+  items: IPayrollBatchItem[];
+}
+
 export interface IOneTimeSupplementFields {
   /** YYYY-MM. */
   month: string;
@@ -338,6 +348,10 @@ export const payrollRegistryService = {
   addPlanned: async (employeeId: number, fields: IPlannedSupplementFields): Promise<void> => {
     await apiClient.post('/payroll/supplements/planned', { employee_id: employeeId, ...fields });
   },
+
+  /** Нескольким сразу (миграция 405); такая же уже есть у кого-то — 409 BATCH_EMPLOYEES_REFUSED, не записан никто. */
+  addPlannedBatch: (operationId: string, payload: IPlannedSupplementBatchPayload): Promise<IPayrollBatchResult> =>
+    sendPayrollBatch('/payroll/supplements/planned/batch', operationId, payload),
 
   setPlanned: async (employeeId: number, fields: IPlannedSupplementFields): Promise<void> => {
     await apiClient.put(`/payroll/supplements/planned/employee/${employeeId}`, fields);
@@ -526,6 +540,13 @@ export const payrollRegistryService = {
   addDeduction: async (employeeId: number, payload: IStaffDeductionPayload, files: readonly File[] = []): Promise<void> => {
     await sendWithFiles('POST', '/payroll/staff-deductions', { employee_id: employeeId, ...payload }, files);
   },
+
+  /** Нескольким сразу (миграция 405): всё или ничего, файлы — один объект на всех. */
+  addDeductionBatch: (
+    operationId: string,
+    payload: IStaffDeductionBatchPayload,
+    files: readonly File[] = [],
+  ): Promise<IPayrollBatchResult> => sendPayrollBatch('/payroll/staff-deductions/batch', operationId, payload, files),
 
   /** Файлы (миграция 403): новые — тем же запросом, снятые — remove_file_ids. */
   updateDeduction: async (

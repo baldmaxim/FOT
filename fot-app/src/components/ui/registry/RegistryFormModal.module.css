@@ -80,6 +80,12 @@
 .closeButton:hover:not(:disabled) { background: var(--surface-hover); color: var(--text-primary); }
 .closeButton:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+/*
+ * Колонки окна «на нескольких» — по ширине самого окна, а не экрана: внутри окна «Справочника» оно уже экрана
+ * (@container в RegistryBatchLayout и BatchEmployeeAmounts).
+ */
+.containerWide .body { container-type: inline-size; }
+
 .body {
   flex: 1 1 auto;
   min-height: 0;
@@ -259,6 +265,11 @@
 @media (min-width: 769px) {
   .overlay { padding-top: max(48px, 10dvh, env(safe-area-inset-top)); }
   .container { width: min(520px, 100%); }
+  /*
+   * Широкое окно «на нескольких» (RegistryBatchLayout): постоянная высота — выбор сотрудников не двигает окно; в две
+   * колонки тело прокручивает не целиком, а по колонкам (поля слева, выбранные справа); «Сохранить» всегда видна.
+   */
+  .containerWide { width: min(1040px, 100%); height: min(720px, 100%); }
   .dates { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .dateInput.dateInput { height: 36px; }
   .select { min-height: 36px; font-size: 13px; }

@@ -1,11 +1,34 @@
 /*
- * Выбранные сотрудники окна «Разовая доплата» (SupplementEmployeeAmounts). Mobile-first: ФИО и ✕ сверху, сумма во всю
+ * Выбранные сотрудники окна «на нескольких» (BatchEmployeeAmounts). Mobile-first: ФИО и ✕ сверху, сумма во всю
  * ширину под ними; с 480px — ФИО, сумма и ✕ в одну строку. Поле суммы — ClearableInput (44px, 16px на телефоне).
+ * Список прокручивается сам: в одну колонку — не выше половины экрана (поля окна ниже остаются досягаемы), в две
+ * (тело окна от 800px, RegistryBatchLayout) — вся высота правой колонки.
  */
 .block {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-height: 0;
+}
+
+.title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.empty {
+  margin: 0;
+  padding: 16px 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .list {
@@ -15,9 +38,14 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  max-height: 50dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .row {
+  flex: none;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 44px;
   grid-template-areas:
@@ -115,4 +143,11 @@
       'error error error';
   }
   .amount.amount { margin-right: 0; }
+}
+
+/* Две колонки: список занимает всю высоту правой колонки, итог прижат вниз. */
+@container (min-width: 800px) {
+  .block { flex: 1 1 auto; }
+  .list { flex: 1 1 auto; min-height: 0; max-height: none; }
+  .empty { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; }
 }

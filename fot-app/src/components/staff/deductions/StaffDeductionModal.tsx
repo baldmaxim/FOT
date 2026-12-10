@@ -3,9 +3,11 @@ import { useQuery } from '@tanstack/react-query';
 
 import { ApiError } from '../../../api/client';
 import type { DocumentFileUrl, IDocumentFileChanges } from '../../../services/documentFilesRequest';
+import type { IPayrollBatchResult } from '../../../services/payrollBatchRequest';
 import type {
   IDeductionViolationObject,
   IStaffDeduction,
+  IStaffDeductionBatchPayload,
   IStaffDeductionKind,
   IStaffDeductionPayload,
 } from '../../../services/staffDeductionService';
@@ -36,13 +38,19 @@ import { useDeductionAttachments } from './useDeductionAttachments';
  * Кандидат «Добавить сотрудника»; can_edit false — строка неактивна (нет права на сотрудника); dismissal_date — уволен
  * (кадры): месяц удержания не позже месяца увольнения.
  */
-type DeductionCandidate = IEmployeeSearchCandidate & { can_edit?: boolean; dismissal_date?: string | null };
+export type DeductionCandidate = IEmployeeSearchCandidate & { can_edit?: boolean; dismissal_date?: string | null };
 
 /** Где правят удержание: кадры или «Зарплата» — те же записи, у каждого раздела свои поиск, права и охват. */
 export interface IStaffDeductionEditorApi {
   searchEmployees: (term: string, signal: AbortSignal) => Promise<DeductionCandidate[]>;
   /** Файлы (миграция 403) — тем же запросом, удержание и файлы сохраняются вместе или никак. */
   add: (employeeId: number, payload: IStaffDeductionPayload, files: readonly File[]) => Promise<unknown>;
+  /** Нескольким сразу (миграция 405, окно StaffDeductionBatchForm): всё или ничего. */
+  addBatch: (
+    operationId: string,
+    payload: IStaffDeductionBatchPayload,
+    files: readonly File[],
+  ) => Promise<IPayrollBatchResult>;
   update: (deductionId: number, payload: IStaffDeductionPayload, files: IDocumentFileChanges) => Promise<unknown>;
   /** Ссылка на файл удержания — путь раздела. */
   fileUrl: DocumentFileUrl;

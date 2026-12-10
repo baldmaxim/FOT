@@ -7,10 +7,8 @@ import { formatDate, formatMonthLabel } from '../../../utils/formatMoney';
 import { moscowTodayIso } from '../../../utils/moscowDate';
 import {
   firedMonthError,
-  ONE_TIME_BATCH_MAX_EMPLOYEES,
   oneTimeBatchRowErrors,
   parseOneTimeBatch,
-  type IOneTimeBatchPick,
   type OneTimeBatchField,
 } from '../../../utils/oneTimeSupplementBatch';
 import { oneTimeMonthOptions, reasonAfterDelete, reasonAfterRename } from '../../../utils/payrollRegistryForms';
@@ -18,9 +16,11 @@ import { supplementFilesError } from '../../../utils/payrollSupplementFiles';
 import { PLANNED_SUPPLEMENT_COMMENT_MAX_LENGTH } from '../../../utils/plannedSupplementComment';
 import { ClearableInput } from '../../ui/ClearableInput';
 import { EmployeeMultiSearchField } from '../../ui/EmployeeMultiSearchField';
+import { BatchEmployeeAmounts } from '../../ui/registry/BatchEmployeeAmounts';
+import { RegistryBatchLayout } from '../../ui/registry/RegistryBatchLayout';
 import { RegistryFormModal } from '../../ui/registry/RegistryFormModal';
 import styles from '../../ui/registry/RegistryFormModal.module.css';
-import { SupplementEmployeeAmounts } from './SupplementEmployeeAmounts';
+import { useEmployeeBatchPicks } from '../../ui/registry/useEmployeeBatchPicks';
 import { SupplementFilesField } from './SupplementFilesField';
 import { SupplementReasonField } from './SupplementReasonField';
 import { SupplementReasonsModal } from './SupplementReasonsModal';
@@ -53,7 +53,8 @@ const errorEmployeeIds = (err: ApiError): number[] => {
  * своя — пустое поле строки берёт «Сумму всем»; месяц, основание, комментарий и файлы общие (у каждой доплаты — своя
  * копия файлов). Сохраняется всё или ничего. operation_id — один на открытие окна: двойной клик или повтор после
  * обрыва связи не задвоят доплату, сервер ответит уже сохранённым. Уволенному — месяц не позже месяца увольнения, когда
- * он числится работающим (как «Свод»). ✎ готовой доплаты — по одному сотруднику (SupplementForm).
+ * он числится работающим (как «Свод»). ✎ готовой доплаты — по одному сотруднику (SupplementForm). Окно широкое, как
+ * все окна «на нескольких» (RegistryBatchLayout): выбранные — справа.
  */
 export const OneTimeSupplementAddForm: FC<IOneTimeSupplementAddFormProps> = ({ onClose, onSaved }) => {
   const errorId = useId();
@@ -61,7 +62,6 @@ export const OneTimeSupplementAddForm: FC<IOneTimeSupplementAddFormProps> = ({ o
   const operationId = useRef(crypto.randomUUID());
   const currentMonth = moscowTodayIso().slice(0, 7);
   const monthOptions = useMemo(() => oneTimeMonthOptions(currentMonth), [currentMonth]);
-  const [picks, setPicks] = useState<IOneTimeBatchPick[]>([]);
   const [commonAmount, setCommonAmount] = useState('');
   const [month, setMonth] = useState(currentMonth);
   const [reason, setReason] = useState('');
@@ -71,11 +71,12 @@ export const OneTimeSupplementAddForm: FC<IOneTimeSupplementAddFormProps> = ({ o
   const [error, setError] = useState<{ field: OneTimeBatchField | null; message: string } | null>(null);
   // После первой попытки сохранить строки показывают и «Укажите сумму»; месяц уволенного — сразу.
   const [attempted, setAttempted] = useState(false);
-  // Ответ сервера по строкам (нет доступа, месяц уволенного) — до правки строки или месяца.
-  const [serverErrors, setServerErrors] = useState<ReadonlyMap<number, string>>(new Map());
   const [saving, setSaving] = useState(false);
+  const clearError = () => setError(null);
+  // Ответ сервера по строкам (нет доступа, месяц уволенного) — до правки строки или месяца.
+  const batch = useEmployeeBatchPicks(isUnavailable, clearError);
+  const { picks, serverErrors } = batch;
 
-  const selectedIds = useMemo(() => new Set(picks.map(pick => pick.candidate.id)), [picks]);
   const rowErrors = useMemo(() => {
     const errors = new Map<number, string>();
     if (attempted) {
@@ -89,36 +90,6 @@ export const OneTimeSupplementAddForm: FC<IOneTimeSupplementAddFormProps> = ({ o
     for (const [id, message] of serverErrors) errors.set(id, message);
     return errors;
   }, [attempted, picks, commonAmount, month, serverErrors]);
-
-  const clearError = () => setError(null);
-  const forgetServerError = (employeeId: number) => {
-    if (!serverErrors.has(employeeId)) return;
-    setServerErrors(current => new Map([...current].filter(([id]) => id !== employeeId)));
-  };
-
-  const togglePick = (candidate: IOneTimeCandidate) => {
-    clearError();
-    forgetServerError(candidate.id);
-    setPicks(current => {
-      if (current.some(pick => pick.candidate.id === candidate.id)) {
-        return current.filter(pick => pick.candidate.id !== candidate.id);
-      }
-      if (current.length >= ONE_TIME_BATCH_MAX_EMPLOYEES || isUnavailable(candidate)) return current;
-      return [...current, { candidate, amount: '' }];
-    });
-  };
-
-  const changeAmount = (employeeId: number, amount: string) => {
-    clearError();
-    forgetServerError(employeeId);
-    setPicks(current => current.map(pick => (pick.candidate.id === employeeId ? { ...pick, amount } : pick)));
-  };
-
-  const removePick = (employeeId: number) => {
-    clearError();
-    forgetServerError(employeeId);
-    setPicks(current => current.filter(pick => pick.candidate.id !== employeeId));
-  };
 
   const pickFiles = (picked: File[]) => {
     const message = supplementFilesError(picked, 0, files);
@@ -149,7 +120,7 @@ export const OneTimeSupplementAddForm: FC<IOneTimeSupplementAddFormProps> = ({ o
       const ids = apiError ? errorEmployeeIds(apiError) : [];
       if (ids.length > 0) {
         const rowMessage = apiError?.code === 'SUPPLEMENT_NO_ACCESS' ? 'Нет доступа к сотруднику' : apiError?.message ?? '';
-        setServerErrors(new Map(ids.map(id => [id, rowMessage])));
+        batch.setServerErrors(new Map(ids.map(id => [id, rowMessage])));
       }
       // Доплата этого окна уже сохранена (повтор с другими данными): таблицу — обновить.
       if (apiError?.code === 'SUPPLEMENT_OPERATION_REUSED') onSaved();
@@ -173,99 +144,109 @@ export const OneTimeSupplementAddForm: FC<IOneTimeSupplementAddFormProps> = ({ o
         error={error?.message ?? null}
         errorId={errorId}
         raised
+        wide
         closeOnEscape={!reasonsOpen}
       >
-        <div className={styles.dates}>
-          <label className={styles.field}>
-            <span className={styles.label}>Сумма всем, ₽</span>
-            <ClearableInput
-              value={commonAmount}
-              onValueChange={value => { setCommonAmount(value); clearError(); }}
-              inputMode="decimal"
-              autoComplete="off"
+        <RegistryBatchLayout
+          search={(
+            <>
+              <span className={styles.label}>Сотрудники</span>
+              <p className={styles.hint}>
+                Нажмите ФИО — добавить или убрать. Пустая сумма в строке — «Сумма всем».
+              </p>
+              <EmployeeMultiSearchField
+                selectedIds={batch.selectedIds}
+                onToggle={batch.toggle}
+                search={payrollRegistryService.searchOneTimeCandidates}
+                isDisabled={isUnavailable}
+                note={candidateNote}
+                canAdd={batch.canAdd}
+                disabled={saving}
+                invalid={error?.field === 'employee'}
+                describedBy={describedBy}
+              />
+            </>
+          )}
+          fields={(
+            <>
+              <div className={styles.dates}>
+                <label className={styles.field}>
+                  <span className={styles.label}>Сумма всем, ₽</span>
+                  <ClearableInput
+                    value={commonAmount}
+                    onValueChange={value => { setCommonAmount(value); clearError(); }}
+                    inputMode="decimal"
+                    autoComplete="off"
+                    disabled={saving}
+                    aria-invalid={error?.field === 'amount' || undefined}
+                    aria-describedby={describedBy}
+                    clearLabel="Очистить сумму всем"
+                  />
+                </label>
+                <label className={styles.field}>
+                  <span className={styles.label}>Месяц</span>
+                  <select
+                    className={styles.select}
+                    value={month}
+                    onChange={event => { setMonth(event.target.value); batch.clearServerErrors(); clearError(); }}
+                    disabled={saving}
+                    aria-invalid={error?.field === 'month' || undefined}
+                  >
+                    {monthOptions.map(option => (
+                      <option key={option} value={option}>{formatMonthLabel(option)}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <SupplementReasonField
+                value={reason}
+                onChange={value => { setReason(value); clearError(); }}
+                onOpenList={() => setReasonsOpen(true)}
+                disabled={saving}
+                invalid={error?.field === 'reason'}
+                describedBy={describedBy}
+              />
+
+              <label className={styles.field}>
+                <span className={styles.label}>Комментарий</span>
+                <ClearableInput
+                  value={comment}
+                  onValueChange={value => { setComment(value); clearError(); }}
+                  maxLength={PLANNED_SUPPLEMENT_COMMENT_MAX_LENGTH}
+                  autoComplete="off"
+                  disabled={saving}
+                  aria-invalid={error?.field === 'comment' || undefined}
+                  aria-describedby={describedBy}
+                  clearLabel="Очистить комментарий"
+                />
+              </label>
+
+              <SupplementFilesField
+                kept={[]}
+                staged={files}
+                onPick={pickFiles}
+                onRemoveKept={() => undefined}
+                onRemoveStaged={index => { setFiles(current => current.filter((_, i) => i !== index)); clearError(); }}
+                onOpenKept={() => undefined}
+                disabled={saving}
+              />
+              {files.length > 0 && picks.length > 1 && (
+                <p className={styles.hint}>Файлы прикрепятся к доплате каждого сотрудника.</p>
+              )}
+            </>
+          )}
+          picked={(
+            <BatchEmployeeAmounts
+              picks={picks}
+              commonAmount={commonAmount}
+              errors={rowErrors}
+              onAmountChange={batch.changeAmount}
+              onRemove={batch.remove}
               disabled={saving}
-              aria-invalid={error?.field === 'amount' || undefined}
-              aria-describedby={describedBy}
-              clearLabel="Очистить сумму всем"
             />
-          </label>
-          <label className={styles.field}>
-            <span className={styles.label}>Месяц</span>
-            <select
-              className={styles.select}
-              value={month}
-              onChange={event => { setMonth(event.target.value); setServerErrors(new Map()); clearError(); }}
-              disabled={saving}
-              aria-invalid={error?.field === 'month' || undefined}
-            >
-              {monthOptions.map(option => (
-                <option key={option} value={option}>{formatMonthLabel(option)}</option>
-              ))}
-            </select>
-          </label>
-        </div>
-
-        <div className={styles.field}>
-          <span className={styles.label}>Сотрудники</span>
-          <p className={styles.hint}>
-            Нажмите ФИО — добавить или убрать. Пустая сумма в строке — «Сумма всем».
-          </p>
-          <EmployeeMultiSearchField
-            selectedIds={selectedIds}
-            onToggle={togglePick}
-            search={payrollRegistryService.searchOneTimeCandidates}
-            isDisabled={isUnavailable}
-            note={candidateNote}
-            canAdd={picks.length < ONE_TIME_BATCH_MAX_EMPLOYEES}
-            disabled={saving}
-            invalid={error?.field === 'employee'}
-            describedBy={describedBy}
-          />
-          <SupplementEmployeeAmounts
-            picks={picks}
-            commonAmount={commonAmount}
-            errors={rowErrors}
-            onAmountChange={changeAmount}
-            onRemove={removePick}
-            disabled={saving}
-          />
-        </div>
-
-        <SupplementReasonField
-          value={reason}
-          onChange={value => { setReason(value); clearError(); }}
-          onOpenList={() => setReasonsOpen(true)}
-          disabled={saving}
-          invalid={error?.field === 'reason'}
-          describedBy={describedBy}
+          )}
         />
-
-        <label className={styles.field}>
-          <span className={styles.label}>Комментарий</span>
-          <ClearableInput
-            value={comment}
-            onValueChange={value => { setComment(value); clearError(); }}
-            maxLength={PLANNED_SUPPLEMENT_COMMENT_MAX_LENGTH}
-            autoComplete="off"
-            disabled={saving}
-            aria-invalid={error?.field === 'comment' || undefined}
-            aria-describedby={describedBy}
-            clearLabel="Очистить комментарий"
-          />
-        </label>
-
-        <SupplementFilesField
-          kept={[]}
-          staged={files}
-          onPick={pickFiles}
-          onRemoveKept={() => undefined}
-          onRemoveStaged={index => { setFiles(current => current.filter((_, i) => i !== index)); clearError(); }}
-          onOpenKept={() => undefined}
-          disabled={saving}
-        />
-        {files.length > 0 && picks.length > 1 && (
-          <p className={styles.hint}>Файлы прикрепятся к доплате каждого сотрудника.</p>
-        )}
       </RegistryFormModal>
 
       {/* Соседом формы, не внутри: submit полей списка не должен всплыть в «Сохранить» доплаты. */}

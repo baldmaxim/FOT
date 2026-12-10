@@ -27,6 +27,7 @@ const PAYROLL_DEDUCTIONS_API: IDeductionRegistryApi<IDeductionRegistryRow> = {
   staffEditor: {
     searchEmployees: payrollRegistryService.searchEmployees,
     add: payrollRegistryService.addDeduction,
+    addBatch: payrollRegistryService.addDeductionBatch,
     update: payrollRegistryService.updateDeduction,
     fileUrl: payrollRegistryService.deductionFileUrl,
     objects: { key: ['deduction-violation-objects', 'payroll'], list: payrollRegistryService.listDeductionObjects },
@@ -35,6 +36,7 @@ const PAYROLL_DEDUCTIONS_API: IDeductionRegistryApi<IDeductionRegistryRow> = {
   plannedEditor: {
     searchEmployees: payrollRegistryService.searchEmployees,
     add: plannedDeductions.add,
+    addBatch: plannedDeductions.addBatch,
     update: plannedDeductions.update,
     fileUrl: plannedDeductions.fileUrl,
   },
