@@ -89,15 +89,22 @@ const CREATED_BY_NAME_SQL = (param: string): string => (
   `(SELECT NULLIF(btrim(u.full_name), '') FROM user_profiles u WHERE u.id = ${param}::uuid)`
 );
 
-/** Новая действующая доплата. */
+/**
+ * Новая действующая доплата. operationId — сохранение окна «Плановая доплата» на нескольких (миграция 405); правка
+ * (replacesId) его не наследует: индекс «операция × сотрудник» — только у добавленных пакетом.
+ */
 export const insertPlannedPeriod = async (
   exec: DbExecutor,
-  input: { employeeId: number; value: ResolvedValue; createdBy: string | null; replacesId?: number | null },
+  input: {
+    employeeId: number; value: ResolvedValue; createdBy: string | null; replacesId?: number | null;
+    operationId?: string | null;
+  },
 ): Promise<void> => {
   await exec.query(
     `INSERT INTO payroll_planned_supplements
-       (employee_id, amount, date_from, date_to, comment, created_by, created_by_name, replaces_id, legacy_journal)
-     VALUES ($1, $2::numeric, $3::date, $4::date, $5, $6, ${CREATED_BY_NAME_SQL('$6')}, $7, false)`,
+       (employee_id, amount, date_from, date_to, comment, created_by, created_by_name, replaces_id, legacy_journal,
+        operation_id)
+     VALUES ($1, $2::numeric, $3::date, $4::date, $5, $6, ${CREATED_BY_NAME_SQL('$6')}, $7, false, $8::uuid)`,
     [
       input.employeeId,
       input.value.amount,
@@ -106,6 +113,7 @@ export const insertPlannedPeriod = async (
       input.value.comment,
       input.createdBy,
       input.replacesId ?? null,
+      input.operationId ?? null,
     ],
   );
 };

@@ -279,7 +279,7 @@ const readRow = async (client: PoolClient, id: number, lock: boolean): Promise<I
 const monthStart = (month: string | null): string | null => (month === null ? null : `${month}-01`);
 
 /** Пересекающийся действующий период того же вида и подвида у сотрудника (кроме exceptId); нет — null. */
-const findOverlap = async (
+export const findOverlap = async (
   client: PoolClient,
   employeeId: number,
   input: IPlannedDeductionInput,
@@ -329,7 +329,7 @@ const insertChange = async (
 };
 
 /** Ловит FK вида/подвида снаружи транзакции (ошибка внутри прерывает её — откат делает withTransaction). */
-const withRefMissing = async <T>(fn: () => Promise<T>): Promise<T | PlannedDeductionRefMissing> => {
+export const withRefMissing = async <T>(fn: () => Promise<T>): Promise<T | PlannedDeductionRefMissing> => {
   try {
     return await fn();
   } catch (err) {
@@ -357,23 +357,38 @@ export const addPlannedDeduction = async (
     await lockPayrollEmployee(client, employeeId);
     const existing = await findOverlap(client, employeeId, input, null);
     if (existing) return { conflict: 'exists' as const, existing };
-    const inserted = await client.query<{ id: number }>(
-      `INSERT INTO payroll_planned_deductions
-         (employee_id, kind_id, subkind_id, amount, month_from, month_to, last_month_amount, comment)
-       VALUES ($1, $2, $3, $4, $5::date, $6::date, $7, $8) RETURNING id`,
-      [
-        employeeId, input.kind_id, input.subkind_id, input.amount,
-        monthStart(input.month_from), monthStart(input.month_to), input.last_month_amount, input.comment ?? null,
-      ],
-    );
-    const plannedId = inserted.rows[0].id;
-    await insertDeductionFiles(client, 'planned', plannedId, options.files ?? []);
-    const row = await readRow(client, plannedId, false);
-    if (!row) throw new Error('Плановое удержание не найдено после добавления');
-    await insertChange(client, { action: 'assigned', plannedId: row.id, employeeId, after: row, before: null, actorId });
+    const row = await insertPlannedDeduction(client, { employeeId, input, actorId, files: options.files ?? [] });
     await options.audit?.(client, row);
     return row;
   }));
+};
+
+/**
+ * Строка планового с файлами и историей «назначено» в открытой транзакции под lockPayrollEmployee, пересечение уже
+ * проверено (одиночное добавление и пакет 405; operationId — сохранение окна на нескольких). Аудит — у вызывающего.
+ */
+export const insertPlannedDeduction = async (client: PoolClient, args: {
+  employeeId: number; input: IPlannedDeductionInput; actorId: string | null;
+  files: readonly INewOneTimeSupplementFile[]; operationId?: string | null;
+}): Promise<IPlannedDeduction> => {
+  const { employeeId, input } = args;
+  const inserted = await client.query<{ id: number }>(
+    `INSERT INTO payroll_planned_deductions
+       (employee_id, kind_id, subkind_id, amount, month_from, month_to, last_month_amount, comment, operation_id)
+     VALUES ($1, $2, $3, $4, $5::date, $6::date, $7, $8, $9::uuid) RETURNING id`,
+    [
+      employeeId, input.kind_id, input.subkind_id, input.amount, monthStart(input.month_from),
+      monthStart(input.month_to), input.last_month_amount, input.comment ?? null, args.operationId ?? null,
+    ],
+  );
+  const plannedId = inserted.rows[0].id;
+  await insertDeductionFiles(client, 'planned', plannedId, args.files);
+  const row = await readRow(client, plannedId, false);
+  if (!row) throw new Error('Плановое удержание не найдено после добавления');
+  await insertChange(client, {
+    action: 'assigned', plannedId: row.id, employeeId, after: row, before: null, actorId: args.actorId,
+  });
+  return row;
 };
 
 /** Сумма в копейках; null — нет суммы. */

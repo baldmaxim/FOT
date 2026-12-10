@@ -30,6 +30,7 @@ import { moscowTodayIso } from '../utils/date.utils.js';
 import { handlePayrollZodError, parsePayrollDictionaryId } from './payroll-dictionary.helpers.js';
 import { deductionFileUrlHandler } from './payroll-deduction-files.handlers.js';
 import { includeDeletedQuery, resolveDeleter } from './payroll-document-deletion.js';
+import { createPlannedDeductionBatchHandler } from './planned-deduction-batch.handlers.js';
 import { createPlannedDeductionHandlers } from './planned-deduction-handlers.js';
 import {
   deductionDictionaryEntrySchema,
@@ -38,6 +39,7 @@ import {
   sendStaffDeductionWriteRefusal,
   staffDeductionAuditDetails,
 } from './staff-deduction-input.js';
+import { createStaffDeductionBatchHandler } from './staff-deduction-batch.handlers.js';
 import { createStaffDeductionWriteHandlers } from './staff-deduction-write.handlers.js';
 import { sendTableSnapshotXlsx } from './table-snapshot-export.js';
 
@@ -298,6 +300,7 @@ export const staffDeductionsController = {
   list,
   searchEmployees,
   add,
+  addBatch: createStaffDeductionBatchHandler({ canWrite: canWriteDeduction, logPrefix: 'staffDeductions' }),
   update,
   remove,
   fileUrl,
@@ -308,6 +311,10 @@ export const staffDeductionsController = {
   plannedList: planned.list,
   plannedListByMonth: planned.listByMonth,
   plannedAdd: planned.add,
+  // Окно на нескольких (миграция 405): право на каждого — то же, что у одиночного.
+  plannedAddBatch: createPlannedDeductionBatchHandler({
+    source: 'staff', canWrite: canWriteDeduction, logPrefix: 'staffPlannedDeductions',
+  }),
   plannedUpdate: planned.update,
   plannedRemove: planned.remove,
   plannedFileUrl: planned.fileUrl,

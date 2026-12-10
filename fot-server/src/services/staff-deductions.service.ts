@@ -211,33 +211,64 @@ export const addDeduction = async (
   options: { files?: readonly INewOneTimeSupplementFile[]; audit?: StaffDeductionAuditFn<[IStaffDeduction]> } = {},
 ): Promise<IStaffDeduction | StaffDeductionWriteRefusal> => {
   if ((options.files?.length ?? 0) > DEDUCTION_FILES_MAX) return 'files_limit';
+  return withStaffDeductionRefMissing(() => withTransaction(async client => {
+    const violation = await resolveDeductionViolation(client, input);
+    if (typeof violation === 'string') return violation;
+    const deduction = await insertStaffDeduction(client, employeeId, input, violation, options.files ?? [], null);
+    await options.audit?.(client, deduction);
+    return deduction;
+  }));
+};
+
+/** Ловит FK вида, подвида и объекта снаружи транзакции (ошибка внутри прерывает её — откат делает withTransaction). */
+export const withStaffDeductionRefMissing = async <T>(fn: () => Promise<T>): Promise<T | StaffDeductionRefMissing> => {
   try {
-    return await withTransaction(async client => {
-      const requiresPlaceDate = await readKindRequiresPlaceDate(client, input.kind_id);
-      if (requiresPlaceDate === null) return 'kind_missing';
-      const violation = resolveViolationFields(requiresPlaceDate, input.kind_id, input);
-      if (violation === 'place_required') return violation;
-      const row = (await client.query<{ id: number }>(
-        `INSERT INTO staff_deductions
-           (employee_id, kind_id, subkind_id, month, amount, violation_object_id, violation_place, violation_date, comment)
-         VALUES ($1, $2, $3, $4::date, $5, $6::uuid, $7, $8::date, $9) RETURNING id`,
-        [
-          employeeId, input.kind_id, input.subkind_id, `${input.month}-01`, input.amount,
-          violation.violation_object_id, violation.violation_place, violation.violation_date, input.comment ?? null,
-        ],
-      )).rows[0];
-      if (!row) throw new Error('Удержание не добавлено');
-      await insertDeductionFiles(client, 'staff', row.id, options.files ?? []);
-      const deduction = await readDeduction(client, row.id, false);
-      if (!deduction) throw new Error('Удержание не найдено после добавления');
-      await options.audit?.(client, deduction);
-      return deduction;
-    });
+    return await fn();
   } catch (err) {
     const missing = refMissing(err);
     if (missing) return missing;
     throw err;
   }
+};
+
+/** Место и дата нарушения по признаку вида: вида нет — 'kind_missing', у вида с признаком их нет — 'place_required'. */
+export const resolveDeductionViolation = async (
+  client: PoolClient,
+  input: IStaffDeductionInput,
+): Promise<IStaffDeductionViolation | 'kind_missing' | 'place_required'> => {
+  const requiresPlaceDate = await readKindRequiresPlaceDate(client, input.kind_id);
+  if (requiresPlaceDate === null) return 'kind_missing';
+  return resolveViolationFields(requiresPlaceDate, input.kind_id, input);
+};
+
+/**
+ * Строка удержания с файлами в открытой транзакции (одиночное добавление и пакет 405); operationId — сохранение окна
+ * на нескольких, по одному — null. Аудит пишет вызывающий.
+ */
+export const insertStaffDeduction = async (
+  client: PoolClient,
+  employeeId: number,
+  input: IStaffDeductionInput,
+  violation: IStaffDeductionViolation,
+  files: readonly INewOneTimeSupplementFile[],
+  operationId: string | null,
+): Promise<IStaffDeduction> => {
+  const row = (await client.query<{ id: number }>(
+    `INSERT INTO staff_deductions
+       (employee_id, kind_id, subkind_id, month, amount, violation_object_id, violation_place, violation_date, comment,
+        operation_id)
+     VALUES ($1, $2, $3, $4::date, $5, $6::uuid, $7, $8::date, $9, $10::uuid) RETURNING id`,
+    [
+      employeeId, input.kind_id, input.subkind_id, `${input.month}-01`, input.amount,
+      violation.violation_object_id, violation.violation_place, violation.violation_date, input.comment ?? null,
+      operationId,
+    ],
+  )).rows[0];
+  if (!row) throw new Error('Удержание не добавлено');
+  await insertDeductionFiles(client, 'staff', row.id, files);
+  const deduction = await readDeduction(client, row.id, false);
+  if (!deduction) throw new Error('Удержание не найдено после добавления');
+  return deduction;
 };
 
 /** Что изменилось в файлах при правке — для аудита. */

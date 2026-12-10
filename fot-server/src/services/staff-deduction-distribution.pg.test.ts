@@ -79,7 +79,12 @@ import {
 } from './staff-deduction-distribution.service.js';
 import { createDistribution, deleteDistribution, updateDistribution } from './staff-deduction-distribution-write.service.js';
 import { deleteDeduction, getDeduction, updateDeduction } from './staff-deductions.service.js';
-import { applyMigration402, applyMigration403, applyMigration404 } from '../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
+import {
+  applyMigration402,
+  applyMigration403,
+  applyMigration404,
+  applyMigration405,
+} from '../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../../docs/migrations/', import.meta.url));
 const migration = (name: string): string => readFileSync(`${MIGRATIONS_DIR}${name}`, 'utf8');
@@ -277,6 +282,7 @@ describe.skipIf(!PG_URL)('«Питание на участок» на PostgreSQL
     await applyMigration402(exec);
     await applyMigration403(exec);
     await applyMigration404(exec);
+    await applyMigration405(exec);
 
     setSheet(SUPERVISOR, 1, 20);
     setSheet(1, 1, 20);

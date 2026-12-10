@@ -43,9 +43,10 @@ vi.mock('../../config/postgres.js', async () => {
 });
 
 import { getPlannedSupplementChanges } from './payroll-terms.service.js';
-import { savePlannedSupplement } from './payroll-supplements.service.js';
+import { rewritePlannedPeriod, savePlannedSupplement } from './payroll-supplements.service.js';
+import { addPlannedSupplementBatch } from './payroll-planned-supplement-batch.service.js';
 import { PLANNED_SUPPLEMENT_PERIODS_SQL } from './payroll-planned-supplement-rows.js';
-import { applyMigration402 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
+import { applyMigration402, applyMigration405 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../../../docs/migrations/', import.meta.url));
 const migration = (name: string): string => readFileSync(`${MIGRATIONS_DIR}${name}`, 'utf8');
@@ -123,6 +124,7 @@ describe.skipIf(!PG_URL)('миграция 369: несколько планов�
     await pg.pool!.query(migration('369_payroll_planned_supplements_concurrent.sql'));
     // 402: удалённые доплаты и удержания — колонки deleted_* и created_by_name.
     await applyMigration402((sql, params) => pg.pool!.query(sql, params));
+    await applyMigration405((sql, params) => pg.pool!.query(sql, params));
   });
 
   afterAll(async () => {
@@ -185,5 +187,63 @@ describe.skipIf(!PG_URL)('миграция 369: несколько планов�
       `INSERT INTO payroll_planned_supplements (employee_id, amount, date_from, date_to)
        SELECT 2, 5000, '2026-11-01'::date, NULL WHERE false`,
     )).resolves.toMatchObject({ rowCount: 0 });
+  });
+  it('405: пакет — строки журнала с operation_id; дубль у одного — не записано никому; правка строки пакета — без него', async () => {
+    const op = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const fields = { dateFrom: '2026-12-01', dateTo: null, comment: 'Пакет' };
+    const batch = (operationId: string, items: Array<{ employeeId: number; amount: number }>, audit?: (id: number) => void) => (
+      addPlannedSupplementBatch({
+        operationId, requestHash: 'b'.repeat(64), fields, items, createdBy: AUTHOR, existsMessage: 'Такая уже есть',
+        audit: audit && (async (_client, row) => audit(row.employeeId)),
+      })
+    );
+    const ofOperation = async (operationId: string) => (await pg.pool!.query(
+      `SELECT employee_id, amount::text AS amount, created_by_name FROM payroll_planned_supplements
+        WHERE operation_id = $1 ORDER BY employee_id`,
+      [operationId],
+    )).rows;
+    const opCount = async (operationId: string) => Number((await pg.pool!.query(
+      'SELECT count(*)::int AS n FROM payroll_document_operations WHERE operation_id = $1', [operationId],
+    )).rows[0].n);
+
+    const audited: number[] = [];
+    const created = await batch(op(1), [{ employeeId: 3, amount: 1500 }, { employeeId: 2, amount: 2500.5 }], id => audited.push(id));
+    expect(created).toMatchObject({ status: 'created' });
+    expect(audited).toEqual([2, 3]);
+    expect(await ofOperation(op(1))).toEqual([
+      { employee_id: 2, amount: '2500.50', created_by_name: 'Петрова А.А.' },
+      { employee_id: 3, amount: '1500.00', created_by_name: 'Петрова А.А.' },
+    ]);
+    expect((await historyOf(2))[0]).toEqual(['assigned', '2500.50', null]);
+    // Повтор того же operation_id — ничего не добавлено.
+    expect(await batch(op(1), [{ employeeId: 3, amount: 1500 }, { employeeId: 2, amount: 2500.5 }])).toEqual({ status: 'exists' });
+    expect(await ofOperation(op(1))).toHaveLength(2);
+
+    // У Власова (3) такая же уже есть — отказ ему; Пахомовой (4) тоже ничего, строки операции нет.
+    const before = await currentPeriods();
+    expect(await batch(op(2), [{ employeeId: 4, amount: 700 }, { employeeId: 3, amount: 1500 }])).toEqual({
+      status: 'stopped', stop: [{ employee_id: 3, code: 'SUPPLEMENT_EXISTS', error: 'Такая уже есть' }],
+    });
+    expect(await currentPeriods()).toEqual(before);
+    expect(await opCount(op(2))).toBe(0);
+
+    // Правка строки пакета — новая строка без operation_id: индекс «операция × сотрудник» не мешает, правка дважды — тоже.
+    const periodId = Number((await pg.pool!.query(
+      'SELECT id FROM payroll_planned_supplements WHERE operation_id = $1 AND employee_id = 2', [op(1)],
+    )).rows[0].id);
+    const edited = await rewritePlannedPeriod({
+      employeeId: 2, periodId, value: { amount: 2600, dateFrom: '2026-12-01', dateTo: null, comment: 'Пакет' }, createdBy: AUTHOR,
+    });
+    expect(edited).toMatchObject({ status: 'saved' });
+    const replacement = (await pg.pool!.query(
+      `SELECT id, operation_id FROM payroll_planned_supplements WHERE replaces_id = $1`, [periodId],
+    )).rows[0];
+    expect(replacement.operation_id).toBeNull();
+    expect(await rewritePlannedPeriod({
+      employeeId: 2, periodId: Number(replacement.id), value: { amount: 2700, dateFrom: '2026-12-01', dateTo: null, comment: 'Пакет' },
+      createdBy: AUTHOR,
+    })).toMatchObject({ status: 'saved' });
+    // Новый пакет тому же сотруднику — другая операция: можно.
+    expect(await batch(op(3), [{ employeeId: 2, amount: 100 }])).toMatchObject({ status: 'created' });
   });
 });

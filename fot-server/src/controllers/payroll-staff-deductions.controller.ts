@@ -30,6 +30,7 @@ import {
   sendStaffDeductionWriteRefusal,
   staffDeductionAuditDetails,
 } from './staff-deduction-input.js';
+import { createStaffDeductionBatchHandler } from './staff-deduction-batch.handlers.js';
 import { createStaffDeductionWriteHandlers } from './staff-deduction-write.handlers.js';
 
 const NO_ACCESS = { success: false, error: 'Нет доступа к сотруднику' };
@@ -119,6 +120,10 @@ const remove = async (req: AuthenticatedRequest, res: Response): Promise<void> =
 export const payrollStaffDeductionsController = {
   list,
   add,
+  // Окно на нескольких (миграция 405): право на каждого — то же, что у одиночного.
+  addBatch: createStaffDeductionBatchHandler({
+    canWrite: canWritePayrollRegistryEmployee, auditSource: AUDIT_SOURCE, logPrefix: 'payrollStaffDeductions',
+  }),
   update,
   remove,
   fileUrl,

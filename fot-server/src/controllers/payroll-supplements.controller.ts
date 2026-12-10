@@ -32,6 +32,13 @@ import {
   payrollPositiveMoneySchema,
 } from './payroll-dictionary.helpers.js';
 import { includeDeletedQuery } from './payroll-document-deletion.js';
+import { addPlannedSupplementBatchHandler } from './payroll-planned-supplement-batch.controller.js';
+import {
+  PLANNED_ORDER,
+  PLANNED_SUPPLEMENT_EXISTS as EXISTS,
+  plannedAudit,
+  plannedOrder,
+} from './payroll-planned-supplement-input.js';
 import { oneTimeBatchHandlers } from './payroll-one-time-batch.controller.js';
 import { oneTimeSupplementHandlers } from './payroll-one-time-supplements.controller.js';
 
@@ -43,10 +50,6 @@ const plannedFields = {
   // Миграция 364: null или пусто — без комментария, ключа нет — не трогать.
   comment: payrollPlannedCommentSchema,
 };
-const PLANNED_ORDER = { message: 'Дата окончания раньше даты начала', path: ['date_to'] };
-const plannedOrder = (value: { date_from: string; date_to?: string | null }): boolean => (
-  !value.date_to || value.date_to >= value.date_from
-);
 
 const plannedSchema = z.object(plannedFields).refine(plannedOrder, PLANNED_ORDER);
 const plannedAddSchema = z.object({ employee_id: payrollEmployeeIdSchema, ...plannedFields })
@@ -54,11 +57,6 @@ const plannedAddSchema = z.object({ employee_id: payrollEmployeeIdSchema, ...pla
 
 const NO_ACCESS = { success: false, error: 'Нет доступа к сотруднику' };
 const NOT_FOUND = { success: false, error: 'Доплата не найдена' };
-const EXISTS = {
-  success: false,
-  error: 'У сотрудника уже есть такая плановая доплата: та же сумма, даты и комментарий',
-  code: 'SUPPLEMENT_EXISTS',
-};
 const STALE = {
   success: false,
   error: 'Доплата уже изменилась — обновите таблицу',
@@ -70,14 +68,6 @@ const toPlannedValue = (body: z.infer<typeof plannedSchema>): IPlannedSupplement
   dateFrom: body.date_from,
   dateTo: body.date_to ?? null,
   comment: body.comment,
-});
-
-/** Аудит: comment undefined (прежний клиент — комментарий не трогали) в JSON не попадает. */
-const plannedAudit = (value: IPlannedSupplementValue | null) => (value && {
-  amount: value.amount,
-  date_from: value.dateFrom,
-  date_to: value.dateTo,
-  comment: value.comment,
 });
 
 /** GET /api/payroll/supplements — плановые (текущие и прошлые периоды) доплаты «штата зарплаты» и разовые — с уволенными. */
@@ -244,6 +234,8 @@ const removePlannedPeriod = async (req: AuthenticatedRequest, res: Response): Pr
 export const payrollSupplementsController = {
   list,
   addPlanned,
+  // Окно «Плановая доплата» на нескольких сотрудников (миграция 405).
+  addPlannedBatch: addPlannedSupplementBatchHandler,
   setPlanned,
   removePlanned,
   updatePlannedPeriod,

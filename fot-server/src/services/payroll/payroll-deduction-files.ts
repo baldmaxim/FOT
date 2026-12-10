@@ -9,7 +9,7 @@
  */
 import type { PoolClient } from 'pg';
 
-import { queryOne } from '../../config/postgres.js';
+import { query, queryOne } from '../../config/postgres.js';
 import type { INewOneTimeSupplementFile } from './payroll-supplements.service.js';
 
 /** Файлов у одного удержания — не больше 10 (как у разовой доплаты). */
@@ -128,4 +128,19 @@ export const deductionFilesAfter = (
   const own = new Set(current.map(file => file.id));
   if (removeIds.some(id => !own.has(id))) return 'stale';
   return current.length - new Set(removeIds).size + addCount;
+};
+
+/**
+ * Ключи, на которые не ссылается ни одна строка файлов удержаний, — их можно удалить из R2 после неудачного пакета
+ * (405): если COMMIT прошёл, а ответ потерялся, строки уже ссылаются на ключи, и объекты остаются.
+ */
+export const unreferencedDeductionKeys = async (keys: readonly string[]): Promise<string[]> => {
+  if (keys.length === 0) return [];
+  const held = new Set((await query<{ r2_key: string }>(
+    `SELECT r2_key FROM staff_deduction_files WHERE r2_key = ANY($1::text[])
+     UNION
+     SELECT r2_key FROM payroll_planned_deduction_files WHERE r2_key = ANY($1::text[])`,
+    [[...keys]],
+  )).map(row => row.r2_key));
+  return keys.filter(key => !held.has(key));
 };

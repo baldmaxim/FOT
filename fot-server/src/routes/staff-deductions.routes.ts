@@ -38,6 +38,8 @@ router.get('/planned/by-month', deductionsView, c.plannedListByMonth);
 router.post('/planned/export', deductionsView, c.plannedExport);
 // Комментарий и файлы (миграция 403): multipart, как у разовой доплаты; файлы читаются в память только после гарда.
 router.post('/planned', deductionsEdit, acceptSupplementFiles, c.plannedAdd);
+// Окно на нескольких сотрудников (миграция 405): всё или ничего, повтор operation_id — без дублей.
+router.post('/planned/batch', deductionsEdit, acceptSupplementFiles, c.plannedAddBatch);
 router.patch('/planned/:id', deductionsEdit, acceptSupplementFiles, c.plannedUpdate);
 router.get('/planned/:id/files/:fileId/url', deductionsView, c.plannedFileUrl);
 router.delete('/planned/:id', deductionsEdit, c.plannedRemove);
@@ -50,6 +52,7 @@ router.get('/distributions/:id', deductionsEdit, distributions.get);
 router.put('/distributions/:id', deductionsEdit, distributions.update);
 router.delete('/distributions/:id', deductionsEdit, distributions.remove);
 router.post('/', deductionsEdit, acceptSupplementFiles, c.add);
+router.post('/batch', deductionsEdit, acceptSupplementFiles, c.addBatch);
 router.patch('/:id', deductionsEdit, acceptSupplementFiles, c.update);
 router.get('/:id/files/:fileId/url', deductionsView, c.fileUrl);
 router.delete('/:id', deductionsEdit, c.remove);

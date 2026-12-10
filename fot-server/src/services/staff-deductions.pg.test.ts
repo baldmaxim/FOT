@@ -63,7 +63,12 @@ import {
   listDeductionKindTree,
   updateSubkind,
 } from './payroll/payroll-deduction-subkinds.service.js';
-import { applyMigration402, applyMigration403, applyMigration404 } from '../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
+import {
+  applyMigration402,
+  applyMigration403,
+  applyMigration404,
+  applyMigration405,
+} from '../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../../docs/migrations/', import.meta.url));
 const migration = (name: string): string => readFileSync(`${MIGRATIONS_DIR}${name}`, 'utf8');
@@ -205,6 +210,7 @@ describe.skipIf(!PG_URL)('«Удержания» кадров на PostgreSQL', 
     await applyMigration402((sql, params) => pg.pool!.query(sql, params));
     await applyMigration403((sql, params) => pg.pool!.query(sql, params));
     await applyMigration404((sql, params) => pg.pool!.query(sql, params));
+    await applyMigration405((sql, params) => pg.pool!.query(sql, params));
   });
 
   it('виды: сумма по умолчанию — у новых и прежних, правка, 0 не принимается', async () => {

@@ -132,6 +132,7 @@ router.delete('/housing-allowances/:id', termsEdit, payrollHousingController.rem
 // «Доплата»: плановая (журнал окна сотрудника) и разовая.
 router.get('/supplements', termsView, payrollSupplementsController.list);
 router.post('/supplements/planned', termsEdit, payrollSupplementsController.addPlanned);
+router.post('/supplements/planned/batch', termsEdit, payrollSupplementsController.addPlannedBatch);
 router.put('/supplements/planned/employee/:empId', termsEdit, payrollSupplementsController.setPlanned);
 router.delete('/supplements/planned/employee/:empId', termsEdit, payrollSupplementsController.removePlanned);
 router.put('/supplements/planned/:id', termsEdit, payrollSupplementsController.updatePlannedPeriod);
@@ -176,6 +177,8 @@ router.get('/staff-deductions', deductionsView, payrollStaffDeductionsController
 router.get('/staff-deductions/objects', deductionsView, payrollStaffDeductionsController.violationObjects);
 // Комментарий и файлы удержаний (миграция 403): multipart, как у разовой доплаты; ссылка на файл — по праву видеть.
 router.post('/staff-deductions', termsEdit, acceptSupplementFiles, payrollStaffDeductionsController.add);
+// Окна на нескольких сотрудников (миграция 405): всё или ничего, повтор operation_id — без дублей.
+router.post('/staff-deductions/batch', termsEdit, acceptSupplementFiles, payrollStaffDeductionsController.addBatch);
 router.patch('/staff-deductions/:id', termsEdit, acceptSupplementFiles, payrollStaffDeductionsController.update);
 router.get('/staff-deductions/:id/files/:fileId/url', deductionsView, payrollStaffDeductionsController.fileUrl);
 router.delete('/staff-deductions/:id', termsEdit, payrollStaffDeductionsController.remove);
@@ -183,6 +186,7 @@ router.delete('/staff-deductions/:id', termsEdit, payrollStaffDeductionsControll
 router.get('/planned-deductions', deductionsView, payrollPlannedDeductionsController.list);
 router.get('/planned-deductions/by-month', deductionsView, payrollPlannedDeductionsController.listByMonth);
 router.post('/planned-deductions', termsEdit, acceptSupplementFiles, payrollPlannedDeductionsController.add);
+router.post('/planned-deductions/batch', termsEdit, acceptSupplementFiles, payrollPlannedDeductionsController.addBatch);
 router.patch('/planned-deductions/:id', termsEdit, acceptSupplementFiles, payrollPlannedDeductionsController.update);
 router.get('/planned-deductions/:id/files/:fileId/url', deductionsView, payrollPlannedDeductionsController.fileUrl);
 router.delete('/planned-deductions/:id', termsEdit, payrollPlannedDeductionsController.remove);

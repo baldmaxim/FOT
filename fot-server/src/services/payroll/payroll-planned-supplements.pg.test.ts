@@ -114,7 +114,7 @@ import { payrollTermsController } from '../../controllers/payroll-terms.controll
 import { listPayouts1cMonths } from './payroll-1c-payouts.service.js';
 import { PlannedSupplementSyncError, syncPlannedSupplements } from './payroll-planned-supplements-sync.service.js';
 import { PLANNED_SUPPLEMENT_PERIODS_SQL } from './payroll-supplements.service.js';
-import { applyMigration402 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
+import { applyMigration402, applyMigration405 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../../../docs/migrations/', import.meta.url));
 const migration = (name: string): string => readFileSync(`${MIGRATIONS_DIR}${name}`, 'utf8');
@@ -254,6 +254,7 @@ describe.skipIf(!PG_URL)('плановая доплата на PostgreSQL', () =
     await pg.pool!.query(migration('356_payroll_fss_payments.sql'));
     // 402: удалённые доплаты и удержания — колонки deleted_* и created_by_name.
     await applyMigration402((sql, params) => pg.pool!.query(sql, params));
+    await applyMigration405((sql, params) => pg.pool!.query(sql, params));
   });
 
   afterAll(async () => {

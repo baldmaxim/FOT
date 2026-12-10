@@ -528,7 +528,8 @@ describe('payrollTermsController.assign: плановая доплата (пре
     expect(plannedWrites()).toHaveLength(1);
     expect(String(plannedWrites()[0][0])).toMatch(/legacy_journal/);
     // Без ключа comment и без прежней доплаты — без комментария.
-    expect(plannedWrites()[0][1]).toEqual([42, 10000, '2026-11-01', '2026-12-31', null, 'user-1', null]);
+    // Последний — operation_id (миграция 405): прежний клиент пишет доплату по одному, без операции.
+    expect(plannedWrites()[0][1]).toEqual([42, 10000, '2026-11-01', '2026-12-31', null, 'user-1', null, null]);
     const details = (audit.logFromRequest.mock.calls[0][3] as { details: Record<string, unknown> }).details;
     expect(details).toMatchObject({
       planned_supplement: { amount: 10000, date_from: '2026-11-01', date_to: '2026-12-31' },
@@ -544,18 +545,18 @@ describe('payrollTermsController.assign: плановая доплата (пре
     const writes = plannedWrites();
     expect(String(writes[0][0])).toMatch(/UPDATE payroll_planned_supplements SET archived_at/);
     expect(writes[0][1]).toEqual([5]);
-    expect(writes[1][1]).toEqual([42, 12000, '2026-11-01', null, 'Совмещение', 'user-1', 5]);
+    expect(writes[1][1]).toEqual([42, 12000, '2026-11-01', null, 'Совмещение', 'user-1', 5, null]);
   });
 
   it('364: комментарий из карточки — без пробелов по краям; пусто — null (снять комментарий); длиннее 500 — 400', async () => {
     withPlannedRows([]);
     const supplement = { amount: 10000, date_from: '2026-11-01', date_to: null };
     await assign({ ...supplement, comment: ' Совмещение ' });
-    expect(plannedWrites()[0][1]).toEqual([42, 10000, '2026-11-01', null, 'Совмещение', 'user-1', null]);
+    expect(plannedWrites()[0][1]).toEqual([42, 10000, '2026-11-01', null, 'Совмещение', 'user-1', null, null]);
 
     txClient.query.mockClear();
     await assign({ ...supplement, comment: '' });
-    expect(plannedWrites()[0][1]).toEqual([42, 10000, '2026-11-01', null, null, 'user-1', null]);
+    expect(plannedWrites()[0][1]).toEqual([42, 10000, '2026-11-01', null, null, 'user-1', null, null]);
 
     txClient.query.mockClear();
     const long = await assign({ ...supplement, comment: 'я'.repeat(501) });

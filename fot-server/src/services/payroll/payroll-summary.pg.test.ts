@@ -58,7 +58,12 @@ import type { AuthenticatedRequest } from '../../types/index.js';
 import { listPayrollSummaryMonths, loadPayrollSummary as loadSummary } from './payroll-summary.service.js';
 import { clearMonthProfileCache, loadMonthProfiles } from './payroll-month-profile.service.js';
 import { monthProfileKey } from './payroll-month-profile.rules.js';
-import { applyMigration402, applyMigration403, applyMigration404 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
+import {
+  applyMigration402,
+  applyMigration403,
+  applyMigration404,
+  applyMigration405,
+} from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
 
 const REQ = { user: { id: 'user-1' } } as unknown as AuthenticatedRequest;
 const loadPayrollSummary = (input: Omit<Parameters<typeof loadSummary>[0], 'req'>) => loadSummary({ ...input, req: REQ });
@@ -300,6 +305,7 @@ describe.skipIf(!PG_URL)('«Свод» на PostgreSQL', () => {
     await applyMigration402((sql, params) => pg.pool!.query(sql, params));
     await applyMigration403((sql, params) => pg.pool!.query(sql, params));
     await applyMigration404((sql, params) => pg.pool!.query(sql, params));
+    await applyMigration405((sql, params) => pg.pool!.query(sql, params));
   });
 
   afterAll(async () => {

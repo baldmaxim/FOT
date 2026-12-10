@@ -80,7 +80,7 @@ vi.mock('./payroll-calc.service.js', () => ({
 }));
 
 import { payrollTermsController } from '../../controllers/payroll-terms.controller.js';
-import { applyMigration402 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
+import { applyMigration402, applyMigration405 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../../../docs/migrations/', import.meta.url));
 const migration = (name: string): string => readFileSync(`${MIGRATIONS_DIR}${name}`, 'utf8');
@@ -253,6 +253,7 @@ describe.skipIf(!PG_URL)('«Расчёты»: группы отделов и о�
     }
     // 402: удалённые доплаты и удержания — колонки deleted_* и created_by_name.
     await applyMigration402((sql, params) => pg.pool!.query(sql, params));
+    await applyMigration405((sql, params) => pg.pool!.query(sql, params));
   });
 
   beforeEach(() => {

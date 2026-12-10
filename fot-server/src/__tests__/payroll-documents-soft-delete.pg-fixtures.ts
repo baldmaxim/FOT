@@ -95,3 +95,36 @@ export const applyMigration404 = async (read: Read, run: Run = read): Promise<vo
   await run('DROP TABLE IF EXISTS staff_deduction_distribution_versions, staff_deduction_distributions CASCADE');
   await run(readFileSync(MIGRATION_404, 'utf8'));
 };
+
+const MIGRATION_405 = fileURLToPath(
+  new URL('../../../docs/migrations/405_payroll_document_operations.sql', import.meta.url),
+);
+
+/**
+ * Таблица оператора 405 → таблица, без которой он не нужен: колонка и индекс operation_id — у документов (проверяются
+ * первыми: в ALTER есть и REFERENCES на таблицу операций), сама таблица операций — всегда.
+ */
+const OWNERS_405: ReadonlyArray<readonly [RegExp, string | null]> = [
+  [/\bstaff_deductions\b/, 'staff_deductions'],
+  [/\bpayroll_planned_deductions\b/, 'payroll_planned_deductions'],
+  [/\bpayroll_planned_supplements\b/, 'payroll_planned_supplements'],
+  [/\bpayroll_document_operations\b/, null],
+];
+
+/**
+ * Применить 405 (операции окон на нескольких: таблица и operation_id документов) к схеме теста (повтор безопасен, как
+ * и у самой миграции). Вызывать после фикстур, создающих таблицы документов.
+ */
+export const applyMigration405 = async (read: Read, run: Run = read): Promise<void> => {
+  const owners = OWNERS_405.flatMap(([, table]) => (table ? [table] : []));
+  const present = new Set((await read(
+    `SELECT table_name FROM information_schema.tables
+      WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`,
+    [owners],
+  )).rows.map(row => row.table_name));
+  for (const statement of migrationStatements(MIGRATION_405)) {
+    const owner = OWNERS_405.find(([re]) => re.test(statement));
+    if (!owner) throw new Error(`Миграция 405: оператор без таблицы — обновите хелпер:\n${statement}`);
+    if (owner[1] === null || present.has(owner[1])) await run(statement);
+  }
+};

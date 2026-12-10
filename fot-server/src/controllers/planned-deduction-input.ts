@@ -20,7 +20,7 @@ const KIND_MESSAGE = 'Выберите вид удержания';
 const SUBKIND_MESSAGE = 'Неверный подвид удержания';
 const STALE_MESSAGE = 'Удержание уже изменили — обновите таблицу';
 
-const plannedDeductionObject = z.object({
+export const plannedDeductionObject = z.object({
   kind_id: z.number({ required_error: KIND_MESSAGE, invalid_type_error: KIND_MESSAGE })
     .int(KIND_MESSAGE).positive(KIND_MESSAGE),
   subkind_id: z.number({ invalid_type_error: SUBKIND_MESSAGE })
@@ -53,13 +53,13 @@ interface IPlannedDeductionPeriod {
 const periodOrdered = (value: IPlannedDeductionPeriod): boolean => (
   value.month_to === null || value.month_to >= value.month_from
 );
-const PERIOD_MESSAGE = { message: '«По месяц» не может быть раньше «С месяца»', path: ['month_to'] };
+export const PERIOD_MESSAGE = { message: '«По месяц» не может быть раньше «С месяца»', path: ['month_to'] };
 
 /** Сумма последнего месяца — только у периода с концом длиннее месяца (CHECK миграции 362). */
 const lastMonthHasPeriod = (value: IPlannedDeductionPeriod): boolean => (
   value.last_month_amount === null || (value.month_to !== null && value.month_to > value.month_from)
 );
-const LAST_MONTH_PERIOD_MESSAGE = {
+export const LAST_MONTH_PERIOD_MESSAGE = {
   message: 'Другая сумма в последнем месяце — только если «По месяц» позже «С месяца»',
   path: ['last_month_amount'],
 };
@@ -68,7 +68,7 @@ const LAST_MONTH_PERIOD_MESSAGE = {
 const lastMonthDiffers = (value: IPlannedDeductionPeriod): boolean => (
   value.last_month_amount === null || Math.round(value.last_month_amount * 100) !== Math.round(value.amount * 100)
 );
-const LAST_MONTH_SAME_MESSAGE = {
+export const LAST_MONTH_SAME_MESSAGE = {
   message: 'Сумма в последнем месяце равна сумме в месяц — снимите галочку',
   path: ['last_month_amount'],
 };

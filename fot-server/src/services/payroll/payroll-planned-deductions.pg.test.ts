@@ -58,10 +58,17 @@ import { loadSummaryExtras } from './payroll-summary-calc.service.js';
 import { deductionKindItem, mergeSummaryMonth } from './payroll-summary-calc.rules.js';
 import { addDeduction, deleteDeduction, getDeduction, updateDeduction } from '../staff-deductions.service.js';
 import { getDeductionFile } from './payroll-deduction-files.js';
+import { addStaffDeductionBatch } from '../staff-deduction-batch.service.js';
+import { addPlannedDeductionBatch } from './payroll-planned-deduction-batch.service.js';
 import { monthDeductionsDatedSql, monthDeductionsSql } from './payroll-month-deductions.sql.js';
 import { deleteDeductionKind } from './payroll-deduction-kinds.service.js';
 import { addSubkind, deleteSubkind } from './payroll-deduction-subkinds.service.js';
-import { applyMigration402, applyMigration403, applyMigration404 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
+import {
+  applyMigration402,
+  applyMigration403,
+  applyMigration404,
+  applyMigration405,
+} from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../../../docs/migrations/', import.meta.url));
 const migration = (name: string): string => readFileSync(`${MIGRATIONS_DIR}${name}`, 'utf8');
@@ -188,6 +195,7 @@ describe.skipIf(!PG_URL)('плановые удержания на PostgreSQL', 
     await applyMigration403((sql, params) => pg.pool!.query(sql, params));
     await applyMigration403((sql, params) => pg.pool!.query(sql, params));
     await applyMigration404((sql, params) => pg.pool!.query(sql, params));
+    await applyMigration405((sql, params) => pg.pool!.query(sql, params));
     const bad = [
       `(1, ${loan}, 0, '2026-11-01', NULL, NULL)`,
       `(1, ${loan}, 100, '2026-11-02', NULL, NULL)`,
@@ -614,5 +622,121 @@ describe.skipIf(!PG_URL)('плановые удержания на PostgreSQL', 
     await expect(run(`UPDATE staff_deductions SET comment = ' x' WHERE id = $1`, [one.id])).rejects.toThrow(/comment_ck/);
     await expect(run(`UPDATE payroll_planned_deductions SET comment = repeat('я', 501) WHERE id = $1`, [planned.id]))
       .rejects.toThrow(/comment_ck/);
+  });
+  it('405: пакет — всё или ничего, общий ключ файлов, повтор и отказы; в расчёте — как те же одиночные вводы', async () => {
+    // Пакетные 21, 22 и одиночные 23, 24 — те же суммы: расчёт обязан совпасть.
+    await run(`INSERT INTO employees (id, full_name, org_department_id, employment_status, hire_date) VALUES
+      (21, 'Пакетов Первый', '${D1}', 'active', '2025-01-01'), (22, 'Пакетов Второй', '${D1}', 'active', '2025-01-01'),
+      (23, 'Одиночкин Первый', '${D1}', 'active', '2025-01-01'), (24, 'Одиночкин Второй', '${D1}', 'active', '2025-01-01')`);
+    await run(`INSERT INTO payroll_deduction_kinds (name) VALUES ('Пакет 405') ON CONFLICT DO NOTHING`);
+    const kind = await kindId('Пакет 405');
+    const tb = await kindId('Нарушение техники безопасности');
+    const SHARED = 'payroll-deductions/batch-405.pdf';
+    const pdf = { r2Key: SHARED, fileName: 'приказ.pdf', fileSize: 2048, mimeType: 'application/pdf' };
+    const op = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const HASH = 'a'.repeat(64);
+    const count = async (sql: string, params: unknown[] = []) => Number((await run(sql, params)).rows[0].n);
+    const opCount = (id: string) => count('SELECT count(*)::int AS n FROM payroll_document_operations WHERE operation_id = $1', [id]);
+    const staffFields = { kind_id: kind, subkind_id: null, month: '2026-11', comment: 'Приказ 12' };
+    const staffItems = [{ employeeId: 22, amount: 2000.55 }, { employeeId: 21, amount: 1000 }];
+
+    // Разовые: всё в одной транзакции, аудит каждого — внутри неё; файл — один объект на обе строки.
+    const audited: number[] = [];
+    const created = await addStaffDeductionBatch({
+      operationId: op(1), requestHash: HASH, fields: staffFields, items: staffItems, files: [pdf],
+      audit: async (_client, row) => { audited.push(row.employee_id); },
+    });
+    if (typeof created === 'string' || created.status !== 'created') throw new Error(JSON.stringify(created));
+    expect(created.rows.map(row => [row.employee_id, row.amount, row.comment, row.files.length]))
+      .toEqual([[21, '1000.00', 'Приказ 12', 1], [22, '2000.55', 'Приказ 12', 1]]);
+    expect(audited).toEqual([21, 22]);
+    expect(await count(`SELECT count(*)::int AS n FROM staff_deductions WHERE operation_id = $1`, [op(1)])).toBe(2);
+    expect(await count(`SELECT count(*)::int AS n FROM staff_deduction_files WHERE r2_key = $1`, [SHARED])).toBe(2);
+    expect(await opCount(op(1))).toBe(1);
+
+    // Повтор того же operation_id (двойной клик, обрыв после коммита) — ничего не добавлено.
+    expect(await addStaffDeductionBatch({ operationId: op(1), requestHash: HASH, fields: staffFields, items: staffItems, files: [pdf] }))
+      .toEqual({ status: 'exists' });
+    expect(await count(`SELECT count(*)::int AS n FROM staff_deductions WHERE operation_id = $1`, [op(1)])).toBe(2);
+
+    // Сбой аудита у второго — не записано ничего, и строки операции нет (повтор не ответит «уже сохранено»).
+    let calls = 0;
+    await expect(addStaffDeductionBatch({
+      operationId: op(2), requestHash: HASH, fields: staffFields, items: staffItems, files: [pdf],
+      audit: async () => { calls += 1; if (calls === 2) throw new Error('audit down'); },
+    })).rejects.toThrow('audit down');
+    expect(await opCount(op(2))).toBe(0);
+    expect(await count(`SELECT count(*)::int AS n FROM staff_deductions WHERE operation_id = $1`, [op(2)])).toBe(0);
+
+    // Отказы всего пакета — без строки операции: вида нет, у ТБ нет места и даты, подвид чужого вида (FK).
+    const refused = async (operationId: string, fields: typeof staffFields) => {
+      const result = await addStaffDeductionBatch({ operationId, requestHash: HASH, fields, items: staffItems, files: [] });
+      expect(await opCount(operationId)).toBe(0);
+      return result;
+    };
+    expect(await refused(op(3), { ...staffFields, kind_id: 999999 })).toEqual({ status: 'stopped', stop: 'kind_missing' });
+    expect(await refused(op(4), { ...staffFields, kind_id: tb })).toEqual({ status: 'stopped', stop: 'place_required' });
+    const helmet = await addSubkind(workwear, 'Каска 405', null);
+    if (typeof helmet === 'string' || helmet === null) throw new Error('подвид');
+    expect(await refused(op(5), { ...staffFields, subkind_id: helmet.id })).toBe('subkind_missing');
+
+    // Снятие общего файла у одной строки пакета: строка файла уходит, объект R2 остаётся — на него ссылается другая.
+    const [first] = created.rows;
+    const detached = await updateDeduction(first.id, { ...staffFields, amount: 1000 }, { removeFileIds: [first.files[0].id] });
+    if (!detached || typeof detached === 'string') throw new Error(String(detached));
+    expect(detached.removedKeys).toEqual([]);
+    expect(await count(`SELECT count(*)::int AS n FROM staff_deduction_files WHERE r2_key = $1`, [SHARED])).toBe(1);
+
+    // Плановые: 300 и 450 ₽/мес 11.2026–01.2027, в последнем — 100; история «назначено» у каждого, файл общий.
+    const plannedFields = {
+      kind_id: kind, subkind_id: null, month_from: '2026-11', month_to: '2027-01', last_month_amount: 100, comment: null,
+    };
+    const plannedItems = [{ employeeId: 21, amount: 300 }, { employeeId: 22, amount: 450 }];
+    const planned = await addPlannedDeductionBatch({
+      operationId: op(6), requestHash: HASH, fields: plannedFields, items: plannedItems, actorId: AUTHOR, files: [pdf],
+      overlapMessage: existing => `пересечение ${existing.id}`,
+    });
+    if (typeof planned === 'string' || planned.status !== 'created') throw new Error(JSON.stringify(planned));
+    const plannedIds = planned.rows.map(row => row.id);
+    expect(await count(
+      `SELECT count(*)::int AS n FROM payroll_planned_deduction_changes WHERE planned_id = ANY($1::int[]) AND action = 'assigned'`,
+      [plannedIds],
+    )).toBe(2);
+    expect(await count(`SELECT count(*)::int AS n FROM payroll_planned_deduction_files WHERE r2_key = $1`, [SHARED])).toBe(2);
+
+    // Пересечение у одного (21) — отказ ему, остальным (23) тоже ничего: ни строк, ни истории, ни операции.
+    const clash = await addPlannedDeductionBatch({
+      operationId: op(7), requestHash: HASH, actorId: AUTHOR, files: [],
+      fields: { ...plannedFields, month_from: '2027-01', month_to: null, last_month_amount: null },
+      items: [{ employeeId: 23, amount: 300 }, { employeeId: 21, amount: 300 }],
+      overlapMessage: existing => `пересечение ${existing.id}`,
+    });
+    expect(clash).toEqual({
+      status: 'stopped',
+      stop: [{ employee_id: 21, code: 'PLANNED_DEDUCTION_EXISTS', error: `пересечение ${plannedIds[0]}` }],
+    });
+    expect(await opCount(op(7))).toBe(0);
+    expect(await count(`SELECT count(*)::int AS n FROM payroll_planned_deductions WHERE employee_id = 23`)).toBe(0);
+
+    // Те же документы одиночными вводами — 23 и 24.
+    for (const [employeeId, amount] of [[23, 1000], [24, 2000.55]] as const) {
+      const single = await addDeduction(employeeId, { ...staffFields, amount });
+      if (typeof single === 'string') throw new Error(single);
+    }
+    added(await addPlannedDeduction(23, { ...plannedFields, amount: 300 }, AUTHOR));
+    added(await addPlannedDeduction(24, { ...plannedFields, amount: 450 }, AUTHOR));
+
+    // Расчёт («Свод», «Выплачено», листок): пакет = одиночные, по каждому месяцу.
+    const months = ['2026-11', '2026-12', '2027-01'];
+    const extras = await loadSummaryExtras(months);
+    const of = (employeeId: number, month: string) => extras.deductions.get(`${employeeId}|${month}`)
+      ?.filter(item => item.kind === 'Пакет 405');
+    for (const month of months) {
+      expect(of(21, month)).toEqual(of(23, month));
+      expect(of(22, month)).toEqual(of(24, month));
+    }
+    expect(of(21, '2026-11')).toEqual([{ kind: 'Пакет 405', amount: '1300.00' }]);
+    expect(of(22, '2026-11')).toEqual([{ kind: 'Пакет 405', amount: '2450.55' }]);
+    expect(of(22, '2027-01')).toEqual([{ kind: 'Пакет 405', amount: '100.00' }]);
   });
 });

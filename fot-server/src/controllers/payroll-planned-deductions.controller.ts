@@ -18,6 +18,7 @@ import {
 } from '../services/payroll/payroll-registry-scope.service.js';
 import { canReadPayrollEmployee, resolvePayrollEditPredicate } from '../services/payroll/payroll-scope.service.js';
 import { parsePayrollEmployeeIdParam } from './payroll-dictionary.helpers.js';
+import { createPlannedDeductionBatchHandler } from './planned-deduction-batch.handlers.js';
 import { createPlannedDeductionHandlers } from './planned-deduction-handlers.js';
 
 const handlers = createPlannedDeductionHandlers({
@@ -61,4 +62,9 @@ const listChanges = async (req: AuthenticatedRequest, res: Response): Promise<vo
   }
 };
 
-export const payrollPlannedDeductionsController = { ...handlers, listByEmployee, listChanges };
+/** Окно на нескольких (миграция 405): право на каждого — то же, что у одиночного. */
+const addBatch = createPlannedDeductionBatchHandler({
+  source: 'deduction_registry', canWrite: canWritePayrollRegistryEmployee, logPrefix: 'payrollPlannedDeductions',
+});
+
+export const payrollPlannedDeductionsController = { ...handlers, addBatch, listByEmployee, listChanges };

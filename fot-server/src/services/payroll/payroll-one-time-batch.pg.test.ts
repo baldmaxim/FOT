@@ -95,7 +95,7 @@ import { listSupplements } from './payroll-supplements.service.js';
 import { loadFiredAllowedMonths, searchOneTimeCandidates } from './payroll-one-time-scope.service.js';
 import { payrollContractorDeptsCte, payrollDismissedInMonthsSql } from './payroll-registry-scope.service.js';
 import { payrollSupplementsController as c } from '../../controllers/payroll-supplements.controller.js';
-import { applyMigration402 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
+import { applyMigration402, applyMigration405 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../../../docs/migrations/', import.meta.url));
 const migration = (name: string): string => readFileSync(`${MIGRATIONS_DIR}${name}`, 'utf8');
@@ -203,6 +203,7 @@ describe.skipIf(!PG_URL)('разовая доплата нескольким и 
     await run(`INSERT INTO user_profiles (id, full_name) VALUES ('${AUTHOR}', 'Петрова А.А.')`);
     // 402: удалённые доплаты и удержания — колонки deleted_* и created_by_name.
     await applyMigration402((sql, params) => pg.pool!.query(sql, params));
+    await applyMigration405((sql, params) => pg.pool!.query(sql, params));
   });
 
   afterAll(async () => {

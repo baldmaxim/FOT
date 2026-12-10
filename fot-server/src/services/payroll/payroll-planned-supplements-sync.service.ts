@@ -143,10 +143,17 @@ export const syncPlannedSupplements = async (
   const client = await pool().connect();
   try {
     await client.query('BEGIN');
-    const items: IPlannedSupplementSyncItem[] = [];
-    for (const target of targets) items.push(await syncOne(client, target));
+    // Сотрудники блокируются по возрастанию id — в том же порядке, что пакеты окон (миграция 405) и «Питание на
+    // участок»: синк и пакет на общих сотрудников не ждут друг друга по кругу. Отчёт — в порядке списка.
+    const byEmployee = new Map<number, IPlannedSupplementSyncItem>();
+    for (const target of [...targets].sort((a, b) => a.employeeId - b.employeeId)) {
+      byEmployee.set(target.employeeId, await syncOne(client, target));
+    }
     await client.query(options.apply ? 'COMMIT' : 'ROLLBACK');
-    return items;
+    return targets.flatMap(target => {
+      const item = byEmployee.get(target.employeeId);
+      return item ? [item] : [];
+    });
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
