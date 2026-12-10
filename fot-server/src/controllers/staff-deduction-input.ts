@@ -123,6 +123,14 @@ export const STAFF_DEDUCTION_WRITE_REFUSALS: Record<StaffDeductionWriteRefusal, 
     status: 400,
     body: { success: false, error: 'Не больше 10 файлов', code: 'SUPPLEMENT_FILES_LIMIT' },
   },
+  distribution_row: {
+    status: 409,
+    body: {
+      success: false,
+      error: 'Удержание участка правится и удаляется только целиком — в окне «Питание на участок»',
+      code: 'DISTRIBUTION_ROW',
+    },
+  },
 };
 
 /** Ответ 409 плановому (миграция 357) на вид или подвид, которого уже нет (или подвид не этого вида). */

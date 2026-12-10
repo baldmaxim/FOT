@@ -1,6 +1,7 @@
 import { Router } from 'express';
 
 import { deductionSubkindsController as subkinds } from '../controllers/deduction-subkinds.controller.js';
+import { staffDeductionDistributionsController as distributions } from '../controllers/staff-deduction-distributions.controller.js';
 import { staffDeductionsController as c } from '../controllers/staff-deductions.controller.js';
 import { authenticate, requirePageAccess, requireRolePageAccess } from '../middleware/auth.js';
 import { noStore } from '../middleware/noStore.js';
@@ -40,6 +41,14 @@ router.post('/planned', deductionsEdit, acceptSupplementFiles, c.plannedAdd);
 router.patch('/planned/:id', deductionsEdit, acceptSupplementFiles, c.plannedUpdate);
 router.get('/planned/:id/files/:fileId/url', deductionsView, c.plannedFileUrl);
 router.delete('/planned/:id', deductionsEdit, c.plannedRemove);
+// «Питание на участок» (миграция 404): сумма участка делится по дням табеля одним документом.
+router.get('/distributions/sites', deductionsEdit, distributions.sites);
+router.post('/distributions/preview', deductionsEdit, distributions.preview);
+router.post('/distributions/split', deductionsEdit, distributions.split);
+router.post('/distributions', deductionsEdit, distributions.create);
+router.get('/distributions/:id', deductionsEdit, distributions.get);
+router.put('/distributions/:id', deductionsEdit, distributions.update);
+router.delete('/distributions/:id', deductionsEdit, distributions.remove);
 router.post('/', deductionsEdit, acceptSupplementFiles, c.add);
 router.patch('/:id', deductionsEdit, acceptSupplementFiles, c.update);
 router.get('/:id/files/:fileId/url', deductionsView, c.fileUrl);

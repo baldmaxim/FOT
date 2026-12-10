@@ -69,6 +69,8 @@ describe('изоляция прав «все объекты», «все отде
       'controllers/hr-documents.controller.ts',
       'controllers/hr-profiles.controller.ts',
       'controllers/schedule.controller.ts',
+      // Вкладка «Удержания» «Управления кадрами» (миграция 318): «Питание на участок» (404) — то же право записи.
+      'controllers/staff-deduction-distributions.controller.ts',
       // Вкладка «Удержания» «Управления кадрами» (миграция 318): список и правка — в круге списка кадров.
       'controllers/staff-deductions.controller.ts',
       // Вкладка «Выходные» «Управления кадрами» (миграция 346): кому виден список — по кругу списка кадров.

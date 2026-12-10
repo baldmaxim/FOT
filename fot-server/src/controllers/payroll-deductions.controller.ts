@@ -84,6 +84,10 @@ const renameKind = async (req: AuthenticatedRequest, res: Response): Promise<voi
       res.status(409).json({ success: false, error: 'Такой вид удержания уже есть', code: 'DUPLICATE_KIND' });
       return;
     }
+    if (renamed === 'locked') {
+      res.status(409).json({ success: false, error: 'Вид делится по дням участка («Питание на участок», статья 1С «Питание» в «Своде») — переименовать нельзя', code: 'KIND_LOCKED' });
+      return;
+    }
     if (renamed.previousName !== renamed.kind.name) {
       await auditService.logFromRequest(req, req.user.id, 'PAYROLL_DEDUCTION_KIND_RENAMED', {
         entityType: 'payroll_deduction_kinds',

@@ -18,6 +18,9 @@ const ALLOWED: Record<string, Record<string, string>> = {
     'services/payroll/payroll-deduction-kinds.service.ts': 'FK RESTRICT вида — «в т.ч. в удалённых»',
     'services/payroll/payroll-deduction-subkinds.service.ts': 'FK RESTRICT подвида — «в т.ч. в удалённых»',
     'services/skud-travel.service.ts': 'FK RESTRICT места нарушения — «в т.ч. удалённых»',
+    'services/staff-deduction-distribution.service.ts': 'документ участка (404): строки текущей версии, и удалённые',
+    'services/staff-deduction-distribution-preview.ts': 'документ участка (404): «было», предупреждения — действующие',
+    'services/staff-deduction-distribution-write.service.ts': 'документ участка (404): инвариант — действующие строки',
   },
   payroll_planned_deductions: {
     'services/payroll/payroll-month-deductions.sql.ts': 'денежный фрагмент, deleted_at IS NULL',

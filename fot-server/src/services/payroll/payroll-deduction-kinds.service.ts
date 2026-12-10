@@ -16,6 +16,17 @@ export interface IPayrollDeductionKind {
 /** Новый вид — в конец списка, после стартовых. */
 const NEW_KIND_SORT_ORDER = 1000;
 
+/**
+ * Вида нет — null; есть, но делится по дням участка (миграция 404, признак split_by_site_days) — 'locked': статья 1С
+ * meals в «Своде» привязана к его названию, переименование разорвало бы её.
+ */
+const missingOrLocked = async (id: number): Promise<'locked' | null> => (
+  (await queryOne<{ locked: boolean }>(
+    'SELECT split_by_site_days AS locked FROM payroll_deduction_kinds WHERE id = $1',
+    [id],
+  ))?.locked ? 'locked' : null
+);
+
 /** Добавить вид. Такой уже есть (без учёта регистра и пробелов по краям) — null. */
 export const addDeductionKind = async (name: string): Promise<IPayrollDeductionKind | null> => {
   try {
@@ -30,23 +41,23 @@ export const addDeductionKind = async (name: string): Promise<IPayrollDeductionK
 };
 
 /**
- * Переименовать вид. Вида нет — null; название занято другим видом — 'duplicate'.
- * Прежнее название возвращается для аудита («было → стало»).
+ * Переименовать вид. Вида нет — null; название занято другим видом — 'duplicate'; вид делится по дням участка —
+ * 'locked'. Прежнее название возвращается для аудита («было → стало»).
  */
 export const renameDeductionKind = async (
   id: number,
   name: string,
-): Promise<{ kind: IPayrollDeductionKind; previousName: string } | 'duplicate' | null> => {
+): Promise<{ kind: IPayrollDeductionKind; previousName: string } | 'duplicate' | 'locked' | null> => {
   try {
     const row = await queryOne<IPayrollDeductionKind & { previous_name: string }>(
       `UPDATE payroll_deduction_kinds k
           SET name = $2
-         FROM (SELECT id, name FROM payroll_deduction_kinds WHERE id = $1 FOR UPDATE) prev
-        WHERE k.id = prev.id
+         FROM (SELECT id, name, split_by_site_days FROM payroll_deduction_kinds WHERE id = $1 FOR UPDATE) prev
+        WHERE k.id = prev.id AND (NOT prev.split_by_site_days OR prev.name = $2)
         RETURNING k.id, k.name, prev.name AS previous_name`,
       [id, name],
     );
-    return row ? { kind: { id: row.id, name: row.name }, previousName: row.previous_name } : null;
+    return row ? { kind: { id: row.id, name: row.name }, previousName: row.previous_name } : missingOrLocked(id);
   } catch (err) {
     if (hasPgCode(err, PG_UNIQUE_VIOLATION)) return 'duplicate';
     throw err;
@@ -81,25 +92,26 @@ export const addDeductionKindWithDefault = async (
 };
 
 /**
- * Название и сумма по умолчанию вида. Вида нет — null; название занято другим видом — 'duplicate'.
- * Прежние значения возвращаются для аудита («было → стало»).
+ * Название и сумма по умолчанию вида. Вида нет — null; название занято другим видом — 'duplicate'; переименовать вид,
+ * который делится по дням участка, — 'locked' (сумму по умолчанию менять можно). Прежние значения возвращаются для
+ * аудита («было → стало»).
  */
 export const updateDeductionKind = async (
   id: number,
   name: string,
   defaultAmount: number | null,
-): Promise<{ before: IDeductionKindWithDefault; after: IDeductionKindWithDefault } | 'duplicate' | null> => {
+): Promise<{ before: IDeductionKindWithDefault; after: IDeductionKindWithDefault } | 'duplicate' | 'locked' | null> => {
   try {
     const row = await queryOne<IDeductionKindWithDefault & { previous_name: string; previous_amount: string | null }>(
       `UPDATE payroll_deduction_kinds k
           SET name = $2, default_amount = $3
-         FROM (SELECT id, name, default_amount FROM payroll_deduction_kinds WHERE id = $1 FOR UPDATE) prev
-        WHERE k.id = prev.id
+         FROM (SELECT id, name, default_amount, split_by_site_days FROM payroll_deduction_kinds WHERE id = $1 FOR UPDATE) prev
+        WHERE k.id = prev.id AND (NOT prev.split_by_site_days OR prev.name = $2)
         RETURNING k.id, k.name, k.default_amount::text AS default_amount, k.requires_place_date,
                   prev.name AS previous_name, prev.default_amount::text AS previous_amount`,
       [id, name, defaultAmount],
     );
-    if (!row) return null;
+    if (!row) return missingOrLocked(id);
     return {
       before: {
         id: row.id, name: row.previous_name, default_amount: row.previous_amount, requires_place_date: row.requires_place_date,

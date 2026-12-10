@@ -75,3 +75,23 @@ export const applyMigration403 = async (read: Read, run: Run = read): Promise<vo
     if (present.has(owner)) await run(statement);
   }
 };
+
+const MIGRATION_404 = fileURLToPath(
+  new URL('../../../docs/migrations/404_staff_deduction_distributions.sql', import.meta.url),
+);
+
+/**
+ * Применить 404 («Питание на участок»: признак вида, документ участка и его журнал, колонки строк участка) к схеме
+ * теста, где есть удержания кадров. Файл целиком (в нём блок DO): нужны payroll_deduction_kinds с видом «Питание»,
+ * employees и user_profiles — они есть во всех фикстурах удержаний. Таблицы документа фикстуры не пересоздают —
+ * сносятся здесь, чтобы не тянуть строки прошлого прогона.
+ */
+export const applyMigration404 = async (read: Read, run: Run = read): Promise<void> => {
+  const present = (await read(
+    `SELECT table_name FROM information_schema.tables
+      WHERE table_schema = current_schema() AND table_name = 'staff_deductions'`,
+  )).rows.length > 0;
+  if (!present) return;
+  await run('DROP TABLE IF EXISTS staff_deduction_distribution_versions, staff_deduction_distributions CASCADE');
+  await run(readFileSync(MIGRATION_404, 'utf8'));
+};

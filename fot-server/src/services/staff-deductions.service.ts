@@ -50,6 +50,21 @@ export interface IStaffDeduction extends IStaffDeductionViolation {
   comment: string | null;
   /** Файлы (миграция 403) по порядку прикрепления. */
   files: IDeductionFile[];
+  /**
+   * Документ «Питание на участок» (миграция 404); обычное удержание — null. Строку участка правят и удаляют только
+   * документом целиком (staff-deduction-distribution*.service.ts).
+   */
+  distribution_id: number | null;
+  /** Дни человека в расчёте версии этой строки; обычное удержание — null. */
+  worked_days: number | null;
+  /** Дни по бригадам того же расчёта {id бригады: дни}; обычное удержание — null. */
+  brigade_days: Record<string, number> | null;
+  /** Расчёт версии этой строки (у удалённой — её прежний): сумма участка, Σ дней, начальник, бригады, момент. */
+  distribution_total_amount: string | null;
+  distribution_total_days: number | null;
+  distribution_supervisor_name: string | null;
+  distribution_brigade_names: string[] | null;
+  distribution_calculated_at: string | null;
 }
 
 /** Кто удаляет: id учётки и имя-снимок (останется, даже если учётку удалят). */
@@ -83,7 +98,9 @@ export type StaffDeductionWriteRefusal = StaffDeductionRefMissing | 'place_requi
   /** Снимаемого файла у удержания уже нет (сняли в другом окне) — 403. */
   | 'files_stale'
   /** Файлов стало бы больше DEDUCTION_FILES_MAX — 403. */
-  | 'files_limit';
+  | 'files_limit'
+  /** Строка документа «Питание на участок» (404): отдельно не правится и не удаляется. */
+  | 'distribution_row';
 
 const SUBKIND_FK = 'staff_deductions_subkind_fk';
 const OBJECT_FK = 'staff_deductions_violation_object_fk';
@@ -111,6 +128,10 @@ const DEDUCTION_SELECT = `
          s.subkind_id, sk.name AS subkind_name,
          to_char(s.month, 'YYYY-MM') AS month,
          s.amount::text AS amount,
+         s.distribution_id, s.worked_days, s.brigade_days,
+         dv.total_amount::text AS distribution_total_amount, dv.total_days AS distribution_total_days,
+         dv.supervisor_name AS distribution_supervisor_name, dv.brigade_names AS distribution_brigade_names,
+         to_char(dv.calculated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS distribution_calculated_at,
          s.violation_object_id::text AS violation_object_id, vo.name AS violation_object_name,
          s.violation_place, to_char(s.violation_date, 'YYYY-MM-DD') AS violation_date,
          to_char(s.deleted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS deleted_at, s.deleted_by_name,
@@ -121,7 +142,9 @@ const DEDUCTION_SELECT = `
     LEFT JOIN payroll_deduction_subkinds sk ON sk.id = s.subkind_id
     LEFT JOIN skud_objects vo ON vo.id = s.violation_object_id
     LEFT JOIN org_departments d ON d.id = e.org_department_id
-    LEFT JOIN positions p ON p.id = e.position_id`;
+    LEFT JOIN positions p ON p.id = e.position_id
+    LEFT JOIN staff_deduction_distribution_versions dv
+      ON dv.distribution_id = s.distribution_id AND dv.revision = s.distribution_revision`;
 
 /**
  * Удержания в порядке ФИО и месяца. employeeIds — охват (null — без ограничения); пустой — пустой ответ.
@@ -262,6 +285,7 @@ export const updateDeduction = async (
       const before = await readDeduction(client, id, true);
       if (!before) return null;
       if (before.deleted_at) return 'deleted';
+      if (before.distribution_id !== null) return 'distribution_row';
       const filesAfter = deductionFilesAfter(before.files, removeIds, addFiles.length);
       if (filesAfter === 'stale') return 'files_stale';
       if (filesAfter > DEDUCTION_FILES_MAX) return 'files_limit';
@@ -313,10 +337,11 @@ export const deleteDeduction = async (
   id: number,
   deleter: IDocumentDeleter,
   onDeleted?: (client: PoolClient, deleted: IStaffDeduction) => Promise<void>,
-): Promise<{ deduction: IStaffDeduction; already: boolean } | null> =>
+): Promise<{ deduction: IStaffDeduction; already: boolean } | 'distribution_row' | null> =>
   withTransaction(async client => {
     const before = await readDeduction(client, id, true);
     if (!before) return null;
+    if (before.distribution_id !== null) return 'distribution_row';
     if (before.deleted_at) return { deduction: before, already: true };
     await client.query(
       `UPDATE staff_deductions

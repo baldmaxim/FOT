@@ -669,18 +669,24 @@ export async function listScopedMembersByDepartment(
   scopedDeptIds: string[],
   startDate: string,
   endDate: string,
+  options?: IMembershipOptions & { exec?: DbExecutor },
 ): Promise<Map<number, string>> {
   const result = new Map<number, string>();
   if (scopedDeptIds.length === 0) return result;
 
-  const rows = await query<{ employee_id: number; dept_id: string }>(
+  // firedInDismissalMonth — и уволенные в месяце периода («Питание на участок», миграция 404).
+  const firedSql = options?.firedInDismissalMonth
+    ? firedPortalEligibleSql('emp', '$2')
+    : SCOPED_MEMBER_FIRED_ELIGIBLE_SQL;
+  const rows = await membershipRows<{ employee_id: number; dept_id: string }>(
+    options?.exec,
     `SELECT DISTINCT ON (s.employee_id) s.employee_id, s.dept_id
        FROM (${SCOPED_MEMBERSHIP_SOURCES_SQL}
        ) s
        JOIN employees emp ON emp.id = s.employee_id
       WHERE s.dept_id IS NOT NULL
         AND ${SCOPED_MEMBER_NOT_ARCHIVED_SQL}
-        AND ${SCOPED_MEMBER_FIRED_ELIGIBLE_SQL}
+        AND ${firedSql}
         AND ${SCOPED_MEMBER_NOT_EXCLUDED_SQL}
       ${SCOPED_MEMBERSHIP_ORDER_SQL}`,
     [scopedDeptIds, startDate, endDate],
@@ -931,26 +937,45 @@ export async function resolveTransferSegmentsInPeriod(
   employeeIds: number[],
   startDate: string,
   endDate: string,
+  /**
+   * exec — чтение в транзакции вызывающего; archiveDeptId — архив, определённый заранее (null — не определён):
+   * внутри транзакции его поиск не нужен — проглоченная ошибка SQL оборвала бы транзакцию.
+   */
+  options?: { exec?: DbExecutor; archiveDeptId?: string | null },
 ): Promise<Map<number, ITransferSegment[]>> {
   const uniqueIds = [...new Set(employeeIds.filter(id => Number.isInteger(id) && id > 0))];
   if (uniqueIds.length === 0) return new Map();
-  // Динамический импорт: сервис архива тянет Sigur-модули, статический замкнул бы цикл ESM.
-  // Не удалось определить архив — промежутки увольнения режутся как раньше, выгрузка не падает.
-  const { getKnownArchiveDepartment } = await import('./employee-archive-department.service.js');
-  const archive = await getKnownArchiveDepartment().catch(() => null);
+  const archiveDeptId = options?.archiveDeptId !== undefined
+    ? options.archiveDeptId
+    : await resolveKnownArchiveDepartmentId();
   // Смежные назначения за границей периода тоже нужны: стык проверяется по effective_to
   // предыдущего, которое может закончиться накануне первой границы.
-  const rows = await query<IAssignmentPeriodRow>(
-    `SELECT id, employee_id, org_department_id, effective_from, effective_to
+  const rows = await membershipRows<IAssignmentPeriodRow>(
+    options?.exec,
+    ASSIGNMENT_PERIOD_ROWS_SQL,
+    [uniqueIds, startDate, endDate],
+  );
+  return buildTransferSegments(rows, startDate, endDate, archiveDeptId);
+}
+
+/**
+ * Архивный отдел «Уволенные» (id) для buildTransferSegments; не удалось определить — null (промежутки увольнения
+ * режутся как раньше, выгрузка не падает). Динамический импорт: сервис архива тянет Sigur-модули, статический
+ * замкнул бы цикл ESM.
+ */
+export async function resolveKnownArchiveDepartmentId(): Promise<string | null> {
+  const { getKnownArchiveDepartment } = await import('./employee-archive-department.service.js');
+  const archive = await getKnownArchiveDepartment().catch(() => null);
+  return archive?.id ?? null;
+}
+
+/** Назначения сотрудников $1, задевающие [$2 − 1 день, $3] — вход buildTransferSegments. */
+export const ASSIGNMENT_PERIOD_ROWS_SQL = `SELECT id, employee_id, org_department_id, effective_from, effective_to
        FROM employee_assignments
       WHERE employee_id = ANY($1::int[])
         AND effective_from <= $3::date
         AND (effective_to IS NULL OR effective_to >= ($2::date - 1))
-      ORDER BY employee_id, effective_from, id`,
-    [uniqueIds, startDate, endDate],
-  );
-  return buildTransferSegments(rows, startDate, endDate, archive?.id ?? null);
-}
+      ORDER BY employee_id, effective_from, id`;
 
 export async function isEmployeeAssignedToDepartmentOnDate(
   employeeId: number,

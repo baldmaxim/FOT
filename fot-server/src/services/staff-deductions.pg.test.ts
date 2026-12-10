@@ -63,7 +63,7 @@ import {
   listDeductionKindTree,
   updateSubkind,
 } from './payroll/payroll-deduction-subkinds.service.js';
-import { applyMigration402, applyMigration403 } from '../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
+import { applyMigration402, applyMigration403, applyMigration404 } from '../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../../docs/migrations/', import.meta.url));
 const migration = (name: string): string => readFileSync(`${MIGRATIONS_DIR}${name}`, 'utf8');
@@ -204,6 +204,7 @@ describe.skipIf(!PG_URL)('«Удержания» кадров на PostgreSQL', 
     // 402: удалённые доплаты и удержания — колонки deleted_* и created_by_name.
     await applyMigration402((sql, params) => pg.pool!.query(sql, params));
     await applyMigration403((sql, params) => pg.pool!.query(sql, params));
+    await applyMigration404((sql, params) => pg.pool!.query(sql, params));
   });
 
   it('виды: сумма по умолчанию — у новых и прежних, правка, 0 не принимается', async () => {
@@ -272,6 +273,10 @@ describe.skipIf(!PG_URL)('«Удержания» кадров на PostgreSQL', 
       position: 'Монтажник', kind_id: garbage, kind_name: 'Штраф за мусор', subkind_id: null, subkind_name: null,
       month: '2026-10', amount: '5000.00', ...NO_VIOLATION, deleted_at: null, deleted_by_name: null,
       comment: null, files: [],
+      // 404: не строка «Питания на участок» — полей документа нет.
+      distribution_id: null, worked_days: null, brigade_days: null, distribution_total_amount: null,
+      distribution_total_days: null, distribution_supervisor_name: null, distribution_brigade_names: null,
+      distribution_calculated_at: null,
     });
     const again = await addDeduction(1, { kind_id: garbage, subkind_id: null, month: '2026-10', amount: 2500 });
     expect(again).toMatchObject({ month: '2026-10', amount: '2500.00' });

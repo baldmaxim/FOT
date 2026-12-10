@@ -161,6 +161,8 @@ describe.skipIf(!PG_URL)('виды удержаний на PostgreSQL', () => {
     // Из 318 — только то, что читают виды: сумма вида по умолчанию и удержания (сотрудник и вид);
     // подвиды и подвид удержания — из 321.
     await pg.pool!.query(`ALTER TABLE payroll_deduction_kinds ADD COLUMN default_amount numeric(12,2)`);
+    // 404: признак «делится по дням участка» — его проверяет переименование вида.
+    await pg.pool!.query(`ALTER TABLE payroll_deduction_kinds ADD COLUMN split_by_site_days boolean NOT NULL DEFAULT false`);
     await pg.pool!.query(`CREATE TABLE staff_deductions (
       employee_id integer NOT NULL, kind_id integer NOT NULL REFERENCES payroll_deduction_kinds(id) ON DELETE RESTRICT)`);
     await pg.pool!.query(migration('321_payroll_deduction_subkinds.sql'));
@@ -221,6 +223,19 @@ describe.skipIf(!PG_URL)('виды удержаний на PostgreSQL', () => {
 
     // Порядок списка от названия не зависит.
     expect((await listKinds())[2]).toEqual({ id, name: 'ШТРАФ за мусор на объекте' });
+  });
+
+  it('404: вид, который делится по дням участка, не переименовать — locked; прежнее название — можно', async () => {
+    const meals = (await listKinds()).find(kind => kind.name === 'Питание')!.id;
+    await pg.pool!.query('UPDATE payroll_deduction_kinds SET split_by_site_days = true WHERE id = $1', [meals]);
+    try {
+      expect(await renameDeductionKind(meals, 'Обеды')).toBe('locked');
+      expect(await renameDeductionKind(meals, 'Питание'))
+        .toEqual({ kind: { id: meals, name: 'Питание' }, previousName: 'Питание' });
+      expect((await listKinds()).find(kind => kind.id === meals)?.name).toBe('Питание');
+    } finally {
+      await pg.pool!.query('UPDATE payroll_deduction_kinds SET split_by_site_days = false WHERE id = $1', [meals]);
+    }
   });
 
   it('удаление: свободный вид уходит, назначенный удержаниям — остаётся с числом разных сотрудников', async () => {

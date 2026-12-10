@@ -61,7 +61,7 @@ import { getDeductionFile } from './payroll-deduction-files.js';
 import { monthDeductionsDatedSql, monthDeductionsSql } from './payroll-month-deductions.sql.js';
 import { deleteDeductionKind } from './payroll-deduction-kinds.service.js';
 import { addSubkind, deleteSubkind } from './payroll-deduction-subkinds.service.js';
-import { applyMigration402, applyMigration403 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
+import { applyMigration402, applyMigration403, applyMigration404 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../../../docs/migrations/', import.meta.url));
 const migration = (name: string): string => readFileSync(`${MIGRATIONS_DIR}${name}`, 'utf8');
@@ -187,6 +187,7 @@ describe.skipIf(!PG_URL)('плановые удержания на PostgreSQL', 
     await applyMigration402((sql, params) => pg.pool!.query(sql, params));
     await applyMigration403((sql, params) => pg.pool!.query(sql, params));
     await applyMigration403((sql, params) => pg.pool!.query(sql, params));
+    await applyMigration404((sql, params) => pg.pool!.query(sql, params));
     const bad = [
       `(1, ${loan}, 0, '2026-11-01', NULL, NULL)`,
       `(1, ${loan}, 100, '2026-11-02', NULL, NULL)`,

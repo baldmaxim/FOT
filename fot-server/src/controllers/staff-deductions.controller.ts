@@ -35,6 +35,7 @@ import {
   deductionDictionaryEntrySchema,
   dismissedSearchFrom,
   listViolationObjectsHandler,
+  sendStaffDeductionWriteRefusal,
   staffDeductionAuditDetails,
 } from './staff-deduction-input.js';
 import { createStaffDeductionWriteHandlers } from './staff-deduction-write.handlers.js';
@@ -155,6 +156,10 @@ const remove = async (req: AuthenticatedRequest, res: Response): Promise<void> =
       res.status(404).json(NOT_FOUND);
       return;
     }
+    if (deleted === 'distribution_row') {
+      sendStaffDeductionWriteRefusal(res, deleted);
+      return;
+    }
     res.json({ success: true, data: deleted.deduction });
   } catch (err) {
     console.error('staffDeductions.remove error:', err);
@@ -214,6 +219,10 @@ const updateKind = async (req: AuthenticatedRequest, res: Response): Promise<voi
     }
     if (updated === 'duplicate') {
       res.status(409).json(DUPLICATE_KIND);
+      return;
+    }
+    if (updated === 'locked') {
+      res.status(409).json({ success: false, error: 'Вид делится по дням участка («Питание на участок», статья 1С «Питание» в «Своде») — переименовать нельзя', code: 'KIND_LOCKED' });
       return;
     }
     const { before, after } = updated;

@@ -112,7 +112,7 @@ import {
   renameSupplementReason,
 } from './payroll-supplement-reasons.service.js';
 import { payrollSupplementReasonsController } from '../../controllers/payroll-supplement-reasons.controller.js';
-import { applyMigration402, applyMigration403 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
+import { applyMigration402, applyMigration403, applyMigration404 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../../../docs/migrations/', import.meta.url));
 const migration = (name: string): string => readFileSync(`${MIGRATIONS_DIR}${name}`, 'utf8');
@@ -255,6 +255,7 @@ describe.skipIf(!PG_URL)('таблицы «Справочника» на Postgre
     // 402: удалённые доплаты и удержания — колонки deleted_* и created_by_name.
     await applyMigration402((sql, params) => pg.pool!.query(sql, params));
     await applyMigration403((sql, params) => pg.pool!.query(sql, params));
+    await applyMigration404((sql, params) => pg.pool!.query(sql, params));
   });
 
   afterAll(async () => {
@@ -274,6 +275,7 @@ describe.skipIf(!PG_URL)('таблицы «Справочника» на Postgre
     // 402 — разовые доплаты теперь есть: удалённые остаются для истории.
     await applyMigration402((sql, params) => pg.pool!.query(sql, params));
     await applyMigration403((sql, params) => pg.pool!.query(sql, params));
+    await applyMigration404((sql, params) => pg.pool!.query(sql, params));
     // 324 — значения по месяцам и «Проезд»; ставки с кодом — первыми.
     await run(migration('324_payroll_rate_values.sql'));
     await run(migration('324_payroll_rate_values.sql'));

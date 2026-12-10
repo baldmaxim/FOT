@@ -25,7 +25,11 @@ import {
 } from './payroll-dictionary.helpers.js';
 import { deductionFileUrlHandler } from './payroll-deduction-files.handlers.js';
 import { includeDeletedQuery, resolveDeleter } from './payroll-document-deletion.js';
-import { listViolationObjectsHandler, staffDeductionAuditDetails } from './staff-deduction-input.js';
+import {
+  listViolationObjectsHandler,
+  sendStaffDeductionWriteRefusal,
+  staffDeductionAuditDetails,
+} from './staff-deduction-input.js';
 import { createStaffDeductionWriteHandlers } from './staff-deduction-write.handlers.js';
 
 const NO_ACCESS = { success: false, error: 'Нет доступа к сотруднику' };
@@ -99,6 +103,10 @@ const remove = async (req: AuthenticatedRequest, res: Response): Promise<void> =
     ));
     if (!deleted) {
       res.status(404).json(NOT_FOUND);
+      return;
+    }
+    if (deleted === 'distribution_row') {
+      sendStaffDeductionWriteRefusal(res, deleted);
       return;
     }
     res.json({ success: true, data: deleted.deduction });
