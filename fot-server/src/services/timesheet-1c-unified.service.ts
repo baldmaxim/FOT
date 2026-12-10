@@ -1,5 +1,5 @@
 import type ExcelJS from 'exceljs';
-import { query } from '../config/postgres.js';
+import { query, type DbExecutor } from '../config/postgres.js';
 // Тестовых начальников в выгрузку не пускаем; правило общее со снимком руководителей.
 import { isTestPersonName } from '../utils/person-name.utils.js';
 import { resolveResponsibleEmployeeIdsByEmployeeDept, responsiblePairKey } from './approval-routing.service.js';
@@ -115,13 +115,14 @@ const collectObjectIds = (
   return [...ids];
 };
 
-const fetchObjectAddressMap = async (objectIds: string[]): Promise<Map<string, string>> => {
+// exec — клиент снимка («Питание на участок» читает всё одним снимком); нет — пул.
+export const fetchObjectAddressMap = async (objectIds: string[], exec?: DbExecutor): Promise<Map<string, string>> => {
   const map = new Map<string, string>();
   if (objectIds.length === 0) return map;
-  const rows = await query<{ id: string; alt_name: string | null; name: string }>(
-    'SELECT id, alt_name, name FROM skud_objects WHERE id = ANY($1::uuid[])',
-    [objectIds],
-  );
+  const sql = 'SELECT id, alt_name, name FROM skud_objects WHERE id = ANY($1::uuid[])';
+  const rows = exec
+    ? (await exec.query<{ id: string; alt_name: string | null; name: string }>(sql, [objectIds])).rows
+    : await query<{ id: string; alt_name: string | null; name: string }>(sql, [objectIds]);
   for (const row of rows) {
     const altName = row.alt_name?.trim();
     map.set(row.id, altName && altName.length > 0 ? altName : row.name);
@@ -140,7 +141,8 @@ const isOneCRowEmpty = (row: IOneCExportRow): boolean => {
   return true;
 };
 
-const buildRowsForDepartment = (
+// Экспортируется для «Питания на участок» (дни по объекту — те же строки, что в файле).
+export const buildRowsForDepartment = (
   data: IDepartmentTimesheetData,
   objectAddressMap: Map<string, string>,
   modeByPair: Map<string, IResolvedExportMode>,

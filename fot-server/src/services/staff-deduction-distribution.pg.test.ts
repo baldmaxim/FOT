@@ -22,6 +22,25 @@ const sheet = vi.hoisted(() => ({
   fetches: [] as Array<{ exec: boolean; rosterMode: unknown }>,
 }));
 const tx = vi.hoisted(() => ({ pairs: [] as Array<Array<{ employeeId: number; workDate: string }>>, inSave: false }));
+// 406: объект дня работы (по умолчанию «Дом 56») и закреплённые за объектом (режим object) — все дни на нём.
+const objects = vi.hoisted(() => ({
+  DOM: 'd0000000-0000-4000-8000-0000000000d1',
+  OTHER: 'd0000000-0000-4000-8000-0000000000d2',
+  byDay: new Map<number, Map<string, string>>(),
+  pinned: new Map<number, string>(),
+}));
+
+vi.mock('./timesheet-export-mode.service.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('./timesheet-export-mode.service.js')>()),
+  resolveExportModesForPairs: vi.fn(async (pairs: Array<{ employee_id: number; org_department_id: string | null }>) => new Map(
+    pairs.map(pair => {
+      const pinned = objects.pinned.get(pair.employee_id) ?? null;
+      return [`${pair.employee_id}|${pair.org_department_id ?? ''}`, pinned
+        ? { mode: 'object', pinnedObjectId: pinned, source: 'employee_explicit' }
+        : { mode: 'skud', pinnedObjectId: null, source: 'legacy_default' }];
+    }),
+  )),
+}));
 
 vi.mock('./timesheet-export.service.js', async importOriginal => ({
   ...(await importOriginal<typeof import('./timesheet-export.service.js')>()),
@@ -35,7 +54,18 @@ vi.mock('./timesheet-export.service.js', async importOriginal => ({
       employees: ids.map(id => ({ id, full_name: `Сотрудник ${id}` })),
       schedulesMap: new Map(), dailySchedulesMap: new Map(), calendarMonth: null, entries: [],
       dataMap: new Map(ids.filter(id => sheet.days.has(id)).map(id => [id, new Map(sheet.days.get(id))])),
-      objectEntries: [], skudMap: new Map(), posMap: new Map(), year: 2026, mon: 11, daysInMonth: 30,
+      // Объектные записи — дни работы с часами (так их видит разбивка «Единого 1С» по объектам).
+      objectEntries: ids.flatMap(id => [...(sheet.days.get(id) ?? new Map<string, DayValue>())]
+        .filter(([, value]) => value.status === 'work' && value.hours > 0)
+        .map(([date, value]) => {
+          const objectId = objects.byDay.get(id)?.get(date) ?? objects.DOM;
+          return {
+            adjustment_id: null, employee_id: id, work_date: date, object_key: objectId, object_id: objectId,
+            object_name: objectId === objects.DOM ? 'ЖК Дом 56' : 'ЖК Stories', hours_worked: value.hours,
+            display_hours_worked: value.hours, base_hours_worked: value.hours, is_correction: false,
+          };
+        })),
+      skudMap: new Map(), posMap: new Map(), year: 2026, mon: 11, daysInMonth: 30,
       exportHalf: 'FULL', exportDays: Array.from({ length: 30 }, (_, index) => index + 1), showActualHours: true,
       cutoffByEmployeeId: new Map(ids.filter(id => sheet.cutoff.has(id)).map(id => [id, sheet.cutoff.get(id)!])),
     };
@@ -102,6 +132,8 @@ const SUPERVISOR = 52;
 const MONTH = '2026-11';
 const OP_1 = '10000000-0000-4000-8000-000000000001';
 const OP_2 = '10000000-0000-4000-8000-000000000002';
+const OP_3 = '10000000-0000-4000-8000-000000000003';
+const OP_4 = '10000000-0000-4000-8000-000000000004';
 
 const day = (n: number): string => `2026-11-${String(n).padStart(2, '0')}`;
 /** Табель сотрудника: work 8 ч в днях from..to и отдельные дни. */
@@ -130,6 +162,7 @@ const input = (over: Partial<IDistributionInput> = {}): IDistributionInput => ({
   brigade_ids: [BR_A, BR_B],
   excluded_employee_ids: [7],
   total_kopecks: 10_000_000n,
+  object_id: objects.DOM,
   ...over,
 });
 
@@ -193,7 +226,9 @@ describe.skipIf(!PG_URL)('«Питание на участок» на PostgreSQL
         is_active boolean NOT NULL DEFAULT true
       );
       CREATE TABLE positions (id uuid PRIMARY KEY, name text);
-      CREATE TABLE skud_objects (id uuid PRIMARY KEY, name text NOT NULL, is_active boolean NOT NULL DEFAULT true);
+      CREATE TABLE skud_objects (id uuid PRIMARY KEY, name text NOT NULL, alt_name text, is_active boolean NOT NULL DEFAULT true);
+      INSERT INTO skud_objects (id, name, alt_name) VALUES
+        ('${objects.DOM}', 'ЖК Дом 56', 'Фридриха Энгельса ул., з. у. 56/1'), ('${objects.OTHER}', 'ЖК Stories', NULL);
       CREATE TABLE employees (
         id integer PRIMARY KEY, full_name text, org_department_id uuid, position_id uuid,
         employment_status text NOT NULL DEFAULT 'active', is_archived boolean NOT NULL DEFAULT false,
@@ -329,7 +364,10 @@ describe.skipIf(!PG_URL)('«Питание на участок» на PostgreSQL
 
   it('превью: дни по табелю, начальник и 0 дней не входят, перевод не задваивается, уволенный и отказ 1С — в строке', async () => {
     sheet.fetches.length = 0;
-    const preview = await previewDistribution(input({ total_kopecks: null, excluded_employee_ids: [] }), null, ctx);
+    const preview = await previewDistribution(input({ total_kopecks: null, excluded_employee_ids: [], object_id: null }), null, ctx);
+    // 406: объект не задан — объект с наибольшим числом дней (здесь единственный).
+    expect([preview.object_id, preview.object_name]).toEqual([objects.DOM, 'ЖК Дом 56']);
+    expect(preview.objects).toEqual([{ object_id: objects.DOM, name: 'ЖК Дом 56', days: 110, workers: 8 }]);
     const byId = new Map(preview.rows.map(row => [row.employee_id, row]));
     expect([...byId.keys()].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 7, 8, 9]);
     expect(Object.fromEntries([...byId].map(([id, row]) => [id, row.days]))).toEqual({ 1: 20, 2: 10, 3: 30, 4: 15, 5: 12, 7: 5, 8: 8, 9: 10 });
@@ -343,8 +381,10 @@ describe.skipIf(!PG_URL)('«Питание на участок» на PostgreSQL
     expect(preview.total_days).toBe(110);
     expect(preview.preview_hash).toBeNull();
     expect(preview.warnings).toEqual([
-      'бр.Жабаров: месяц не закрыт (утверждён, но разблокирован, 01–30.11)',
-      'бр.Менгбоев: месяц не закрыт (не подан, 01–30.11)',
+      'бр.Жабаров: табель не утверждён (утверждён, но разблокирован, 01–30.11) — дни по текущему табелю; если табель '
+        + 'поправят, пересчитайте документ (✎)',
+      'бр.Менгбоев: табель не утверждён (не подан, 01–30.11) — дни по текущему табелю; если табель поправят, '
+        + 'пересчитайте документ (✎)',
     ]);
     expect(sheet.fetches).toEqual([{ exec: true, rosterMode: 'fired_in_month' }]);
   });
@@ -429,6 +469,7 @@ describe.skipIf(!PG_URL)('«Питание на участок» на PostgreSQL
       kind_name: 'Питание', month: MONTH, amount: row.amount, distribution_id: documentId, worked_days: 30,
       brigade_days: { [BR_A]: 20, [BR_B]: 10 }, distribution_total_amount: '100000.00', distribution_total_days: 105,
       distribution_supervisor_name: 'Абдурахмонов У.У.', distribution_brigade_names: ['бр.Жабаров', 'бр.Менгбоев'],
+      distribution_object_name: 'ЖК Дом 56',
     });
     const payroll = await payrollDeductions([1, 2, 3, 4, 5, 7, 8, 9]);
     expect(Object.fromEntries(payroll)).toEqual(Object.fromEntries(document.rows.map(item => [item.employee_id, item.amount])));
@@ -518,6 +559,49 @@ describe.skipIf(!PG_URL)('«Питание на участок» на PostgreSQL
     // Новый документ после удаления — пишется заново, старые строки не мешают.
     const created = await createDistribution({ ...input(), operation_id: OP_2, preview_hash: preview.preview_hash! }, ctx);
     expect(created.document.rows).toHaveLength(7);
+    expect([created.document.object_id, created.document.object_name]).toEqual([objects.DOM, 'ЖК Дом 56']);
     await expectInvariant(created.document.id);
+  });
+
+  it('406: дни только на объекте — по умолчанию объект с наибольшим числом дней, закреплённый — все дни там, «уже внесено» — по объекту', async () => {
+    // Алиев 15–20.11 на «Stories», Зайцев закреплён за «Stories» (режим object — все 10 дней там).
+    objects.byDay.set(1, new Map([15, 16, 17, 18, 19, 20].map(n => [day(n), objects.OTHER])));
+    objects.pinned.set(9, objects.OTHER);
+    try {
+      const byDefault = await previewDistribution(input({ object_id: null, total_kopecks: null, excluded_employee_ids: [] }), null, ctx);
+      expect(byDefault.object_id).toBe(objects.DOM);
+      expect(byDefault.objects).toEqual([
+        { object_id: objects.DOM, name: 'ЖК Дом 56', days: 94, workers: 7 },
+        { object_id: objects.OTHER, name: 'ЖК Stories', days: 16, workers: 2 },
+      ]);
+      expect(byDefault.rows.find(row => row.employee_id === 1)?.days).toBe(14);
+      expect(byDefault.rows.some(row => row.employee_id === 9)).toBe(false);
+      // Документ на «Дом 56» уже есть (прошлый тест): на нём — предупреждение, на «Stories» — нет.
+      expect(byDefault.warnings.some(warning => warning.includes('уже внесено'))).toBe(true);
+
+      const other = await previewDistribution(input({ object_id: objects.OTHER, excluded_employee_ids: [] }), null, ctx);
+      expect([other.object_id, other.object_name, other.total_days]).toEqual([objects.OTHER, 'ЖК Stories', 16]);
+      expect(other.rows.map(row => [row.employee_id, row.days])).toEqual([[1, 6], [9, 10]]);
+      expect(other.warnings.some(warning => warning.includes('уже внесено'))).toBe(false);
+
+      const saved = await createDistribution(
+        { ...input({ object_id: objects.OTHER, excluded_employee_ids: [] }), operation_id: OP_3, preview_hash: other.preview_hash! },
+        ctx,
+      );
+      expect([saved.document.object_id, saved.document.object_name, saved.document.total_days]).toEqual([objects.OTHER, 'ЖК Stories', 16]);
+      expect(saved.document.rows.map(row => [row.employee_id, row.worked_days])).toEqual([[1, 6], [9, 10]]);
+      await expectInvariant(saved.document.id);
+      expect(await getDeduction(saved.document.rows[0].deduction_id)).toMatchObject({ distribution_object_name: 'ЖК Stories' });
+
+      // Тот же расчёт на другом объекте — другой хеш: превью «Дом 56» под «Stories» не сохранить.
+      const mismatch = await refusal(createDistribution(
+        { ...input({ object_id: objects.OTHER }), operation_id: OP_4, preview_hash: byDefault.preview_hash ?? 'x'.repeat(64) },
+        ctx,
+      ));
+      expect(mismatch.code).toBe('DISTRIBUTION_PREVIEW_STALE');
+    } finally {
+      objects.byDay.clear();
+      objects.pinned.clear();
+    }
   });
 });

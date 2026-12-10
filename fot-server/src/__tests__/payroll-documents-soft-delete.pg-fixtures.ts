@@ -94,7 +94,13 @@ export const applyMigration404 = async (read: Read, run: Run = read): Promise<vo
   if (!present) return;
   await run('DROP TABLE IF EXISTS staff_deduction_distribution_versions, staff_deduction_distributions CASCADE');
   await run(readFileSync(MIGRATION_404, 'utf8'));
+  // 406 — объект версии расчёта: выборка удержаний (DEDUCTION_SELECT) читает его вместе с таблицами 404.
+  await run(readFileSync(MIGRATION_406, 'utf8'));
 };
+
+const MIGRATION_406 = fileURLToPath(
+  new URL('../../../docs/migrations/406_staff_deduction_distribution_object.sql', import.meta.url),
+);
 
 const MIGRATION_405 = fileURLToPath(
   new URL('../../../docs/migrations/405_payroll_document_operations.sql', import.meta.url),

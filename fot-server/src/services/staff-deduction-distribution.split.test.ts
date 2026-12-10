@@ -99,12 +99,20 @@ describe('хеши', () => {
     brigade_ids: ['b', 'a'],
     excluded_employee_ids: [9, 3],
     total_kopecks: 39_765_000n,
+    object_id: '484ff35d-6518-472d-ad6d-e2cb6cb1c4ce',
   };
 
   it('requestHash не зависит от порядка бригад и убранных', () => {
     expect(requestHash(request)).toBe(requestHash({ ...request, brigade_ids: ['a', 'b'], excluded_employee_ids: [3, 9] }));
     expect(requestHash(request)).not.toBe(requestHash({ ...request, total_kopecks: 39_765_001n }));
     expect(requestHash(request)).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('406: объект — часть обоих хешей (тот же расчёт на другом объекте — другой документ)', () => {
+    const other = { ...request, object_id: 'ced2b4b9-84e8-4403-8da0-4a02eaeb36b6' };
+    const rows = [{ employee_id: 1, days: 4, brigade_days: { x: 4 }, kopecks: 80n }];
+    expect(requestHash(request)).not.toBe(requestHash(other));
+    expect(previewHash(request, rows)).not.toBe(previewHash(other, rows));
   });
 
   it('previewHash не зависит от порядка строк и ключей brigade_days, но видит дни и суммы', () => {

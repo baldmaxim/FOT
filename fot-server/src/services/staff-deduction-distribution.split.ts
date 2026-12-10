@@ -107,6 +107,8 @@ export interface IDistributionRequest {
   brigade_ids: readonly string[];
   excluded_employee_ids: readonly number[];
   total_kopecks: bigint;
+  /** Объект (406): делится по дням только на нём. */
+  object_id: string | null;
 }
 
 const requestPayload = (request: IDistributionRequest) => ({
@@ -115,6 +117,7 @@ const requestPayload = (request: IDistributionRequest) => ({
   brigade_ids: sortedStrings(request.brigade_ids),
   excluded_employee_ids: sortedNumbers(request.excluded_employee_ids),
   total: request.total_kopecks.toString(),
+  object_id: request.object_id,
 });
 
 /** Хеш тела создания: порядок бригад и убранных не важен. */

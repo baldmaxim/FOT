@@ -58,6 +58,7 @@ const assertWritable = (preview: IDistributionPreview): void => {
   if (preview.refused_count > 0) {
     throw new DistributionError(400, 'REFUSED', `Удержание не добавить ${preview.refused_count} сотрудникам — уберите их из расчёта`);
   }
+  if (!preview.object_id) throw new DistributionError(400, 'OBJECT_REQUIRED', 'Выберите объект');
   if (!preview.preview_hash) throw new DistributionError(400, 'AMOUNT_REQUIRED', 'Укажите сумму на участок');
 };
 
@@ -84,13 +85,15 @@ const insertVersion = async (
   await client.query(
     `INSERT INTO staff_deduction_distribution_versions
        (distribution_id, revision, total_amount, total_days, supervisor_employee_id, supervisor_name,
-        brigade_ids, brigade_names, excluded_employee_ids, calculated_at, created_by, created_by_name)
-     VALUES ($1, $2, $3::numeric, $4, $5, $6, $7::uuid[], $8::text[], $9::int[], $10::timestamptz, $11::uuid, $12)`,
+        brigade_ids, brigade_names, excluded_employee_ids, calculated_at, created_by, created_by_name,
+        object_id, object_name)
+     VALUES ($1, $2, $3::numeric, $4, $5, $6, $7::uuid[], $8::text[], $9::int[], $10::timestamptz, $11::uuid, $12,
+             $13::uuid, $14)`,
     [
       distributionId, revision, preview.total_amount, preview.total_days, preview.supervisor.employee_id,
       preview.supervisor.full_name, preview.brigades.map(b => b.id), preview.brigades.map(b => b.name),
       preview.rows.filter(row => row.excluded).map(row => row.employee_id), preview.calculated_at,
-      actor.userId, actor.name,
+      actor.userId, actor.name, preview.object_id, preview.object_name,
     ],
   );
 };
@@ -167,6 +170,7 @@ const documentAudit = (preview: IDistributionPreview, distributionId: number, re
   total_days: preview.total_days,
   supervisor_name: preview.supervisor.full_name,
   brigade_names: preview.brigades.map(brigade => brigade.name),
+  object_name: preview.object_name,
   excluded_employee_ids: preview.rows.filter(row => row.excluded).map(row => row.employee_id),
   workers: shares(preview).length,
 });

@@ -69,6 +69,9 @@ export interface IDistributionDocument {
   brigade_ids: string[];
   brigade_names: string[];
   excluded_employee_ids: number[];
+  /** Объект расчёта (406); версии до 406 — null (все объекты). */
+  object_id: string | null;
+  object_name: string | null;
   calculated_at: string;
   /** Строки текущей версии (у удалённого документа — удалённые вместе с ним). */
   rows: IDistributionDocumentRow[];
@@ -82,6 +85,8 @@ export interface IDistributionInput {
   excluded_employee_ids: number[];
   /** Копейки; превью без суммы — null. */
   total_kopecks: bigint | null;
+  /** Объект (406, нижний регистр); превью без объекта — null (объект с наибольшим числом дней). */
+  object_id: string | null;
 }
 
 export interface IDistributionWriteContext {
@@ -201,6 +206,7 @@ export const previewParams = (input: IDistributionInput, resolved: IResolvedInpu
   excluded_employee_ids: [...new Set(input.excluded_employee_ids)],
   total_kopecks: input.total_kopecks,
   distribution_id: distributionId,
+  object_id: input.object_id,
 });
 
 export interface IDocumentHead {
@@ -274,6 +280,7 @@ export const splitDistribution = async (
     excluded_employee_ids: [...new Set(input.excluded_employee_ids)],
     total_kopecks: input.total_kopecks,
     distribution_id: null,
+    object_id: input.object_id,
   };
   const result = shareRows(params, rows);
   return { ...result, amounts: Object.fromEntries(result.amounts) };
@@ -293,6 +300,7 @@ export const getDistribution = async (distributionId: number): Promise<IDistribu
             to_char(d.deleted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS deleted_at, d.deleted_by_name,
             v.total_amount::text AS total_amount, v.total_days, v.supervisor_employee_id, v.supervisor_name,
             v.brigade_ids::text[] AS brigade_ids, v.brigade_names, v.excluded_employee_ids,
+            v.object_id::text AS object_id, v.object_name,
             to_char(v.calculated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS calculated_at
        FROM staff_deduction_distributions d
        JOIN staff_deduction_distribution_versions v ON v.distribution_id = d.id AND v.revision = d.revision
