@@ -79,12 +79,18 @@ export interface IHiringEvent {
   author_name: string | null;
 }
 
-/** Живой (не отменённый) бланк приёма кандидата (миграция 399). */
+/** Бланк приёма кандидата (миграции 399, 401): живой, а нет его — последний закрытый (итог согласования). */
 export interface IHiringCandidateOnboardingForm {
   candidate_id: number;
   form_id: number;
   status: OnboardingStatus;
   start_date: string;
+  /** Оформление по Москве: «YYYY-MM-DD HH:MM». */
+  onboarding_at: string | null;
+  /** Версия бланка — для «Принял оффер» / «Отказался» прямо из строки кандидата. */
+  version: string;
+  /** Закрытый бланк: комментарий согласующего («Не согласован») или причина отмены. */
+  closed_note: string | null;
 }
 
 export interface IHiringRequestDetail extends IHiringRequest {
@@ -96,7 +102,7 @@ export interface IHiringRequestDetail extends IHiringRequest {
   is_applicant: boolean;
   /** Утверждение кандидата и набора: HR/админ, начальник отдела или автор, но не заместитель. */
   can_approve: boolean;
-  /** Бланки приёма включены (флаг hiring_onboarding_enabled): «Принят» открывает окно бланка. */
+  /** Бланки приёма включены (флаг hiring_onboarding_enabled): «Оффер» и «Принят» — только через бланк. */
   onboarding_enabled?: boolean;
   onboarding_forms?: IHiringCandidateOnboardingForm[];
 }

@@ -5,10 +5,14 @@ import { r2Service } from '../services/r2.service.js';
 import { hasPageView } from '../services/access-control.service.js';
 import { canManageHiring, canWorkHiringRequest } from '../services/hiring-manage-rights.service.js';
 import {
-  cancelOnboardingOnCandidateChange,
+  applyCandidateStatusChangeTx,
+  closeFormsBeforeCandidateDeleteTx,
   isHiringOnboardingEnabledForBoard,
   loadOnboardingCandidateMeta,
+  type IOnboardingCandidateMeta,
 } from '../services/hiring-onboarding-candidate-hooks.service.js';
+import { OnboardingError } from '../services/hiring-onboarding-actions.service.js';
+import { dispatchOnboardingNotifications } from '../services/hiring-onboarding-notify.service.js';
 import {
   isHiringManagerByEmployee,
   isRecruiter,
@@ -204,6 +208,11 @@ const list = async (req: AuthenticatedRequest, res: Response): Promise<void> => 
   });
 };
 
+const withoutOnboardingNotes = (meta: IOnboardingCandidateMeta): IOnboardingCandidateMeta => ({
+  ...meta,
+  onboarding_forms: meta.onboarding_forms.map(form => ({ ...form, closed_note: null })),
+});
+
 const getById = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const id = parseId(req.params.id);
   if (!id) { res.status(400).json({ success: false, error: 'Некорректный id' }); return; }
@@ -222,12 +231,10 @@ const getById = async (req: AuthenticatedRequest, res: Response): Promise<void> 
   // видимость
   const manage = await canManageHiring(req);
   const sides = manage ? { head: [], deputy: [] } : await resolveHiringDepartmentSides(req);
-  if (!manage) {
-    const isAssignee = req.user.employee_id != null
-      && (await getActiveAssigneeEmployeeIds(id)).includes(req.user.employee_id);
-    if (!isApplicantSide(req, sides, request) && !isAssignee) {
-      res.status(403).json({ success: false, error: 'Нет доступа к заявке' }); return;
-    }
+  const isAssignee = !manage && req.user.employee_id != null
+    && (await getActiveAssigneeEmployeeIds(id)).includes(req.user.employee_id);
+  if (!manage && !isApplicantSide(req, sides, request) && !isAssignee) {
+    res.status(403).json({ success: false, error: 'Нет доступа к заявке' }); return;
   }
 
   const [assignees, candidates, files, events, onboarding] = await Promise.all([
@@ -241,7 +248,7 @@ const getById = async (req: AuthenticatedRequest, res: Response): Promise<void> 
         WHERE ev.request_id = $1 ORDER BY ev.created_at ASC`,
       [id],
     ),
-    // Бланки приёма (миграция 399): флаг и живые бланки кандидатов — кнопка «Бланк приёма» у «Принятых».
+    // Бланки приёма (миграции 399, 401): флаг, живой бланк кандидата или его последний закрытый результат.
     loadOnboardingCandidateMeta(id),
   ]);
 
@@ -253,7 +260,9 @@ const getById = async (req: AuthenticatedRequest, res: Response): Promise<void> 
       candidates,
       files,
       events,
-      ...onboarding,
+      // Итог закрытого бланка (комментарий согласующего, причина отмены) — только тем, кто ведёт подбор: в нём бывают
+      // суммы, а заявку видит и сторона заявителя.
+      ...(manage || isAssignee ? onboarding : withoutOnboardingNotes(onboarding)),
       can_manage: manage,
       // Флаги считает сервер: фронт не знает ни назначений, ни уровней.
       is_applicant: manage || isApplicantSide(req, sides, request),
@@ -677,11 +686,22 @@ const updateCandidate = async (req: AuthenticatedRequest, res: Response): Promis
   }
   if (sets.length === 0) { res.status(403).json({ success: false, error: 'Нет прав на изменение этих полей' }); return; }
   params.push(cid);
-  await execute(`UPDATE hiring_candidates SET ${sets.join(', ')}, updated_at = NOW() WHERE id = $${params.length}`, params);
-  // Ушёл со статуса «Принят» — незавершённый бланк приёма отменяется (миграция 399).
-  if (isWork && typeof b.status === 'string' && b.status !== 'accepted') {
-    await cancelOnboardingOnCandidateChange(cid, req.user.id, 'Кандидат больше не в статусе «Принят»');
+  // Статус кандидата и его бланк приёма — одной транзакцией (миграция 401): «Оффер»/«Принят» руками не ставятся,
+  // уход с них закрывает живой бланк; ошибка закрытия откатывает и правку кандидата.
+  let notifications: Awaited<ReturnType<typeof applyCandidateStatusChangeTx>> = [];
+  try {
+    notifications = await withTransaction(async (client) => {
+      const sent = isWork && typeof b.status === 'string'
+        ? await applyCandidateStatusChangeTx(client, { candidateId: cid, newStatus: b.status, actorUserId: req.user.id })
+        : [];
+      await client.query(`UPDATE hiring_candidates SET ${sets.join(', ')}, updated_at = NOW() WHERE id = $${params.length}`, params);
+      return sent;
+    });
+  } catch (err) {
+    if (err instanceof OnboardingError) { res.status(err.status).json({ success: false, error: err.message }); return; }
+    throw err;
   }
+  await dispatchOnboardingNotifications(notifications);
   res.json({ success: true });
 };
 
@@ -778,10 +798,17 @@ const deleteCandidate = async (req: AuthenticatedRequest, res: Response): Promis
   const cid = parseId(req.params.cid);
   if (!id || !cid) { res.status(400).json({ success: false, error: 'Некорректные параметры' }); return; }
   if (!(await canWorkRequest(req, id))) { res.status(403).json({ success: false, error: 'Нет прав' }); return; }
-  // Бланк приёма остаётся документом (candidate_id → NULL), незавершённый — отменяется с причиной (миграция 399).
-  const belongs = await queryOne<{ id: number }>(`SELECT id FROM hiring_candidates WHERE id = $1 AND request_id = $2`, [cid, id]);
-  if (belongs) await cancelOnboardingOnCandidateChange(cid, req.user.id, 'Кандидат удалён из заявки');
-  await execute(`DELETE FROM hiring_candidates WHERE id = $1 AND request_id = $2`, [cid, id]);
+  // Бланк приёма остаётся документом (candidate_id → NULL), незавершённый — закрывается в той же транзакции.
+  const notifications = await withTransaction(async (client) => {
+    const belongs = (await client.query<{ id: number }>(
+      `SELECT id FROM hiring_candidates WHERE id = $1 AND request_id = $2`, [cid, id],
+    )).rows[0];
+    if (!belongs) return [];
+    const sent = await closeFormsBeforeCandidateDeleteTx(client, cid, req.user.id);
+    await client.query(`DELETE FROM hiring_candidates WHERE id = $1 AND request_id = $2`, [cid, id]);
+    return sent;
+  });
+  await dispatchOnboardingNotifications(notifications);
   res.json({ success: true });
 };
 

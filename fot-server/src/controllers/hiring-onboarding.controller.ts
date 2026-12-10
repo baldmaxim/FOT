@@ -1,8 +1,9 @@
 /**
- * Бланк заявки на приём на работу (миграция 399) — /api/hiring-onboarding.
+ * Бланк заявки на приём на работу (миграции 399, 401) — /api/hiring-onboarding.
  *
  * Флаг выключен — 404 на всё (гард маршрута). Видимость бланка — hiring-onboarding-access.service, права действий —
- * resolveOnboardingCaps; зарплату (п. 11–12) без права вырезает сервер — и в карточке, и в Word.
+ * resolveOnboardingCaps и проверки в сервисах действий; зарплату (п. 11–12) без права вырезает сервер — и в карточке,
+ * и в Word. Каждое действие с бланком несёт version: решение из устаревшего окна — 409.
  */
 import type { Response } from 'express';
 import { z } from 'zod';
@@ -11,21 +12,27 @@ import {
   getRequestOnboardingScope,
   isHiringOnboardingEnabled,
   isHrHeadEmployee,
+  loadOnboardingApprover,
 } from '../services/hiring-onboarding-access.service.js';
 import {
-  approveOnboardingForm,
-  cancelOnboardingForm,
   changeOnboardingManager,
-  completeOnboardingForm,
   createOnboardingFromCandidate,
+  decideOnboardingForm,
   OnboardingError,
-  returnOnboardingForm,
   saveOnboardingDraft,
-  setOnboardingResponsible,
   submitOnboardingForm,
   type IOnboardingActionResult,
   type OnboardingDraftPatch,
 } from '../services/hiring-onboarding-actions.service.js';
+import {
+  acceptOnboardingOffer,
+  CANCEL_CANDIDATE_STATUSES,
+  cancelOnboardingForm,
+  changeOnboardingStartDate,
+  completeOnboardingForm,
+  declineOnboardingOffer,
+  scheduleOnboarding,
+} from '../services/hiring-onboarding-offer.service.js';
 import { buildOnboardingDocx, buildOnboardingDocxFileName } from '../services/hiring-onboarding-docx.service.js';
 import { dispatchOnboardingNotifications } from '../services/hiring-onboarding-notify.service.js';
 import {
@@ -36,7 +43,7 @@ import {
 import {
   canViewForm,
   isCoordinator,
-  isDecider,
+  isScheduler,
   listOnboardingEvents,
   listOnboardingForms,
   listOnboardingResponsibleOptions,
@@ -49,74 +56,16 @@ import {
 import { canManageHiring, canWorkHiringRequest } from '../services/hiring-manage-rights.service.js';
 import { getIo } from '../socket/io-instance.js';
 import type { AuthenticatedRequest } from '../types/index.js';
-import { moscowTodayIso } from '../utils/date.utils.js';
-import { addDays } from '../services/timesheet-range.service.js';
-
-// ─── Проверка ввода ─────────────────────────────────────────────────────────────────────────────────────────────────
-
-const isCalendarDate = (value: string): boolean => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const date = new Date(`${value}T00:00:00Z`);
-  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
-};
-
-/** Дата выхода: не раньше месяца назад (оформляют задним числом) и не дальше года вперёд. */
-const startDateSchema = z.string().refine(isCalendarDate, 'Некорректная дата выхода').refine((value) => {
-  const today = moscowTodayIso();
-  return value >= addDays(today, -31) && value <= addDays(today, 366);
-}, 'Дата выхода — не раньше месяца назад и не позже года вперёд');
-
-const optionalText = (max: number) => z.string().trim().max(max, `Не длиннее ${max} символов`)
-  .transform(value => (value === '' ? null : value)).nullable().optional();
-
-/** Деньги: ≤ 10 цифр до запятой и ≤ 2 после; лишний знак — 400, а не молчаливое округление NUMERIC. */
-const moneySchema = z.union([z.string(), z.number()]).nullable().optional().transform((value, ctx) => {
-  if (value == null) return value;
-  const text = String(value).trim().replace(/\s/g, '').replace(',', '.');
-  if (text === '') return null;
-  if (!/^\d{1,10}(\.\d{1,2})?$/.test(text)) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Сумма — число, не больше двух знаков после запятой' });
-    return z.NEVER;
-  }
-  return text;
-});
-
-const timeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Время — ЧЧ:ММ').nullable().optional();
-
-const draftSchema = z.object({
-  version: z.string().min(1),
-  contract_type: z.enum(['labor', 'gph', 'fixed_term']).nullable().optional(),
-  department_name: optionalText(300),
-  employee_full_name: z.string().trim().min(1, 'ФИО обязательно').max(300).optional(),
-  position_title: optionalText(300),
-  reports_to: optionalText(300),
-  start_date: startDateSchema.optional(),
-  schedule_type: z.enum(['5_2_holidays', '5_2_2sat', '5_2_2sat_holidays', '5_2_1sat_holidays', '6_1', '7_0'])
-    .nullable().optional(),
-  work_time_from: timeSchema,
-  work_time_to: timeSchema,
-  lunch_text: optionalText(200),
-  work_place_type: z.enum(['office', 'object']).nullable().optional(),
-  work_place_text: optionalText(300),
-  probation_type: z.enum(['3m', 'other']).nullable().optional(),
-  probation_text: optionalText(200),
-  salary_probation: moneySchema,
-  salary_main: moneySchema,
-  salary_base_part: moneySchema,
-  salary_bonus_part: moneySchema,
-  extra_travel: z.boolean().optional(),
-  extra_mobile: z.boolean().optional(),
-  extra_workwear: z.boolean().optional(),
-  extra_other: optionalText(500),
-});
-
-const createSchema = z.object({
-  candidate_id: z.coerce.number().int().positive(),
-  start_date: startDateSchema,
-  manager_user_id: z.string().uuid('Выберите руководителя'),
-});
-
-const userIdSchema = (message: string) => z.string().uuid(message);
+import {
+  commentSchema,
+  createSchema,
+  draftSchema,
+  reasonSchema,
+  scheduleSchema,
+  startDateSchema,
+  userIdSchema,
+  versionSchema,
+} from './hiring-onboarding.schemas.js';
 
 // ─── Общее ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -137,10 +86,11 @@ const fail = (res: Response, err: unknown, fallback: string): void => {
 };
 
 const buildActor = async (req: AuthenticatedRequest): Promise<IOnboardingActor> => {
-  const [scope, isHrHead, manage] = await Promise.all([
+  const [scope, isHrHead, manage, approver] = await Promise.all([
     getRequestOnboardingScope(req),
     isHrHeadEmployee(req.user.employee_id),
     canManageHiring(req),
+    loadOnboardingApprover(),
   ]);
   return {
     userId: req.user.id,
@@ -148,6 +98,7 @@ const buildActor = async (req: AuthenticatedRequest): Promise<IOnboardingActor> 
     isAdmin: !!req.user.is_admin,
     scope,
     isHrHead,
+    isApprover: approver?.user_id === req.user.id,
     canManageHiring: manage,
   };
 };
@@ -165,10 +116,12 @@ const formView = async (actor: IOnboardingActor, formId: number) => {
   const form = await loadOnboardingForm(formId);
   if (!form || !canViewForm(actor, form)) return null;
   const caps = resolveOnboardingCaps(actor, form);
-  const events = await listOnboardingEvents(formId);
+  const [events, approver] = await Promise.all([listOnboardingEvents(formId), loadOnboardingApprover()]);
   return {
     ...redactOnboardingForm(form, caps.can_see_salary),
     caps,
+    // До отправки — кому уйдёт бланк; на согласовании — кто решает сейчас (замена в настройках — сразу новый).
+    current_approver_name: approver?.full_name ?? null,
     events: redactOnboardingEvents(events, caps.can_see_salary),
   };
 };
@@ -207,12 +160,21 @@ const list = async (req: AuthenticatedRequest, res: Response): Promise<void> => 
       res.status(403).json({ success: false, error: 'Нет доступа к бланкам приёма' });
       return;
     }
-    const forms = await listOnboardingForms(actor.scope, actor.userId);
+    const forms = await listOnboardingForms(actor.scope, actor.userId, actor.employeeId);
     const data = forms.map(form => {
       const caps = resolveOnboardingCaps(actor, form);
       return { ...redactOnboardingForm(form, caps.can_see_salary), caps };
     });
-    res.json({ success: true, data, meta: { scope: actor.scope, can_decide: isDecider(actor), user_id: actor.userId } });
+    res.json({
+      success: true,
+      data,
+      meta: {
+        scope: actor.scope,
+        is_approver: actor.isApprover,
+        can_schedule: isScheduler(actor),
+        user_id: actor.userId,
+      },
+    });
   } catch (err) {
     fail(res, err, 'Ошибка загрузки бланков приёма');
   }
@@ -280,7 +242,8 @@ const managerOptions = async (req: AuthenticatedRequest, res: Response): Promise
 
 const responsibleOptions = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
-    if (!isDecider(await buildActor(req))) {
+    // Список кадровиков нужен тому, кто назначает оформление, — руководителю ОУП, а не согласующему.
+    if (!isScheduler(await buildActor(req))) {
       res.status(403).json({ success: false, error: 'Назначает руководитель ОУП' });
       return;
     }
@@ -290,7 +253,7 @@ const responsibleOptions = async (req: AuthenticatedRequest, res: Response): Pro
   }
 };
 
-/** POST / — «Принял оффер»: кандидат → «Принят» и бланк руководителю одной транзакцией. */
+/** POST / — «Согласовать оффер»: кандидат → «Оффер» и бланк руководителю одной транзакцией. */
 const create = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const parsed = createSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -304,7 +267,7 @@ const create = async (req: AuthenticatedRequest, res: Response): Promise<void> =
       return;
     }
     if (!(await canWorkHiringRequest(req, context.request_id))) {
-      res.status(403).json({ success: false, error: 'Статус кандидата меняет рекрутер заявки или руководитель отдела кадров' });
+      res.status(403).json({ success: false, error: 'Согласование оффера запускает рекрутер заявки или руководитель отдела кадров' });
       return;
     }
     const result = await createOnboardingFromCandidate({
@@ -355,44 +318,88 @@ const saveDraft = withForm(async (req, formId, actor) => {
   return { result: await saveOnboardingDraft(formId, actor, version, patch as OnboardingDraftPatch) };
 }, 'Ошибка сохранения бланка');
 
+/** Тело действия: version обязателен + поля действия. */
+const parseAction = <T extends z.ZodRawShape>(req: AuthenticatedRequest, shape: T) => (
+  z.object({ version: versionSchema, ...shape }).safeParse(req.body ?? {})
+);
+
 const submit = withForm(async (req, formId, actor) => {
-  const version = typeof req.body?.version === 'string' ? req.body.version : null;
-  return { result: await submitOnboardingForm(formId, actor, version) };
+  const parsed = parseAction(req, {});
+  if (!parsed.success) return { error: firstIssue(parsed.error) };
+  return { result: await submitOnboardingForm(formId, actor, parsed.data.version) };
 }, 'Ошибка отправки бланка');
 
-const returnForm = withForm(async (req, formId, actor) => {
-  const comment = typeof req.body?.comment === 'string' ? req.body.comment.trim() : '';
-  if (comment.length < 3) return { error: 'Напишите, что исправить' };
-  if (comment.length > 2000) return { error: 'Комментарий не длиннее 2000 символов' };
-  return { result: await returnOnboardingForm(formId, actor, comment) };
-}, 'Ошибка возврата бланка');
-
 const approve = withForm(async (req, formId, actor) => {
-  const parsed = userIdSchema('Выберите ответственного').safeParse(req.body?.responsible_user_id);
+  const parsed = parseAction(req, {});
   if (!parsed.success) return { error: firstIssue(parsed.error) };
-  return { result: await approveOnboardingForm(formId, actor, parsed.data), accessChangedFor: [parsed.data] };
+  return { result: await decideOnboardingForm(formId, actor, parsed.data.version, 'approve') };
 }, 'Ошибка согласования бланка');
 
-const setResponsible = withForm(async (req, formId, actor) => {
-  const parsed = userIdSchema('Выберите ответственного').safeParse(req.body?.responsible_user_id);
+const returnForm = withForm(async (req, formId, actor) => {
+  const parsed = parseAction(req, { comment: commentSchema(3, 'Напишите, что исправить') });
   if (!parsed.success) return { error: firstIssue(parsed.error) };
-  return { result: await setOnboardingResponsible(formId, actor, parsed.data), accessChangedFor: [parsed.data] };
-}, 'Ошибка назначения ответственного');
+  return { result: await decideOnboardingForm(formId, actor, parsed.data.version, 'return', parsed.data.comment) };
+}, 'Ошибка возврата бланка');
 
-const complete = withForm(async (_req, formId, actor) => (
-  { result: await completeOnboardingForm(formId, actor) }
-), 'Ошибка отметки «Оформлен»');
+const reject = withForm(async (req, formId, actor) => {
+  const parsed = parseAction(req, { comment: commentSchema(3, 'Напишите, почему не согласован') });
+  if (!parsed.success) return { error: firstIssue(parsed.error) };
+  return { result: await decideOnboardingForm(formId, actor, parsed.data.version, 'reject', parsed.data.comment) };
+}, 'Ошибка решения по бланку');
+
+const offerAccepted = withForm(async (req, formId, actor) => {
+  const parsed = parseAction(req, { start_date: startDateSchema });
+  if (!parsed.success) return { error: firstIssue(parsed.error) };
+  return { result: await acceptOnboardingOffer(formId, actor, parsed.data.version, parsed.data.start_date) };
+}, 'Ошибка отметки «Принял оффер»');
+
+const offerDeclined = withForm(async (req, formId, actor) => {
+  const parsed = parseAction(req, { reason: reasonSchema });
+  if (!parsed.success) return { error: firstIssue(parsed.error) };
+  return { result: await declineOnboardingOffer(formId, actor, parsed.data.version, parsed.data.reason ?? null) };
+}, 'Ошибка отметки «Отказался»');
+
+const changeStartDate = withForm(async (req, formId, actor) => {
+  const parsed = parseAction(req, { start_date: startDateSchema });
+  if (!parsed.success) return { error: firstIssue(parsed.error) };
+  return { result: await changeOnboardingStartDate(formId, actor, parsed.data.version, parsed.data.start_date) };
+}, 'Ошибка смены даты выхода');
+
+const schedule = withForm(async (req, formId, actor) => {
+  const parsed = scheduleSchema.safeParse(req.body ?? {});
+  if (!parsed.success) return { error: firstIssue(parsed.error) };
+  const { version, responsible_user_id: responsibleUserId, date, time } = parsed.data;
+  return {
+    result: await scheduleOnboarding(formId, actor, version, { responsibleUserId, date, time }),
+    accessChangedFor: [responsibleUserId],
+  };
+}, 'Ошибка назначения оформления');
+
+const complete = withForm(async (req, formId, actor) => {
+  const parsed = parseAction(req, {});
+  if (!parsed.success) return { error: firstIssue(parsed.error) };
+  return { result: await completeOnboardingForm(formId, actor, parsed.data.version) };
+}, 'Ошибка отметки «Оформлен»');
 
 const cancel = withForm(async (req, formId, actor) => {
-  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
-  if (reason.length > 1000) return { error: 'Причина не длиннее 1000 символов' };
-  return { result: await cancelOnboardingForm(formId, actor, reason || null) };
+  const parsed = parseAction(req, {
+    reason: reasonSchema,
+    candidate_status: z.enum(CANCEL_CANDIDATE_STATUSES, {
+      errorMap: () => ({ message: 'Выберите, что с кандидатом: «Оффер», «Резерв» или «Отказ»' }),
+    }),
+  });
+  if (!parsed.success) return { error: firstIssue(parsed.error) };
+  const { version, reason, candidate_status: candidateStatus } = parsed.data;
+  return { result: await cancelOnboardingForm(formId, actor, version, reason ?? null, candidateStatus) };
 }, 'Ошибка отмены бланка');
 
 const changeManager = withForm(async (req, formId, actor) => {
-  const parsed = userIdSchema('Выберите руководителя').safeParse(req.body?.manager_user_id);
+  const parsed = parseAction(req, { manager_user_id: userIdSchema('Выберите руководителя') });
   if (!parsed.success) return { error: firstIssue(parsed.error) };
-  return { result: await changeOnboardingManager(formId, actor, parsed.data), accessChangedFor: [parsed.data] };
+  return {
+    result: await changeOnboardingManager(formId, actor, parsed.data.version, parsed.data.manager_user_id),
+    accessChangedFor: [parsed.data.manager_user_id],
+  };
 }, 'Ошибка смены руководителя');
 
 const downloadDocx = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
@@ -429,9 +436,13 @@ export const hiringOnboardingController = {
   create,
   saveDraft,
   submit,
-  returnForm,
   approve,
-  setResponsible,
+  returnForm,
+  reject,
+  offerAccepted,
+  offerDeclined,
+  changeStartDate,
+  schedule,
   complete,
   cancel,
   changeManager,

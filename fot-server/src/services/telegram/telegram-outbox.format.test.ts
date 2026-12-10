@@ -77,7 +77,7 @@ describe('formatTelegramItem: белый список', () => {
       category: 'hiring',
       groupKey: 'hiring-fill',
       line: 'Инженер ПТО, выход 15.12.2026, Отдел ПТО',
-      path: '/employee/onboarding?form=7',
+      path: '/staff-control/onboarding?form=7',
     });
     expect(JSON.stringify(item)).not.toContain('Сидоров');
     // В FOT ФИО есть.
@@ -120,8 +120,8 @@ describe('renderTelegramMessage / pickMessagePath', () => {
 
   it('ссылка: одна на всех — она; разные бланки одной страницы — страница без параметров', () => {
     expect(pickMessagePath([{ path: '/leave-requests' }, { path: '/leave-requests' }])).toBe('/leave-requests');
-    expect(pickMessagePath([{ path: '/employee/onboarding?form=1' }, { path: '/employee/onboarding?form=2' }]))
-      .toBe('/employee/onboarding');
+    expect(pickMessagePath([{ path: '/staff-control/onboarding?form=1' }, { path: '/staff-control/onboarding?form=2' }]))
+      .toBe('/staff-control/onboarding');
     expect(pickMessagePath([{ path: null }])).toBeNull();
   });
 });

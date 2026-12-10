@@ -18,6 +18,8 @@ import { ChatPanelMount } from './components/chat/ChatPanelMount';
 import { TooltipHost } from './components/ui/Tooltip';
 import { AppUpdateBanner } from './components/ui/AppUpdateBanner';
 import { ErrorFallback } from './components/ErrorFallback';
+import { OnboardingRedirect } from './components/staff/onboarding/OnboardingRedirect';
+import { HIRING_ONBOARDING_PAGE } from './utils/pageAccess';
 import { clearStaleChunkReloadFlag, tryAutoReloadOnStaleChunk } from './utils/staleChunkReload';
 import { getLandingPath } from './utils/landingPath';
 import { useNavContext } from './hooks/useNavContext';
@@ -98,7 +100,6 @@ const ApprovalsPage = lazy(() => import('./pages/approvals/ApprovalsPage').then(
 // Staff Control
 const StaffControlHubPage = lazy(() => import('./pages/StaffControlHubPage').then(m => ({ default: m.StaffControlHubPage })));
 const HiringRequestsBoard = lazy(() => import('./components/staff/hiring/HiringRequestsBoard').then(m => ({ default: m.HiringRequestsBoard })));
-const OnboardingBoard = lazy(() => import('./components/staff/onboarding/OnboardingBoard').then(m => ({ default: m.OnboardingBoard })));
 
 // Employee portal
 const EmployeeDashboardPage = lazy(() => import('./pages/employee/EmployeeDashboardPage').then(m => ({ default: m.EmployeeDashboardPage })));
@@ -367,18 +368,12 @@ const AppRoutes = () => {
           />
         </Route>
 
-        {/* «Приём на работу» в ЛК — бланки заявок на приём (миграция 399): отдел кадров, ИТ по галочке, участники
-            бланка (руководитель, ответственный, создатель). Ключ кладёт сервер только при включённом флаге; сюда ведут
-            уведомления колокольчика (?form=<id>). */}
-        <Route element={<ProtectedRoute requiredPage="/staff-control/onboarding" />}>
-          <Route
-            path="/employee/onboarding"
-            element={
-              <EmployeeLayout title="Приём на работу">
-                <OnboardingBoard padded />
-              </EmployeeLayout>
-            }
-          />
+        {/* Бланки заявок на приём (миграции 399, 401) — вид «Приём на работу» во вкладке «Заявки на поиск сотрудников».
+            Сюда ведут колокольчик и Telegram (?form=<id>); /employee/onboarding — прежний адрес ЛК. Ключ кладёт сервер
+            только при включённом флаге. */}
+        <Route element={<ProtectedRoute requiredPage={HIRING_ONBOARDING_PAGE} />}>
+          <Route path="/staff-control/onboarding" element={<OnboardingRedirect />} />
+          <Route path="/employee/onboarding" element={<OnboardingRedirect />} />
         </Route>
 
         <Route element={<ProtectedRoute requiredPage="/dashboard" />}>

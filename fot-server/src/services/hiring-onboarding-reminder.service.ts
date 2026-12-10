@@ -1,19 +1,24 @@
 /**
- * Утреннее напоминание руководителю накануне выхода нового сотрудника, если бланк приёма ещё не отправлен
- * (статус «ждёт руководителя» или «на доработке»). Миграция 399.
- *
- * Тик раз в 15 минут, с 9:00 МСК; «накануне» — календарный день: выход = завтра по Москве (прод-сервер в UTC).
- * Ключ (бланк, дата выхода, вид) резервируется в hiring_onboarding_reminder_log в той же транзакции, что и уведомление:
- * рестарт после 9:00 догоняет без дубля, новая дата выхода — новое напоминание. Выключенный флаг — ничего.
+ * Фон бланков приёма (миграция 401), тик раз в 15 минут:
+ *  1. Смена согласующего: бланки «на согласовании», о которых известили не текущего согласующего из настроек (замена
+ *     на время отпуска, увольнение), переходят к нему — событие в истории и уведомление новому. В любой час.
+ *  2. С 9:00 МСК — руководителям ОУП накануне выхода, если кандидат принял оффер, а оформление не назначено.
+ *     «Накануне» — календарный день: выход = завтра по Москве (прод-сервер в UTC). Статус проверяется под блокировкой
+ *     строки: кадровика назначили — не шлём. Ключ (бланк, дата выхода, вид) резервируется в той же транзакции:
+ *     рестарт после 9:00 догоняет без дубля, новая дата — новое напоминание. Нет руководителя ОУП — ключ не
+ *     резервируем (иначе напоминание пропало бы), предупреждение в лог, повтор на следующем тике.
+ * Выключенный флаг — ничего.
  */
 import { withTransaction } from '../config/postgres.js';
 import { moscowTodayIso } from '../utils/date.utils.js';
-import { isHiringOnboardingEnabled } from './hiring-onboarding-access.service.js';
 import {
-  buildOnboardingNotifications,
-  dispatchOnboardingNotifications,
-  insertOnboardingNotificationsTx,
-} from './hiring-onboarding-notify.service.js';
+  isHiringOnboardingEnabled,
+  listHrHeadUserIds,
+  loadOnboardingApprover,
+} from './hiring-onboarding-access.service.js';
+import { logEvent, notifyBatches, notifyForm } from './hiring-onboarding-actions.service.js';
+import { dispatchOnboardingNotifications } from './hiring-onboarding-notify.service.js';
+import { FORM_SELECT_SQL, type IOnboardingForm } from './hiring-onboarding.service.js';
 import type { INotification } from './notification.service.js';
 import { isSigurRuntimeAllowed } from './sigur-runtime-guard.service.js';
 import { addDays } from './timesheet-range.service.js';
@@ -30,57 +35,81 @@ const moscowHour = (now: Date): number => Number(new Intl.DateTimeFormat('en-GB'
   timeZone: 'Europe/Moscow', hour: '2-digit', hour12: false,
 }).format(now));
 
-interface IDueForm {
-  id: number;
-  employee_full_name: string;
-  position_title: string | null;
-  department_name: string | null;
-  start_date: string;
-  manager_user_id: string;
+/** Бланки «на согласовании» → текущему согласующему. Возвращает число переданных бланков. */
+export async function syncOnboardingApprover(): Promise<number> {
+  const approver = await loadOnboardingApprover();
+  if (!approver) {
+    console.warn('[hiring-onboarding-reminder] согласующий не назначен — бланки на согласовании ждут');
+    return 0;
+  }
+  const notifications = await withTransaction(async (client): Promise<INotification[]> => {
+    const forms = (await client.query<IOnboardingForm>(
+      `${FORM_SELECT_SQL}
+        WHERE f.status = 'submitted' AND f.approver_user_id IS DISTINCT FROM $1::uuid
+        ORDER BY f.id
+        FOR UPDATE OF f SKIP LOCKED`,
+      [approver.user_id],
+    )).rows;
+    const sent: INotification[] = [];
+    for (const form of forms) {
+      await client.query(
+        `UPDATE hiring_onboarding_forms SET approver_user_id = $2, updated_at = clock_timestamp() WHERE id = $1`,
+        [form.id, approver.user_id],
+      );
+      await logEvent(client, form.id, null, 'approver_changed',
+        `Согласующий: ${form.approver_name ?? '—'} → ${approver.full_name ?? '—'}`);
+      sent.push(...await notifyBatches(client, notifyForm(form), null, [['submitted', [approver.user_id]]]));
+    }
+    return sent;
+  });
+  await dispatchOnboardingNotifications(notifications);
+  return notifications.length;
 }
 
-/** Один прогон: напоминания всем, у кого выход завтра. Возвращает число отправленных. */
-export async function runOnboardingReminders(now: Date = new Date()): Promise<number> {
+/** Накануне выхода — руководителям ОУП, если оформление не назначено. Возвращает число уведомлений. */
+export async function runHrDayBeforeReminders(now: Date): Promise<number> {
   if (moscowHour(now) < REMINDER_HOUR_MSK) return 0;
-  if (!(await isHiringOnboardingEnabled())) return 0;
   const tomorrow = addDays(moscowTodayIso(now), 1);
+  const heads = await listHrHeadUserIds();
+  if (heads.length === 0) {
+    console.warn('[hiring-onboarding-reminder] нет руководителя ОУП — напоминания о выходе', tomorrow, 'отложены');
+    return 0;
+  }
 
   const notifications = await withTransaction(async (client): Promise<INotification[]> => {
-    // Резерв ключа и выборка одним запросом: параллельный прогон (второй процесс) получит пустой RETURNING.
-    const due = (await client.query<IDueForm>(
-      `WITH candidates AS (
-         SELECT f.id, f.start_date
-           FROM hiring_onboarding_forms f
-           JOIN user_profiles up ON up.id = f.manager_user_id AND up.is_approved = true
-           JOIN employees e ON e.id = up.employee_id AND e.employment_status = 'active' AND e.is_archived = false
-          WHERE f.status IN ('awaiting_manager', 'returned')
-            AND f.start_date = $1::date
-       ), reserved AS (
-         INSERT INTO hiring_onboarding_reminder_log (form_id, start_date, kind)
-         SELECT id, start_date, 'day_before' FROM candidates
-         ON CONFLICT DO NOTHING
-         RETURNING form_id
-       )
-       SELECT f.id::int AS id, f.employee_full_name, f.position_title, f.department_name,
-              to_char(f.start_date, 'YYYY-MM-DD') AS start_date, f.manager_user_id::text AS manager_user_id
-         FROM hiring_onboarding_forms f
-         JOIN reserved r ON r.form_id = f.id
-        ORDER BY f.id`,
+    // Под блокировкой: если кадровика как раз назначают, ждём коммита — и строка уже не подходит.
+    const due = (await client.query<IOnboardingForm>(
+      `${FORM_SELECT_SQL}
+        WHERE f.status = 'offer_accepted' AND f.start_date = $1::date
+        ORDER BY f.id
+        FOR UPDATE OF f`,
       [tomorrow],
     )).rows;
     if (due.length === 0) return [];
+    const reserved = new Set((await client.query<{ form_id: number }>(
+      `INSERT INTO hiring_onboarding_reminder_log (form_id, start_date, kind)
+       SELECT unnest($1::bigint[]), $2::date, 'schedule_day_before'
+       ON CONFLICT DO NOTHING
+       RETURNING form_id::int AS form_id`,
+      [due.map(form => form.id), tomorrow],
+    )).rows.map(row => row.form_id));
 
-    await client.query(
-      `INSERT INTO hiring_onboarding_events (form_id, author_user_id, kind, body)
-       SELECT unnest($1::bigint[]), NULL, 'reminder', 'Напоминание руководителю накануне выхода'`,
-      [due.map(form => form.id)],
-    );
-    const items = due.flatMap(form => buildOnboardingNotifications('reminder', form, [form.manager_user_id]));
-    return insertOnboardingNotificationsTx(client, items);
+    const sent: INotification[] = [];
+    for (const form of due.filter(item => reserved.has(item.id))) {
+      await logEvent(client, form.id, null, 'reminder', 'Напоминание руководителю ОУП накануне выхода: оформление не назначено');
+      sent.push(...await notifyBatches(client, notifyForm(form), null, [['hr_reminder', heads]]));
+    }
+    return sent;
   });
-
   await dispatchOnboardingNotifications(notifications);
   return notifications.length;
+}
+
+/** Один прогон тика. Возвращает число отправленных уведомлений. */
+export async function runOnboardingReminders(now: Date = new Date()): Promise<number> {
+  if (!(await isHiringOnboardingEnabled())) return 0;
+  const synced = await syncOnboardingApprover();
+  return synced + await runHrDayBeforeReminders(now);
 }
 
 const runCycle = (): Promise<number> => {
@@ -103,7 +132,7 @@ export function startHiringOnboardingReminderScheduler(): void {
     console.log('[hiring-onboarding-reminder] хост не разрешён — напоминания не запускаются');
     return;
   }
-  console.log('[hiring-onboarding-reminder] started (каждые 15 мин, с 9:00 МСК)');
+  console.log('[hiring-onboarding-reminder] started (каждые 15 мин; напоминания ОУП — с 9:00 МСК)');
   startupTimeout = setTimeout(() => {
     startupTimeout = null;
     void runCycle();

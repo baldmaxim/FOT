@@ -6,6 +6,7 @@
  * Текст строится из metadata, а не из body: в body бывают ФИО и комментарии, а в Telegram их не отправляем
  * (решение 08.12.2026). Повтор того же уведомления ничего не добавляет — notification_id уникален.
  */
+import type { DbExecutor } from '../../config/postgres.js';
 import { query } from '../../config/postgres.js';
 import type { INotification } from '../notification.service.js';
 import { isTelegramConfigured } from './telegram-config.js';
@@ -125,12 +126,16 @@ export function formatTelegramItem(notification: INotification): ITelegramOutbox
  * Ставит в очередь уведомления из белого списка — только учёткам с привязанным Telegram. Бот не настроен —
  * ничего не копим: иначе после добавления токена ушла бы разом вся накопленная история.
  */
-export async function enqueueTelegramFromNotifications(notifications: INotification[]): Promise<number> {
+export async function enqueueTelegramFromNotifications(notifications: INotification[], exec?: DbExecutor): Promise<number> {
   if (notifications.length === 0 || !isTelegramConfigured()) return 0;
   const items = notifications.map(formatTelegramItem).filter((item): item is ITelegramOutboxItem => item !== null);
   if (items.length === 0) return 0;
 
-  const rows = await query<{ id: string }>(
+  // exec — клиент транзакции действия: строка очереди коммитится вместе с FOT-уведомлением.
+  const run = async (sql: string, params: unknown[]): Promise<Array<{ id: string }>> => (
+    exec ? (await exec.query<{ id: string }>(sql, params)).rows : query<{ id: string }>(sql, params)
+  );
+  const rows = await run(
     `INSERT INTO telegram_outbox (notification_id, user_id, category, group_key, title, line, path)
      SELECT i.notification_id, i.user_id, i.category, i.group_key, i.title, i.line, i.path
        FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])

@@ -1,6 +1,11 @@
 /**
- * Бланк заявки на приём на работу (миграция 399): чтение, права действий, вырезание зарплаты.
- * Изменения — в hiring-onboarding-actions.service.ts, уведомления — в hiring-onboarding-notify.service.ts.
+ * Бланк заявки на приём на работу (миграции 399, 401): чтение, права действий, вырезание зарплаты.
+ * Изменения — в hiring-onboarding-actions.service.ts и hiring-onboarding-offer.service.ts, уведомления — в
+ * hiring-onboarding-notify.service.ts.
+ *
+ * Маршрут (регламент, решение 09.12.2026): «Согласовать оффер» (рекрутер) → руководитель заполняет → согласующий
+ * согласует / возвращает / не согласует → рекрутер «Принял оффер» / «Отказался» → руководитель ОУП назначает кадровика,
+ * дату и время оформления → «Оформлен».
  */
 import type { DbExecutor } from '../config/postgres.js';
 import { query, queryOne } from '../config/postgres.js';
@@ -8,18 +13,30 @@ import { HR_HEAD_POSITION_REGEX } from './hiring-access.service.js';
 import {
   canSeeOnboardingSalary,
   canViewOnboardingForm,
+  FORM_PARTY_SQL,
   isFormParty,
   type OnboardingScope,
 } from './hiring-onboarding-access.service.js';
 
 export const ONBOARDING_STATUSES = [
-  'awaiting_manager', 'submitted', 'returned', 'approved', 'completed', 'cancelled',
+  'awaiting_manager', 'submitted', 'returned', 'rejected', 'approved',
+  'offer_accepted', 'scheduled', 'completed', 'cancelled',
 ] as const;
 export type OnboardingStatus = typeof ONBOARDING_STATUSES[number];
 
 /** Руководитель заполняет и отправляет только в этих статусах. */
 export const MANAGER_EDITABLE_STATUSES: readonly OnboardingStatus[] = ['awaiting_manager', 'returned'];
-export const TERMINAL_STATUSES: readonly OnboardingStatus[] = ['completed', 'cancelled'];
+/** Финальные: бланк больше не правится. */
+export const FINAL_STATUSES: readonly OnboardingStatus[] = ['completed', 'cancelled', 'rejected'];
+/**
+ * Закрытые без приёма: тому же кандидату можно запустить новое согласование. Оформленный (completed) — блокирует:
+ * сотрудник уже принят (частичный UNIQUE миграции 401 — то же правило).
+ */
+export const REOPENABLE_STATUSES: readonly OnboardingStatus[] = ['cancelled', 'rejected'];
+/** До «Принял оффер»: кандидат — «Оффер». */
+export const PRE_ACCEPT_STATUSES: readonly OnboardingStatus[] = ['awaiting_manager', 'submitted', 'returned', 'approved'];
+/** После «Принял оффер», ещё не оформлен: кандидат — «Принят», бланк у кадров. */
+export const POST_ACCEPT_STATUSES: readonly OnboardingStatus[] = ['offer_accepted', 'scheduled'];
 
 export interface IOnboardingForm {
   id: number;
@@ -32,9 +49,17 @@ export interface IOnboardingForm {
   created_by_name: string | null;
   decided_by: string | null;
   decided_by_name: string | null;
+  /** Кого известили о бланке на согласовании (решает текущий согласующий из настроек). */
+  approver_user_id: string | null;
+  approver_name: string | null;
+  /** Работающие рекрутеры бланка: создатель и назначенные на заявку. */
+  recruiter_user_ids: string[];
   responsible_user_id: string | null;
   responsible_name: string | null;
+  /** Дата и время оформления по Москве: «YYYY-MM-DD HH:MI». */
+  onboarding_at: string | null;
   completed_by_name: string | null;
+  cancelled_by: string | null;
   cancelled_by_name: string | null;
   start_date: string;
   contract_type: string | null;
@@ -63,6 +88,7 @@ export interface IOnboardingForm {
   cancel_reason: string | null;
   submitted_at: string | null;
   decided_at: string | null;
+  offer_accepted_at: string | null;
   completed_at: string | null;
   cancelled_at: string | null;
   created_at: string;
@@ -70,14 +96,27 @@ export interface IOnboardingForm {
   version: string;
 }
 
-/** Даты и время — строками (YYYY-MM-DD, HH:MI), суммы — NUMERIC::text, метки — ISO. */
+/**
+ * Даты и время — строками (YYYY-MM-DD, HH:MI), оформление — по Москве (прод-сервер в UTC), суммы — NUMERIC::text,
+ * метки — ISO. Рекрутеры — работающие с одобренной учёткой: уволенным уведомления не уходят.
+ */
 export const FORM_SELECT_SQL = `
   SELECT f.id::int AS id, f.request_id::int AS request_id, f.candidate_id::int AS candidate_id, f.status,
          f.manager_user_id::text AS manager_user_id, mu.full_name AS manager_name,
          f.created_by::text AS created_by, cu.full_name AS created_by_name,
          f.decided_by::text AS decided_by, du.full_name AS decided_by_name,
+         f.approver_user_id::text AS approver_user_id, au.full_name AS approver_name,
+         ARRAY(SELECT DISTINCT rp.id::text
+                 FROM user_profiles rp
+                 JOIN employees re ON re.id = rp.employee_id
+                WHERE rp.is_approved = true AND re.employment_status = 'active' AND re.is_archived = false
+                  AND (rp.id = f.created_by
+                       OR re.id IN (SELECT ra.employee_id FROM hiring_request_assignees ra
+                                     WHERE ra.request_id = f.request_id AND ra.is_active))
+                ORDER BY 1) AS recruiter_user_ids,
          f.responsible_user_id::text AS responsible_user_id, ru.full_name AS responsible_name,
-         fu.full_name AS completed_by_name, xu.full_name AS cancelled_by_name,
+         to_char(f.onboarding_at AT TIME ZONE 'Europe/Moscow', 'YYYY-MM-DD HH24:MI') AS onboarding_at,
+         fu.full_name AS completed_by_name, f.cancelled_by::text AS cancelled_by, xu.full_name AS cancelled_by_name,
          to_char(f.start_date, 'YYYY-MM-DD') AS start_date,
          f.contract_type, f.department_id::text AS department_id, f.department_name,
          f.employee_full_name, f.position_title, f.reports_to, f.schedule_type,
@@ -89,6 +128,7 @@ export const FORM_SELECT_SQL = `
          f.return_comment, f.cancel_reason,
          to_char(f.submitted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS submitted_at,
          to_char(f.decided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS decided_at,
+         to_char(f.offer_accepted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS offer_accepted_at,
          to_char(f.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS completed_at,
          to_char(f.cancelled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS cancelled_at,
          to_char(f.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at,
@@ -97,6 +137,7 @@ export const FORM_SELECT_SQL = `
     LEFT JOIN user_profiles mu ON mu.id = f.manager_user_id
     LEFT JOIN user_profiles cu ON cu.id = f.created_by
     LEFT JOIN user_profiles du ON du.id = f.decided_by
+    LEFT JOIN user_profiles au ON au.id = f.approver_user_id
     LEFT JOIN user_profiles ru ON ru.id = f.responsible_user_id
     LEFT JOIN user_profiles fu ON fu.id = f.completed_by
     LEFT JOIN user_profiles xu ON xu.id = f.cancelled_by`;
@@ -107,16 +148,24 @@ export async function loadOnboardingForm(formId: number, exec?: DbExecutor): Pro
   return queryOne<IOnboardingForm>(sql, [formId]);
 }
 
-/** Список: full и it — все бланки, participant — свои. Отменённые старше 90 дней не показываем. */
-export async function listOnboardingForms(scope: OnboardingScope, userId: string): Promise<IOnboardingForm[]> {
-  const ownOnly = scope === 'participant';
+/**
+ * Список по правилу canViewOnboardingForm: full — все, участник — свои, ИТ — ещё и с «Принял оффер».
+ * Отменённые и несогласованные старше 90 дней не показываем.
+ */
+export async function listOnboardingForms(
+  scope: OnboardingScope,
+  userId: string,
+  employeeId: number | null,
+): Promise<IOnboardingForm[]> {
   return query<IOnboardingForm>(
     `${FORM_SELECT_SQL}
-      WHERE (f.status <> 'cancelled' OR f.cancelled_at > now() - interval '90 days')
-        AND ($1::boolean = false
-             OR f.manager_user_id = $2::uuid OR f.responsible_user_id = $2::uuid OR f.created_by = $2::uuid)
-      ORDER BY (f.status IN ('completed', 'cancelled')), f.start_date, f.id`,
-    [ownOnly, userId],
+      WHERE (f.status NOT IN ('cancelled', 'rejected')
+             OR COALESCE(f.cancelled_at, f.decided_at, f.updated_at) > now() - interval '90 days')
+        AND ($1::text = 'full'
+             OR ${FORM_PARTY_SQL('$2', '$3')}
+             OR ($1::text = 'it' AND f.offer_accepted_at IS NOT NULL))
+      ORDER BY (f.status IN ('completed', 'cancelled', 'rejected')), f.start_date, f.id`,
+    [scope, userId, employeeId],
   );
 }
 
@@ -145,9 +194,11 @@ export interface IOnboardingActor {
   employeeId: number | null;
   isAdmin: boolean;
   scope: OnboardingScope | null;
-  /** Руководитель ОУП по должности: согласует, возвращает, назначает кадровика. */
+  /** Руководитель ОУП по должности: назначает кадровика, дату и время оформления. Не согласует. */
   isHrHead: boolean;
-  /** Ведёт подбор (canManageHiring): отменяет бланк и меняет руководителя наравне с создателем. */
+  /** Текущий согласующий из настроек: согласует, возвращает, не согласует. Админу это право не даётся. */
+  isApprover: boolean;
+  /** Ведёт подбор (canManageHiring): за рекрутера отмечает ответ кандидата, отменяет бланк, меняет руководителя. */
   canManageHiring: boolean;
 }
 
@@ -155,30 +206,42 @@ export interface IOnboardingCaps {
   can_edit: boolean;
   can_submit: boolean;
   can_decide: boolean;
-  can_set_responsible: boolean;
+  can_answer_offer: boolean;
+  can_change_start_date: boolean;
+  can_schedule: boolean;
   can_complete: boolean;
   can_cancel: boolean;
   can_change_manager: boolean;
   can_see_salary: boolean;
 }
 
-export const isDecider = (actor: IOnboardingActor): boolean => actor.isAdmin || actor.isHrHead;
+type FormRoles = Pick<IOnboardingForm, 'created_by' | 'recruiter_user_ids'>;
 
-/** Ведёт приём наравне с создателем: отменяет бланк и меняет руководителя. */
-export const isCoordinator = (actor: IOnboardingActor, form: Pick<IOnboardingForm, 'created_by'>): boolean => (
-  actor.isAdmin || actor.isHrHead || actor.canManageHiring || form.created_by === actor.userId
+/** Рекрутер бланка: создатель, назначенный на заявку или ведущий подбор (canManageHiring). */
+export const isFormRecruiter = (actor: IOnboardingActor, form: FormRoles): boolean => (
+  actor.canManageHiring || form.created_by === actor.userId || form.recruiter_user_ids.includes(actor.userId)
+);
+
+/** Назначает и переносит оформление, выбирает кадровика: руководитель ОУП или админ. */
+export const isScheduler = (actor: IOnboardingActor): boolean => actor.isAdmin || actor.isHrHead;
+
+/** Ведёт приём: отменяет бланк и меняет руководителя. */
+export const isCoordinator = (actor: IOnboardingActor, form: FormRoles): boolean => (
+  actor.isAdmin || actor.isHrHead || isFormRecruiter(actor, form)
 );
 
 export function resolveOnboardingCaps(actor: IOnboardingActor, form: IOnboardingForm): IOnboardingCaps {
   const managerEditable = form.manager_user_id === actor.userId && MANAGER_EDITABLE_STATUSES.includes(form.status);
+  const recruiter = isFormRecruiter(actor, form);
   return {
     can_edit: managerEditable,
     can_submit: managerEditable,
-    can_decide: isDecider(actor) && form.status === 'submitted',
-    can_set_responsible: isDecider(actor) && form.status === 'approved',
-    can_complete: form.status === 'approved'
-      && (isDecider(actor) || form.responsible_user_id === actor.userId),
-    can_cancel: !TERMINAL_STATUSES.includes(form.status) && isCoordinator(actor, form),
+    can_decide: actor.isApprover && form.status === 'submitted',
+    can_answer_offer: recruiter && form.status === 'approved',
+    can_change_start_date: recruiter && POST_ACCEPT_STATUSES.includes(form.status),
+    can_schedule: isScheduler(actor) && POST_ACCEPT_STATUSES.includes(form.status),
+    can_complete: form.status === 'scheduled' && (isScheduler(actor) || form.responsible_user_id === actor.userId),
+    can_cancel: !FINAL_STATUSES.includes(form.status) && isCoordinator(actor, form),
     can_change_manager: MANAGER_EDITABLE_STATUSES.includes(form.status) && isCoordinator(actor, form),
     can_see_salary: canSeeOnboardingSalary(actor.scope, actor.userId, form),
   };
@@ -189,8 +252,8 @@ export const canViewForm = (actor: IOnboardingActor, form: IOnboardingForm): boo
 );
 
 /**
- * Без права на зарплату (ИТ) — п. 11–12 пустые, и комментарий возврата тоже: в нём руководитель ОУП мог назвать сумму.
- * Вырезает сервер — фронт этих значений не получает.
+ * Без права на зарплату (ИТ) — п. 11–12 пустые, и свободные комментарии тоже (согласующего, причина отмены): в них
+ * могли назвать сумму. Вырезает сервер — фронт этих значений не получает.
  */
 export function redactOnboardingForm<T extends IOnboardingForm>(form: T, canSeeSalary: boolean): T & { salary_hidden: boolean } {
   if (canSeeSalary) return { ...form, salary_hidden: false };
@@ -201,17 +264,21 @@ export function redactOnboardingForm<T extends IOnboardingForm>(form: T, canSeeS
     salary_base_part: null,
     salary_bonus_part: null,
     return_comment: null,
+    cancel_reason: null,
     salary_hidden: true,
   };
 }
 
+/** События со свободным текстом людей — без текста для ИТ. */
+const FREE_TEXT_EVENT_KINDS = new Set(['returned', 'rejected', 'cancelled', 'offer_declined']);
+
 export const redactOnboardingEvents = (events: IOnboardingEvent[], canSeeSalary: boolean): IOnboardingEvent[] => (
-  canSeeSalary ? events : events.map(ev => (ev.kind === 'returned' ? { ...ev, body: null } : ev))
+  canSeeSalary ? events : events.map(ev => (FREE_TEXT_EVENT_KINDS.has(ev.kind) ? { ...ev, body: null } : ev))
 );
 
 export { isFormParty };
 
-/** Пункты, без которых бланк не отправить руководителю ОУП. П. 12 с п. 11 не сверяется (решение 08.12.2026). */
+/** Пункты, без которых бланк не отправить на согласование. П. 12 с п. 11 не сверяется (решение 08.12.2026). */
 export function listMissingOnboardingFields(form: IOnboardingForm): string[] {
   const missing: string[] = [];
   const blank = (value: string | null): boolean => !value || !value.trim();
@@ -237,9 +304,8 @@ export interface IOnboardingPerson {
 }
 
 /** Работающие сотрудники отдела кадров с одобренной учёткой — кого назначить ответственным. */
-export async function listOnboardingResponsibleOptions(): Promise<IOnboardingPerson[]> {
-  return query<IOnboardingPerson>(
-    `SELECT DISTINCT ON (up.id) up.id::text AS user_id, COALESCE(e.full_name, up.full_name) AS full_name, p.name AS position
+export async function listOnboardingResponsibleOptions(exec?: DbExecutor): Promise<IOnboardingPerson[]> {
+  const sql = `SELECT DISTINCT ON (up.id) up.id::text AS user_id, COALESCE(e.full_name, up.full_name) AS full_name, p.name AS position
        FROM employees e
        JOIN user_profiles up ON up.employee_id = e.id AND up.is_approved = true
        LEFT JOIN positions p ON p.id = e.position_id
@@ -250,9 +316,11 @@ export async function listOnboardingResponsibleOptions(): Promise<IOnboardingPer
             JOIN positions hp ON hp.id = h.position_id
            WHERE lower(hp.name) ~ $1
              AND h.employment_status = 'active' AND h.is_archived = false)
-      ORDER BY up.id`,
-    [HR_HEAD_POSITION_REGEX],
-  ).then(rows => rows.sort((a, b) => (a.full_name ?? '').localeCompare(b.full_name ?? '', 'ru')));
+      ORDER BY up.id`;
+  const rows = exec
+    ? (await exec.query<IOnboardingPerson>(sql, [HR_HEAD_POSITION_REGEX])).rows
+    : await query<IOnboardingPerson>(sql, [HR_HEAD_POSITION_REGEX]);
+  return rows.sort((a, b) => (a.full_name ?? '').localeCompare(b.full_name ?? '', 'ru'));
 }
 
 /** Учётка — работающий сотрудник с одобренным входом: только такому можно поручить бланк. */
@@ -267,6 +335,3 @@ export async function loadActivePerson(userId: string, exec?: DbExecutor): Promi
   return queryOne<IOnboardingPerson>(sql, [userId]);
 }
 
-export async function isOnboardingResponsibleCandidate(userId: string): Promise<boolean> {
-  return (await listOnboardingResponsibleOptions()).some(option => option.user_id === userId);
-}

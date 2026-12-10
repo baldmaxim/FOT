@@ -61,16 +61,23 @@ vi.mock('../services/access-control.service.js', () => ({ hasPageView: pageView,
 vi.mock('../services/r2.service.js', () => ({ r2Service: { isEnabledAsync: vi.fn(async () => true), generateHiringRequestKey: vi.fn(() => 'k'), uploadObject: vi.fn(), deleteObject: vi.fn(), generateDownloadUrl: vi.fn(async () => 'url') } }));
 
 const onboardingHooks = vi.hoisted(() => ({
-  cancel: vi.fn(async () => undefined),
+  applyStatus: vi.fn(async (): Promise<unknown[]> => []),
+  closeBeforeDelete: vi.fn(async (): Promise<unknown[]> => []),
+  dispatch: vi.fn(async () => undefined),
   enabled: vi.fn(async () => false),
   meta: vi.fn(async () => ({ onboarding_enabled: false, onboarding_forms: [] })),
 }));
 vi.mock('../services/hiring-onboarding-candidate-hooks.service.js', () => ({
-  cancelOnboardingOnCandidateChange: onboardingHooks.cancel,
+  applyCandidateStatusChangeTx: onboardingHooks.applyStatus,
+  closeFormsBeforeCandidateDeleteTx: onboardingHooks.closeBeforeDelete,
   isHiringOnboardingEnabledForBoard: onboardingHooks.enabled,
   loadOnboardingCandidateMeta: onboardingHooks.meta,
 }));
+vi.mock('../services/hiring-onboarding-notify.service.js', () => ({
+  dispatchOnboardingNotifications: onboardingHooks.dispatch,
+}));
 
+import { OnboardingError } from '../services/hiring-onboarding-actions.service.js';
 import { hiringRequestsController as c } from './hiring-requests.controller.js';
 
 function makeReq(o: Partial<AuthenticatedRequest> & { body?: unknown; params?: Record<string, string>; query?: Record<string, unknown> } = {}): AuthenticatedRequest {
@@ -125,6 +132,36 @@ describe('getById', () => {
     const sql = pgQueryOne.mock.calls[0][0] as string;
     expect(sql).toContain('LEFT JOIN org_departments d ON d.id = r.department_id');
     expect(res._json).toMatchObject({ success: true, data: { id: 1, department_name: 'Тендерный отдел' } });
+  });
+
+  it('итог закрытого бланка (closed_note) — тем, кто ведёт подбор; стороне заявителя — без текста', async () => {
+    const DEPT = 'd-closed-note';
+    const meta = () => ({
+      onboarding_enabled: true,
+      onboarding_forms: [{
+        candidate_id: 3, form_id: 7, status: 'rejected', start_date: '2026-12-21', onboarding_at: null, version: 'v',
+        closed_note: 'Оклад выше вилки, предложите 140 000',
+      }],
+    });
+    const open = async (user: Record<string, unknown> = {}) => {
+      pgQueryOne.mockResolvedValueOnce({ id: 1, author_employee_id: 99, department_id: DEPT });
+      onboardingHooks.meta.mockResolvedValueOnce(meta());
+      const res = makeRes();
+      await c.getById(makeReq({ params: { id: '1' }, user: user as AuthenticatedRequest['user'] }), res);
+      expect(res._status).toBe(200);
+      return (res._json as { data: { onboarding_forms: Array<{ closed_note: string | null; status: string }> } }).data.onboarding_forms[0];
+    };
+
+    hiringSides.mockResolvedValue({ head: [DEPT], deputy: [] });
+    expect(await open()).toMatchObject({ status: 'rejected', closed_note: null });
+
+    assignees.mockResolvedValue([10]);
+    expect((await open()).closed_note).toBe('Оклад выше вилки, предложите 140 000');
+
+    assignees.mockResolvedValue([]);
+    hiringSides.mockResolvedValue({ head: [], deputy: [] });
+    mgr.mockResolvedValue(true);
+    expect((await open()).closed_note).toBe('Оклад выше вилки, предложите 140 000');
   });
 });
 
@@ -629,42 +666,69 @@ describe('analytics', () => {
   });
 });
 
-describe('бланк приёма (миграция 399): кандидат ушёл с «Принят» или удалён', () => {
-  it('статус не «Принят» у работающего по заявке — бланк отменяется', async () => {
+describe('бланк приёма (миграция 401): кандидат и бланк одной транзакцией', () => {
+  const asWorker = (): void => {
     mgr.mockResolvedValue(true);
     pgQueryOne
       .mockResolvedValueOnce({ request_id: 5 })
       .mockResolvedValueOnce({ author_employee_id: 99, department_id: null });
+    txClient.query.mockResolvedValue({ rows: [], rowCount: 1 });
+  };
+  const updateCalls = (): unknown[][] => txClient.query.mock.calls.filter(([sql]) => String(sql).startsWith('UPDATE hiring_candidates'));
+
+  it('статус у работающего по заявке: правило бланка, затем UPDATE — в одной транзакции; уведомления после коммита', async () => {
+    asWorker();
+    const sent = [{ id: 'n1' }];
+    onboardingHooks.applyStatus.mockResolvedValueOnce(sent);
     const res = makeRes();
     await c.updateCandidate(makeReq({ params: { id: '5', cid: '7' }, body: { status: 'reject' } }), res);
     expect(res._json).toEqual({ success: true });
-    expect(onboardingHooks.cancel).toHaveBeenCalledWith(7, 'u1', 'Кандидат больше не в статусе «Принят»');
+    expect(pgTx).toHaveBeenCalledTimes(1);
+    expect(onboardingHooks.applyStatus).toHaveBeenCalledWith(txClient, { candidateId: 7, newStatus: 'reject', actorUserId: 'u1' });
+    expect(updateCalls()).toHaveLength(1);
+    expect(onboardingHooks.applyStatus.mock.invocationCallOrder[0])
+      .toBeLessThan(txClient.query.mock.invocationCallOrder.at(-1)!);
+    expect(pgExecute).not.toHaveBeenCalled();
+    expect(onboardingHooks.dispatch).toHaveBeenCalledWith(sent);
   });
 
-  it('статус «Принят» или правка без статуса — бланк не трогается', async () => {
-    mgr.mockResolvedValue(true);
-    for (const body of [{ status: 'accepted' }, { phone: '+7' }]) {
-      pgQueryOne
-        .mockResolvedValueOnce({ request_id: 5 })
-        .mockResolvedValueOnce({ author_employee_id: 99, department_id: null });
-      await c.updateCandidate(makeReq({ params: { id: '5', cid: '7' }, body }), makeRes());
-    }
-    expect(onboardingHooks.cancel).not.toHaveBeenCalled();
+  it('правило бланка отказало («Оффер» руками, сотрудник оформлен) — 409, кандидат не меняется', async () => {
+    asWorker();
+    onboardingHooks.applyStatus.mockRejectedValueOnce(new OnboardingError(409, '«Оффер» ставит кнопка «Согласовать оффер»'));
+    const res = makeRes();
+    await c.updateCandidate(makeReq({ params: { id: '5', cid: '7' }, body: { status: 'offer' } }), res);
+    expect(res._status).toBe(409);
+    expect(res._json).toMatchObject({ success: false, error: '«Оффер» ставит кнопка «Согласовать оффер»' });
+    expect(updateCalls()).toHaveLength(0);
+    expect(onboardingHooks.dispatch).not.toHaveBeenCalled();
   });
 
-  it('удаление кандидата отменяет бланк до удаления строки', async () => {
+  it('правка без статуса — правило бланка не вызывается', async () => {
+    asWorker();
+    await c.updateCandidate(makeReq({ params: { id: '5', cid: '7' }, body: { phone: '+7' } }), makeRes());
+    expect(onboardingHooks.applyStatus).not.toHaveBeenCalled();
+    expect(updateCalls()).toHaveLength(1);
+  });
+
+  it('удаление кандидата: бланк закрывается до удаления строки, в той же транзакции', async () => {
     mgr.mockResolvedValue(true);
-    pgQueryOne.mockResolvedValueOnce({ id: 7 });
+    txClient.query.mockResolvedValue({ rows: [], rowCount: 1 });
+    txClient.query.mockResolvedValueOnce({ rows: [{ id: 7 }], rowCount: 1 });
     const res = makeRes();
     await c.deleteCandidate(makeReq({ params: { id: '5', cid: '7' } }), res);
-    expect(onboardingHooks.cancel).toHaveBeenCalledWith(7, 'u1', 'Кандидат удалён из заявки');
-    expect(onboardingHooks.cancel.mock.invocationCallOrder[0]).toBeLessThan(pgExecute.mock.invocationCallOrder[0]);
+    expect(res._json).toEqual({ success: true });
+    expect(onboardingHooks.closeBeforeDelete).toHaveBeenCalledWith(txClient, 7, 'u1');
+    const deleteIndex = txClient.query.mock.calls.findIndex(([sql]) => String(sql).startsWith('DELETE FROM hiring_candidates'));
+    expect(deleteIndex).toBeGreaterThan(0);
+    expect(onboardingHooks.closeBeforeDelete.mock.invocationCallOrder[0])
+      .toBeLessThan(txClient.query.mock.invocationCallOrder[deleteIndex]);
   });
 
-  it('чужой кандидат (другая заявка) — бланк не трогается', async () => {
+  it('чужой кандидат (другая заявка) — бланк не трогается, строка не удаляется', async () => {
     mgr.mockResolvedValue(true);
-    pgQueryOne.mockResolvedValueOnce(null);
+    txClient.query.mockResolvedValue({ rows: [], rowCount: 0 });
     await c.deleteCandidate(makeReq({ params: { id: '5', cid: '7' } }), makeRes());
-    expect(onboardingHooks.cancel).not.toHaveBeenCalled();
+    expect(onboardingHooks.closeBeforeDelete).not.toHaveBeenCalled();
+    expect(txClient.query.mock.calls.some(([sql]) => String(sql).startsWith('DELETE'))).toBe(false);
   });
 });

@@ -13,12 +13,38 @@ export const formatDateRu = (iso: string | null | undefined): string => {
   return day ? `${day}.${month}.${year}` : iso;
 };
 
-/** ISO-метка → «15.12.2026, 14:05» в поясе браузера. */
+/** ISO-метка → «15.12.2026, 14:05» по Москве — как время оформления, независимо от пояса браузера. */
 export const formatDateTimeRu = (iso: string | null | undefined): string => {
   if (!iso) return '—';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '—';
-  return date.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return date.toLocaleString('ru-RU', {
+    timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+};
+
+/** Оформление «2026-12-15 10:00» (уже по Москве) → «15.12.2026 в 10:00». */
+export const formatOnboardingAt = (value: string | null | undefined): string => {
+  if (!value) return '—';
+  const [date, time] = value.split(' ');
+  return time ? `${formatDateRu(date)} в ${time}` : formatDateRu(date);
+};
+
+// sv-SE даёт «YYYY-MM-DD HH:MM» — сравнивается строкой с вводом «дата время».
+const moscowMinuteFormatter = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+
+/** Сейчас по Москве: «YYYY-MM-DD HH:MM». */
+export const moscowNowMinute = (): string => moscowMinuteFormatter.format(new Date()).replace('T', ' ');
+
+/** Дата и время оформления (по Москве): заполнены, не в прошлом и не позже выхода. Как на сервере. */
+export const validateOnboardingAt = (date: string, time: string, startDate: string): string | null => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return 'Укажите дату оформления';
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return 'Укажите время оформления';
+  if (date > startDate) return `Оформление — не позже выхода на работу (${formatDateRu(startDate)})`;
+  if (`${date} ${time}` <= moscowNowMinute()) return 'Это время уже прошло';
+  return null;
 };
 
 // ─── Деньги (строкой, без float) ──────────────────────────────────────────────────────────────────────────────────
@@ -132,7 +158,7 @@ export const missingFieldsOf = (error: unknown): string[] | null => {
   return Array.isArray(missing) ? missing.filter((item): item is string => typeof item === 'string') : null;
 };
 
-/** 409 при создании: у кандидата уже есть бланк — его id. */
+/** 409 при «Согласовать оффер»: у кандидата уже есть бланк — его id. */
 export const conflictFormIdOf = (error: unknown): number | null => {
   if (!(error instanceof ApiError) || error.status !== 409) return null;
   const formId = Number(error.details?.form_id);

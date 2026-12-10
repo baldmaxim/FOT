@@ -1,19 +1,20 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Бланк приёма (миграция 399) на настоящем PostgreSQL: «Принял оффер» → бланк, повторы без дублей, маршрут
-// (отправка → возврат → согласование → «Оформлен»), охват видимости, вырезание зарплаты для ИТ, напоминание
-// накануне (МСК при UTC), отмена при уходе кандидата. Миграция 399 применяется целиком из docs/migrations.
-// Запускается только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД; таблицы — в своей схеме (search_path).
+// Маршрут бланка приёма (миграции 399 + 401) на настоящем PostgreSQL: «Согласовать оффер» → руководитель → Чепиков →
+// «Принял оффер» → руководитель ОУП назначает оформление → «Оформлен». Повторы, устаревшая версия, отмена с выбором
+// статуса кандидата, кандидат и бланк одной транзакцией. Видимость, напоминания, Telegram и время — в
+// hiring-onboarding-visibility.pg.test.ts. Запускается только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД; таблицы — в
+// своей схеме (search_path).
 
 const PG_URL = process.env.FOT_TEST_PG_URL;
-const SCHEMA = 'hiring_onboarding_pg_test';
+const SCHEMA = 'hiring_onboarding_route_pg';
 
 const pg = vi.hoisted(() => ({ pool: null as import('pg').Pool | null }));
 
 vi.mock('../config/postgres.js', async () => {
   const { Pool } = await import('pg');
   pg.pool = process.env.FOT_TEST_PG_URL
-    ? new Pool({ connectionString: process.env.FOT_TEST_PG_URL, options: '-c search_path=hiring_onboarding_pg_test', max: 6 })
+    ? new Pool({ connectionString: process.env.FOT_TEST_PG_URL, options: '-c search_path=hiring_onboarding_route_pg', max: 8 })
     : null;
   const run = async (sql: string, params?: readonly unknown[]) => {
     if (!pg.pool) throw new Error('FOT_TEST_PG_URL не задан');
@@ -42,156 +43,60 @@ vi.mock('../config/postgres.js', async () => {
 
 const push = vi.hoisted(() => ({ send: vi.fn(async () => []) }));
 vi.mock('./push.service.js', () => ({ pushService: { sendGenericNotification: push.send } }));
+vi.mock('./telegram/telegram-config.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./telegram/telegram-config.js')>()),
+  isTelegramConfigured: () => false,
+}));
 
-import { readFile } from 'node:fs/promises';
-import path from 'node:path';
-
+import { withTransaction } from '../config/postgres.js';
+import { decideOnboardingForm, OnboardingError, submitOnboardingForm } from './hiring-onboarding-actions.service.js';
 import {
-  approveOnboardingForm,
-  cancelOnboardingForCandidate,
+  closeFormsBeforeCandidateDeleteTx,
+  loadOnboardingCandidateMeta,
+} from './hiring-onboarding-candidate-hooks.service.js';
+import {
+  acceptOnboardingOffer,
   cancelOnboardingForm,
   completeOnboardingForm,
-  createOnboardingFromCandidate,
-  OnboardingError,
-  returnOnboardingForm,
-  saveOnboardingDraft,
-  submitOnboardingForm,
-} from './hiring-onboarding-actions.service.js';
-import { resolveOnboardingScope } from './hiring-onboarding-access.service.js';
-import { runOnboardingReminders } from './hiring-onboarding-reminder.service.js';
+  declineOnboardingOffer,
+  scheduleOnboarding,
+} from './hiring-onboarding-offer.service.js';
 import {
-  canViewForm,
-  loadOnboardingForm,
-  redactOnboardingForm,
-  resolveOnboardingCaps,
-  type IOnboardingActor,
-} from './hiring-onboarding.service.js';
+  actorOf,
+  addCandidate,
+  APPROVER,
+  approvedForm,
+  ASSIGNEE,
+  candidateStatus,
+  changeCandidateStatus,
+  eventKinds,
+  fillAndSubmit,
+  FIRED_ASSIGNEE,
+  form,
+  HR_CLERK,
+  HR_HEAD,
+  IT,
+  MANAGER,
+  OUTSIDER,
+  recipientsOf,
+  RECRUITER,
+  resetOnboardingSchema,
+  seedOnboardingPeople,
+  startOffer,
+  userId,
+  type Q,
+} from '../__tests__/hiring-onboarding.pg-fixtures.js';
 
-const HR_DEPT = '00000000-0000-4000-8000-0000000000d1';
-const IT_DEPT = '00000000-0000-4000-8000-0000000000d2';
-const PTO_DEPT = '00000000-0000-4000-8000-0000000000d3';
+const q: Q = async (sql, params) => (await pg.pool!.query(sql, params)).rows;
 
-const userId = (employeeId: number): string => `00000000-0000-4000-8000-${String(employeeId).padStart(12, '0')}`;
+const sorted = (...ids: number[]): number[] => [...ids].sort((a, b) => a - b);
 
-const HR_HEAD = 2502;   // руководитель ОУП (отдел кадров)
-const HR_CLERK = 148;   // кадровик того же отдела
-const RECRUITER = 300;  // рекрутер (создатель бланка), вне отдела кадров
-const MANAGER = 400;    // руководитель нового сотрудника
-const IT = 1122;        // ИТ с галочкой
-const OUTSIDER = 500;   // никто
+const SCHEDULE = { responsibleUserId: userId(HR_CLERK), date: '2027-01-19', time: '10:00' };
 
-const q = async (sql: string, params?: unknown[]) => (await pg.pool!.query(sql, params)).rows;
-
-const actor = (employeeId: number, extra: Partial<IOnboardingActor> = {}): IOnboardingActor => ({
-  userId: userId(employeeId),
-  employeeId,
-  isAdmin: false,
-  scope: null,
-  isHrHead: employeeId === HR_HEAD,
-  canManageHiring: employeeId === HR_HEAD,
-  ...extra,
-});
-
-const resetSchema = async (): Promise<void> => {
-  await q(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
-  await q(`CREATE SCHEMA ${SCHEMA}`);
-  await q(`
-    CREATE TABLE org_departments (id uuid PRIMARY KEY, parent_id uuid, name text, is_active boolean DEFAULT true);
-    CREATE TABLE positions (id serial PRIMARY KEY, name text NOT NULL);
-    CREATE TABLE employees (
-      id integer PRIMARY KEY, full_name text, position_id integer, org_department_id uuid,
-      employment_status text NOT NULL DEFAULT 'active', is_archived boolean NOT NULL DEFAULT false);
-    CREATE TABLE user_profiles (id uuid PRIMARY KEY, full_name text, employee_id integer, is_approved boolean DEFAULT true);
-    CREATE TABLE hiring_requests (
-      id bigserial PRIMARY KEY, author_user_id uuid, author_employee_id integer, department_id uuid,
-      position_title text NOT NULL);
-    CREATE TABLE hiring_candidates (
-      id bigserial PRIMARY KEY, request_id bigint NOT NULL REFERENCES hiring_requests(id) ON DELETE CASCADE,
-      full_name text NOT NULL, status text NOT NULL DEFAULT 'offer', approved_by uuid, updated_at timestamptz DEFAULT now());
-    CREATE TABLE hiring_request_events (
-      id bigserial PRIMARY KEY, request_id bigint, author_user_id uuid NOT NULL, kind text, body text,
-      created_at timestamptz DEFAULT now());
-    CREATE TABLE notifications (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, type text, title text, body text,
-      metadata jsonb, is_read boolean NOT NULL DEFAULT false, created_at timestamptz NOT NULL DEFAULT now());
-    CREATE TABLE system_settings (key text PRIMARY KEY, value text, description text);
-    CREATE TABLE access_pages (
-      key text PRIMARY KEY, label text, group_code text, group_label text, area text, surface text,
-      supports_edit boolean, requires_data_scope boolean, requires_employee_variant boolean,
-      sort_order integer, is_active boolean, is_system boolean);
-    CREATE TABLE employee_staff_tab_access (
-      employee_id integer NOT NULL, tab text NOT NULL, created_by uuid, PRIMARY KEY (employee_id, tab),
-      CONSTRAINT employee_staff_tab_access_tab_check CHECK (tab IN ('dormitory', 'deductions')));
-  `);
-  // Миграция ссылается на public.* — подменяем на свою схему.
-  const migration = await readFile(
-    path.resolve(__dirname, '../../../docs/migrations/399_hiring_onboarding_telegram.sql'), 'utf-8',
-  );
-  await q(migration.replace(/public\./g, `${SCHEMA}.`));
-  // Повтор миграции ничего не ломает.
-  await q(migration.replace(/public\./g, `${SCHEMA}.`));
-};
-
-const seed = async (): Promise<void> => {
-  await q(`INSERT INTO org_departments (id, name) VALUES ($1, 'Отдел по управлению персоналом'), ($2, 'ИТ'), ($3, 'Отдел ПТО')`,
-    [HR_DEPT, IT_DEPT, PTO_DEPT]);
-  await q(`INSERT INTO positions (id, name) VALUES (1, 'Руководитель отдела по управлению персоналом'), (2, 'Специалист'), (3, 'Начальник ПТО')`);
-  const people: Array<[number, string, number, string]> = [
-    [HR_HEAD, 'Фетисова Александра Александровна', 1, HR_DEPT],
-    [HR_CLERK, 'Андрусевич Алина Романовна', 2, HR_DEPT],
-    [RECRUITER, 'Рекрутер Роман', 2, IT_DEPT],
-    [MANAGER, 'Петров Пётр Петрович', 3, PTO_DEPT],
-    [IT, 'Медников Роман Сергеевич', 2, IT_DEPT],
-    [OUTSIDER, 'Посторонний Павел', 2, PTO_DEPT],
-  ];
-  for (const [id, name, position, dept] of people) {
-    await q(`INSERT INTO employees (id, full_name, position_id, org_department_id) VALUES ($1, $2, $3, $4)`, [id, name, position, dept]);
-    await q(`INSERT INTO user_profiles (id, full_name, employee_id) VALUES ($1, $2, $3)`, [userId(id), name, id]);
-  }
-  await q(`INSERT INTO employee_staff_tab_access (employee_id, tab) VALUES ($1, 'onboarding')`, [IT]);
-  await q(`UPDATE system_settings SET value = 'true' WHERE key = 'hiring_onboarding_enabled'`);
-};
-
-let candidateSeq = 0;
-const addCandidate = async (): Promise<number> => {
-  const [request] = await q(
-    `INSERT INTO hiring_requests (author_user_id, department_id, position_title) VALUES ($1, $2, 'Инженер ПТО') RETURNING id`,
-    [userId(MANAGER), PTO_DEPT],
-  );
-  candidateSeq += 1;
-  const [candidate] = await q(
-    `INSERT INTO hiring_candidates (request_id, full_name) VALUES ($1, $2) RETURNING id`,
-    [request.id, `Кандидат Номер${candidateSeq} Иванович`],
-  );
-  return Number(candidate.id);
-};
-
-const notificationsOf = async (employeeId: number, type?: string) => q(
-  `SELECT type, title, body, metadata FROM notifications WHERE user_id = $1 ${type ? 'AND type = $2' : ''} ORDER BY created_at`,
-  type ? [userId(employeeId), type] : [userId(employeeId)],
-);
-
-const create = (candidateId: number, startDate = '2027-01-20', managerEmployeeId = MANAGER) => createOnboardingFromCandidate({
-  candidateId, startDate, managerUserId: userId(managerEmployeeId), actorUserId: userId(RECRUITER),
-});
-
-const FILLED = {
-  contract_type: 'labor', reports_to: 'Петров П.П.', schedule_type: '5_2_holidays', work_time_from: '09:00',
-  work_time_to: '18:00', work_place_type: 'office', probation_type: '3m', salary_probation: '90000',
-  salary_main: '110000.55', salary_base_part: '80000', salary_bonus_part: '30000.55',
-};
-
-const fillAndSubmit = async (formId: number): Promise<void> => {
-  const form = await loadOnboardingForm(formId);
-  await saveOnboardingDraft(formId, actor(MANAGER), form!.version, FILLED);
-  const saved = await loadOnboardingForm(formId);
-  await submitOnboardingForm(formId, actor(MANAGER), saved!.version);
-};
-
-describe.skipIf(!PG_URL)('бланк приёма на PostgreSQL', () => {
+describe.skipIf(!PG_URL)('бланк приёма: маршрут на PostgreSQL', () => {
   beforeAll(async () => {
-    await resetSchema();
-    await seed();
+    await resetOnboardingSchema(q, SCHEMA);
+    await seedOnboardingPeople(q);
   });
 
   beforeEach(() => {
@@ -205,181 +110,277 @@ describe.skipIf(!PG_URL)('бланк приёма на PostgreSQL', () => {
     }
   });
 
-  it('«Принял оффер»: кандидат «Принят», снимки в бланке, событие заявки, уведомление руководителю', async () => {
-    const candidateId = await addCandidate();
-    const result = await create(candidateId);
-    expect(result.changed).toBe(true);
-    const form = await loadOnboardingForm(result.formId);
-    expect(form).toMatchObject({
-      status: 'awaiting_manager', start_date: '2027-01-20', position_title: 'Инженер ПТО',
-      department_name: 'Отдел ПТО', reports_to: 'Петров Пётр Петрович', manager_user_id: userId(MANAGER),
+  it('«Согласовать оффер»: кандидат «Оффер», бланк у руководителя; повтор — тот же; закрытая заявка и руководитель без входа — нет', async () => {
+    const candidateId = await addCandidate(q);
+    const first = await startOffer(candidateId);
+    expect(first.changed).toBe(true);
+    expect(await candidateStatus(q, candidateId)).toBe('offer');
+    expect(await form(first.formId)).toMatchObject({
+      status: 'awaiting_manager', start_date: '2027-01-20', position_title: 'Инженер ПТО', department_name: 'Отдел ПТО',
+      reports_to: 'Петров Пётр Петрович', manager_user_id: userId(MANAGER), approver_user_id: null,
     });
-    const [candidate] = await q(`SELECT status FROM hiring_candidates WHERE id = $1`, [candidateId]);
-    expect(candidate.status).toBe('accepted');
-    const events = await q(`SELECT kind FROM hiring_request_events WHERE body LIKE '%принял оффер%'`);
-    expect(events.length).toBeGreaterThan(0);
-    const fill = await notificationsOf(MANAGER, 'hiring_onboarding_fill');
-    expect(fill.at(-1)?.metadata).toMatchObject({ formId: result.formId, path: `/employee/onboarding?form=${result.formId}` });
-  });
+    expect(await recipientsOf(q, first.formId, 'fill')).toEqual([MANAGER]);
+    const [requestEvent] = await q(`SELECT body FROM hiring_request_events ORDER BY id DESC LIMIT 1`);
+    expect(requestEvent.body).toContain('согласование оффера');
 
-  it('повтор с теми же данными — тот же бланк без нового уведомления; другие данные — 409', async () => {
-    const candidateId = await addCandidate();
-    const first = await create(candidateId);
-    const before = (await notificationsOf(MANAGER, 'hiring_onboarding_fill')).length;
-    const again = await create(candidateId);
-    expect(again).toMatchObject({ formId: first.formId, changed: false });
-    expect((await notificationsOf(MANAGER, 'hiring_onboarding_fill')).length).toBe(before);
-    await expect(create(candidateId, '2027-01-21')).rejects.toMatchObject({ status: 409 });
-    // Параллельные двойные клики — один бланк.
-    const parallelCandidate = await addCandidate();
-    const results = await Promise.all([create(parallelCandidate), create(parallelCandidate), create(parallelCandidate)]);
+    expect(await startOffer(candidateId)).toMatchObject({ formId: first.formId, changed: false });
+    expect(await recipientsOf(q, first.formId, 'fill')).toEqual([MANAGER]);
+    await expect(startOffer(candidateId, '2027-01-21')).rejects.toMatchObject({ status: 409 });
+
+    // Двойной клик в трёх вкладках — один бланк.
+    const parallel = await addCandidate(q);
+    const results = await Promise.all([startOffer(parallel), startOffer(parallel), startOffer(parallel)]);
     expect(new Set(results.map(r => r.formId)).size).toBe(1);
-    const [count] = await q(`SELECT count(*)::int AS n FROM hiring_onboarding_forms WHERE candidate_id = $1`, [parallelCandidate]);
-    expect(count.n).toBe(1);
-  });
 
-  it('руководитель без доступа в FOT — 400, бланк не создаётся', async () => {
-    const candidateId = await addCandidate();
+    await expect(startOffer(await addCandidate(q, 'closed'))).rejects.toMatchObject({ status: 409 });
+    const noLogin = await addCandidate(q);
     await q(`UPDATE user_profiles SET is_approved = false WHERE id = $1`, [userId(OUTSIDER)]);
-    await expect(create(candidateId, '2027-01-20', OUTSIDER)).rejects.toMatchObject({ status: 400 });
+    await expect(startOffer(noLogin, '2027-01-20', OUTSIDER)).rejects.toMatchObject({ status: 400 });
     await q(`UPDATE user_profiles SET is_approved = true WHERE id = $1`, [userId(OUTSIDER)]);
-    const [count] = await q(`SELECT count(*)::int AS n FROM hiring_onboarding_forms WHERE candidate_id = $1`, [candidateId]);
-    expect(count.n).toBe(0);
+    expect(await candidateStatus(q, noLogin)).toBe('interview');
   });
 
-  it('черновик: чужое окно (старая версия) — 409, суммы до копейки, смена даты — в истории', async () => {
-    const { formId } = await create(await addCandidate());
-    const form = (await loadOnboardingForm(formId))!;
-    await saveOnboardingDraft(formId, actor(MANAGER), form.version, { salary_main: '150000.5', start_date: '2027-01-25' });
-    await expect(saveOnboardingDraft(formId, actor(MANAGER), form.version, { salary_main: '1' }))
-      .rejects.toMatchObject({ status: 409, data: { code: 'stale' } });
-    const saved = (await loadOnboardingForm(formId))!;
-    expect(saved.salary_main).toBe('150000.50');
-    expect(saved.start_date).toBe('2027-01-25');
-    const [event] = await q(`SELECT body FROM hiring_onboarding_events WHERE form_id = $1 AND kind = 'date_changed'`, [formId]);
-    expect(event.body).toBe('Дата выхода: 20.01.2027 → 25.01.2027');
-    // Не руководитель бланка — 403.
-    await expect(saveOnboardingDraft(formId, actor(OUTSIDER), saved.version, { lunch_text: 'x' })).rejects.toMatchObject({ status: 403 });
-  });
-
-  it('маршрут: недозаполненный — 400 со списком; отправка, повтор, возврат, согласование, «Оформлен»', async () => {
-    const { formId } = await create(await addCandidate());
-    const empty = (await loadOnboardingForm(formId))!;
-    const missing = await submitOnboardingForm(formId, actor(MANAGER), empty.version).catch((err: OnboardingError) => err);
+  it('весь путь: Чепиков решает (Фетисова — нет), возврат, старая версия — 409, «Принял оффер», оформление, «Оформлен»', async () => {
+    const candidateId = await addCandidate(q);
+    const { formId } = await startOffer(candidateId);
+    const empty = await form(formId);
+    const missing = await submitOnboardingForm(formId, await actorOf(MANAGER), empty.version).catch((err: unknown) => err);
     expect(missing).toBeInstanceOf(OnboardingError);
-    expect((missing as OnboardingError).data.missing).toEqual(expect.arrayContaining(['2. Характер договора', '11. Зарплата на основной период']));
+    expect((missing as OnboardingError).data.missing).toEqual(expect.arrayContaining(['2. Характер договора']));
 
     await fillAndSubmit(formId);
-    expect((await loadOnboardingForm(formId))!.status).toBe('submitted');
-    expect((await notificationsOf(HR_HEAD, 'hiring_onboarding_submitted')).length).toBeGreaterThan(0);
-    expect((await submitOnboardingForm(formId, actor(MANAGER), null)).changed).toBe(false);
-
-    // Возврат — только руководитель ОУП/админ.
-    await expect(returnOnboardingForm(formId, actor(OUTSIDER), 'нет')).rejects.toMatchObject({ status: 403 });
-    await returnOnboardingForm(formId, actor(HR_HEAD), 'Уточните график');
-    const returned = await notificationsOf(MANAGER, 'hiring_onboarding_returned');
-    expect(returned.at(-1)?.body).toContain('Уточните график');
-    expect(JSON.stringify(returned.at(-1)?.metadata.telegram)).not.toContain('Уточните');
-    expect((await returnOnboardingForm(formId, actor(HR_HEAD), 'Уточните график')).changed).toBe(false);
-
-    const again = (await loadOnboardingForm(formId))!;
-    await submitOnboardingForm(formId, actor(MANAGER), again.version);
-    // Ответственный — только из отдела кадров.
-    await expect(approveOnboardingForm(formId, actor(HR_HEAD), userId(OUTSIDER))).rejects.toMatchObject({ status: 400 });
-    await approveOnboardingForm(formId, actor(HR_HEAD), userId(HR_CLERK));
-    expect((await approveOnboardingForm(formId, actor(HR_HEAD), userId(HR_CLERK))).changed).toBe(false);
-    expect((await notificationsOf(HR_CLERK, 'hiring_onboarding_assigned')).length).toBeGreaterThan(0);
-
-    // «Оформлен» — ответственный; руководитель бланка не может.
-    await expect(completeOnboardingForm(formId, actor(MANAGER))).rejects.toMatchObject({ status: 403 });
-    await completeOnboardingForm(formId, actor(HR_CLERK));
-    expect((await completeOnboardingForm(formId, actor(HR_CLERK))).changed).toBe(false);
-    // Оформленный не отменяется.
-    await expect(cancelOnboardingForm(formId, actor(HR_HEAD), null)).rejects.toMatchObject({ status: 409 });
-    const kinds = (await q(`SELECT kind FROM hiring_onboarding_events WHERE form_id = $1 ORDER BY id`, [formId])).map(r => r.kind);
-    expect(kinds).toEqual(['created', 'submitted', 'returned', 'submitted', 'approved', 'completed']);
-  });
-
-  it('видимость: отдел кадров и кадровый админ — всё, ИТ — без зарплаты, участник — свои, посторонний — нет, флаг выключен — никто', async () => {
-    const { formId } = await create(await addCandidate());
-    await fillAndSubmit(formId);
-    const form = (await loadOnboardingForm(formId))!;
-    const scopeOf = (employeeId: number, extra: { isAdmin?: boolean; roleCode?: string } = {}) => resolveOnboardingScope({
-      userId: userId(employeeId), employeeId, isAdmin: extra.isAdmin ?? false, roleCode: extra.roleCode ?? 'office',
+    const submitted = await form(formId);
+    expect(submitted).toMatchObject({
+      status: 'submitted', approver_user_id: userId(APPROVER), approver_name: 'Чепиков Павел Владимирович',
     });
+    expect(await recipientsOf(q, formId, 'submitted')).toEqual([APPROVER]);
+    expect((await submitOnboardingForm(formId, await actorOf(MANAGER), 'старая')).changed).toBe(false);
 
-    expect(await scopeOf(HR_CLERK, { roleCode: 'hr' })).toBe('full');
-    expect(await scopeOf(OUTSIDER, { roleCode: 'hr_admin' })).toBe('full');
-    expect(await scopeOf(IT)).toBe('it');
-    expect(await scopeOf(MANAGER)).toBe('participant');
-    expect(await scopeOf(OUTSIDER)).toBeNull();
+    // Фетисова — admin, но не согласующий; руководитель бланка — тоже нет.
+    const hrHead = await actorOf(HR_HEAD);
+    expect(hrHead.isApprover).toBe(false);
+    await expect(decideOnboardingForm(formId, hrHead, submitted.version, 'approve')).rejects.toMatchObject({ status: 403 });
+    await expect(decideOnboardingForm(formId, await actorOf(MANAGER), submitted.version, 'approve'))
+      .rejects.toMatchObject({ status: 403 });
 
-    const itActor = actor(IT, { scope: 'it' });
-    const caps = resolveOnboardingCaps(itActor, form);
-    expect(canViewForm(itActor, form)).toBe(true);
-    expect(caps.can_see_salary).toBe(false);
-    const redacted = redactOnboardingForm(form, caps.can_see_salary);
-    expect(redacted).toMatchObject({ salary_main: null, salary_probation: null, salary_base_part: null, salary_bonus_part: null, salary_hidden: true });
-    expect(resolveOnboardingCaps(actor(MANAGER, { scope: 'participant' }), form).can_see_salary).toBe(true);
-    expect(canViewForm(actor(OUTSIDER, { scope: 'participant' }), form)).toBe(false);
+    const approver = await actorOf(APPROVER);
+    await decideOnboardingForm(formId, approver, submitted.version, 'return', 'Уточните график');
+    expect(await recipientsOf(q, formId, 'returned')).toEqual([MANAGER]);
+    // Рекрутеры — создатель и назначенная; уволенный назначенный — нет.
+    expect(await recipientsOf(q, formId, 'returned_info')).toEqual(sorted(RECRUITER, ASSIGNEE));
+    expect((await decideOnboardingForm(formId, approver, 'старая', 'return', 'Уточните график')).changed).toBe(false);
 
-    await q(`UPDATE system_settings SET value = 'false' WHERE key = 'hiring_onboarding_enabled'`);
-    expect(await scopeOf(HR_CLERK, { isAdmin: true })).toBeNull();
-    await q(`UPDATE system_settings SET value = 'true' WHERE key = 'hiring_onboarding_enabled'`);
+    await submitOnboardingForm(formId, await actorOf(MANAGER), (await form(formId)).version);
+    // Решение из окна, открытого до возврата, — 409: бланк уже другой.
+    await expect(decideOnboardingForm(formId, approver, submitted.version, 'approve'))
+      .rejects.toMatchObject({ status: 409, data: { code: 'stale' } });
+    await decideOnboardingForm(formId, approver, (await form(formId)).version, 'approve');
+    expect((await decideOnboardingForm(formId, approver, 'старая', 'approve')).changed).toBe(false);
+    expect(await recipientsOf(q, formId, 'approved')).toEqual(sorted(RECRUITER, ASSIGNEE, MANAGER));
+    expect(await candidateStatus(q, candidateId)).toBe('offer');
+
+    // Ответ кандидата — рекрутер; уволенный назначенный и руководитель — нет.
+    const approved = await form(formId);
+    await expect(acceptOnboardingOffer(formId, await actorOf(FIRED_ASSIGNEE), approved.version, '2027-01-20'))
+      .rejects.toMatchObject({ status: 403 });
+    await expect(acceptOnboardingOffer(formId, await actorOf(MANAGER), approved.version, '2027-01-20'))
+      .rejects.toMatchObject({ status: 403 });
+    await acceptOnboardingOffer(formId, await actorOf(ASSIGNEE), approved.version, '2027-01-25');
+    expect((await acceptOnboardingOffer(formId, await actorOf(ASSIGNEE), 'старая', '2027-01-25')).changed).toBe(false);
+    const accepted = await form(formId);
+    expect(accepted).toMatchObject({ status: 'offer_accepted', start_date: '2027-01-25' });
+    expect(accepted.offer_accepted_at).not.toBeNull();
+    expect(await candidateStatus(q, candidateId)).toBe('accepted');
+    expect(await recipientsOf(q, formId, 'offer_accepted')).toEqual([HR_HEAD]);
+
+    // Оформление назначает руководитель ОУП; руководитель бланка — нет; кадровик — только из отдела кадров.
+    await expect(scheduleOnboarding(formId, await actorOf(MANAGER), accepted.version, SCHEDULE))
+      .rejects.toMatchObject({ status: 403 });
+    await expect(scheduleOnboarding(formId, hrHead, accepted.version, { ...SCHEDULE, responsibleUserId: userId(OUTSIDER) }))
+      .rejects.toMatchObject({ status: 400 });
+    await scheduleOnboarding(formId, hrHead, accepted.version, SCHEDULE);
+    expect((await scheduleOnboarding(formId, hrHead, 'старая', SCHEDULE)).changed).toBe(false);
+    expect(await form(formId)).toMatchObject({
+      status: 'scheduled', onboarding_at: '2027-01-19 10:00', responsible_user_id: userId(HR_CLERK),
+    });
+    expect(await recipientsOf(q, formId, 'assigned')).toEqual([HR_CLERK]);
+    expect(await recipientsOf(q, formId, 'scheduled')).toEqual(sorted(RECRUITER, ASSIGNEE, IT));
+    const [assigned] = await q(
+      `SELECT body FROM notifications WHERE type = 'hiring_onboarding_assigned' AND metadata->>'formId' = $1`,
+      [String(formId)],
+    );
+    expect(assigned.body).toContain('Оформление 19.01.2027 в 10:00');
+
+    const scheduled = await form(formId);
+    await expect(completeOnboardingForm(formId, await actorOf(MANAGER), scheduled.version)).rejects.toMatchObject({ status: 403 });
+    await completeOnboardingForm(formId, await actorOf(HR_CLERK), scheduled.version);
+    expect((await completeOnboardingForm(formId, await actorOf(HR_CLERK), 'старая')).changed).toBe(false);
+    expect(await recipientsOf(q, formId, 'completed')).toEqual(sorted(RECRUITER, ASSIGNEE, MANAGER));
+    expect(await eventKinds(q, formId)).toEqual([
+      'created', 'submitted', 'returned', 'submitted', 'approved', 'offer_accepted', 'date_changed', 'scheduled', 'completed',
+    ]);
+
+    // Оформлен: новый бланк не завести, статус кандидата не сменить, бланк не отменить.
+    await expect(startOffer(candidateId)).rejects.toMatchObject({ status: 409 });
+    await expect(changeCandidateStatus(candidateId, 'reserve')).rejects.toMatchObject({ status: 409 });
+    expect(await candidateStatus(q, candidateId)).toBe('accepted');
+    await expect(cancelOnboardingForm(formId, hrHead, (await form(formId)).version, 'поздно', 'reject'))
+      .rejects.toMatchObject({ status: 409 });
   });
 
-  it('напоминание накануне: по Москве при UTC, только неотправленные, без дубля, новая дата — новое', async () => {
-    // 15.12.2026 21:30 UTC = 16.12 00:30 МСК — до 9:00 ничего.
-    const awaiting = (await create(await addCandidate(), '2026-12-17')).formId;
-    const submitted = (await create(await addCandidate(), '2026-12-17')).formId;
-    await fillAndSubmit(submitted);
-    expect(await runOnboardingReminders(new Date('2026-12-15T21:30:00Z'))).toBe(0);
+  it('«Не согласовать»: бланк закрыт, итог в строке кандидата; новый бланк заполнен прежним', async () => {
+    const candidateId = await addCandidate(q);
+    const { formId } = await startOffer(candidateId);
+    await fillAndSubmit(formId);
+    await decideOnboardingForm(formId, await actorOf(APPROVER), (await form(formId)).version, 'reject', 'Вилка выше бюджета');
+    expect(await form(formId)).toMatchObject({ status: 'rejected', return_comment: 'Вилка выше бюджета' });
+    expect(await recipientsOf(q, formId, 'rejected')).toEqual(sorted(RECRUITER, ASSIGNEE, MANAGER));
+    expect(await candidateStatus(q, candidateId)).toBe('offer');
 
-    // 16.12 06:30 UTC = 09:30 МСК: выход 17.12 — завтра.
-    const sent = await runOnboardingReminders(new Date('2026-12-16T06:30:00Z'));
-    expect(sent).toBe(1);
-    const reminders = await notificationsOf(MANAGER, 'hiring_onboarding_reminder');
-    expect(reminders.at(-1)?.metadata).toMatchObject({ formId: awaiting });
-    expect(await runOnboardingReminders(new Date('2026-12-16T07:00:00Z'))).toBe(0);
+    const [candidateRow] = await q(`SELECT request_id::int AS id FROM hiring_candidates WHERE id = $1`, [candidateId]);
+    expect((await loadOnboardingCandidateMeta(candidateRow.id)).onboarding_forms).toEqual([expect.objectContaining({
+      candidate_id: candidateId, form_id: formId, status: 'rejected', closed_note: 'Вилка выше бюджета',
+    })]);
 
-    // Руководитель перенёс выход на 18.12 — 17.12 в 9:30 напомнит снова.
-    const form = (await loadOnboardingForm(awaiting))!;
-    await saveOnboardingDraft(awaiting, actor(MANAGER), form.version, { start_date: '2026-12-18' });
-    expect(await runOnboardingReminders(new Date('2026-12-17T06:30:00Z'))).toBe(1);
+    const again = await startOffer(candidateId, '2027-02-01');
+    expect(again.formId).not.toBe(formId);
+    expect(await form(again.formId)).toMatchObject({
+      status: 'awaiting_manager', start_date: '2027-02-01', salary_main: '110000.55', contract_type: 'labor',
+      work_time_from: '09:00', return_comment: null, approver_user_id: null,
+    });
+    const [created] = await q(`SELECT body FROM hiring_onboarding_events WHERE form_id = $1 AND kind = 'created'`, [again.formId]);
+    expect(created.body).toContain(`Заполнен по бланку №${formId}`);
+    expect((await loadOnboardingCandidateMeta(candidateRow.id)).onboarding_forms[0])
+      .toMatchObject({ form_id: again.formId, status: 'awaiting_manager', closed_note: null });
   });
 
-  it('выход завтра при создании: «заполните» сейчас, утреннее напоминание не дублирует', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-12-20T08:00:00Z')); // 11:00 МСК 20.12
+  it('«Отказался»: кандидат «Отказ», руководителю — оповещение; повтор — без изменений', async () => {
+    const { candidateId, formId } = await approvedForm(q);
+    const recruiter = await actorOf(RECRUITER);
+    await declineOnboardingOffer(formId, recruiter, (await form(formId)).version, 'Выбрал другую компанию');
+    expect((await declineOnboardingOffer(formId, recruiter, 'старая', 'Выбрал другую компанию')).changed).toBe(false);
+    expect(await form(formId)).toMatchObject({ status: 'cancelled', cancel_reason: 'Выбрал другую компанию' });
+    expect(await candidateStatus(q, candidateId)).toBe('reject');
+    expect(await recipientsOf(q, formId, 'offer_declined')).toEqual([MANAGER]);
+    expect((await eventKinds(q, formId)).at(-1)).toBe('offer_declined');
+  });
+
+  it('отмена на каждом шаге: статус кандидата выбирает отменяющий, адресаты — по шагу', async () => {
+    const recruiter = await actorOf(RECRUITER);
+    const hrHead = await actorOf(HR_HEAD);
+
+    // У руководителя → «Резерв»: только руководителю.
+    const a = await addCandidate(q);
+    const atManager = (await startOffer(a)).formId;
+    await expect(cancelOnboardingForm(atManager, await actorOf(OUTSIDER), (await form(atManager)).version, 'x', 'reserve'))
+      .rejects.toMatchObject({ status: 403 });
+    await cancelOnboardingForm(atManager, recruiter, (await form(atManager)).version, 'Выход отложен', 'reserve');
+    expect((await cancelOnboardingForm(atManager, recruiter, 'старая', 'Выход отложен', 'reserve')).changed).toBe(false);
+    expect(await candidateStatus(q, a)).toBe('reserve');
+    expect(await recipientsOf(q, atManager, 'cancelled')).toEqual([MANAGER]);
+
+    // На согласовании → «Оффер — переоформить»: руководителю и согласующему; новый бланк — сразу.
+    const b = await addCandidate(q);
+    const atApprover = (await startOffer(b)).formId;
+    await fillAndSubmit(atApprover);
+    await cancelOnboardingForm(atApprover, recruiter, (await form(atApprover)).version, 'Изменились условия', 'offer');
+    expect(await candidateStatus(q, b)).toBe('offer');
+    expect(await recipientsOf(q, atApprover, 'cancelled')).toEqual(sorted(MANAGER, APPROVER));
+    expect((await startOffer(b)).changed).toBe(true);
+
+    // После «Принял оффер» → «Отказ»: руководителю, руководителю ОУП, рекрутерам (кроме отменившего); ИТ — нет.
+    const accepted = await approvedForm(q);
+    await acceptOnboardingOffer(accepted.formId, recruiter, (await form(accepted.formId)).version, '2027-01-20');
+    await cancelOnboardingForm(accepted.formId, recruiter, (await form(accepted.formId)).version, 'Не вышел', 'reject');
+    expect(await candidateStatus(q, accepted.candidateId)).toBe('reject');
+    expect(await recipientsOf(q, accepted.formId, 'cancelled')).toEqual(sorted(ASSIGNEE, MANAGER, HR_HEAD));
+
+    // После назначения (отменяет руководитель ОУП) → «Резерв»: ещё кадровику и ИТ.
+    const scheduled = await approvedForm(q);
+    await acceptOnboardingOffer(scheduled.formId, recruiter, (await form(scheduled.formId)).version, '2027-01-20');
+    await scheduleOnboarding(scheduled.formId, hrHead, (await form(scheduled.formId)).version, SCHEDULE);
+    await cancelOnboardingForm(scheduled.formId, hrHead, (await form(scheduled.formId)).version, 'Перенос старта', 'reserve');
+    expect(await candidateStatus(q, scheduled.candidateId)).toBe('reserve');
+    expect(await recipientsOf(q, scheduled.formId, 'cancelled')).toEqual(sorted(HR_CLERK, RECRUITER, ASSIGNEE, MANAGER, IT));
+    const [event] = await q(
+      `SELECT body FROM hiring_onboarding_events WHERE form_id = $1 AND kind = 'cancelled'`,
+      [scheduled.formId],
+    );
+    expect(event.body).toBe('Причина: Перенос старта. Кандидат → «Резерв»');
+  });
+
+  it('кандидат на доске: «Оффер»/«Принят» руками — 409 при флаге; уход с «Оффер» закрывает бланк той же транзакцией', async () => {
+    const candidateId = await addCandidate(q);
+    await expect(changeCandidateStatus(candidateId, 'offer')).rejects.toMatchObject({ status: 409 });
+    await expect(changeCandidateStatus(candidateId, 'accepted')).rejects.toMatchObject({ status: 409 });
+    expect(await candidateStatus(q, candidateId)).toBe('interview');
+
+    const { formId } = await startOffer(candidateId);
+    // Сбой записи бланка откатывает и правку кандидата.
+    await q(`ALTER TABLE hiring_onboarding_events ADD CONSTRAINT tmp_no_cancel CHECK (kind <> 'cancelled') NOT VALID`);
     try {
-      const { formId } = await create(await addCandidate(), '2026-12-21');
-      const [log] = await q(`SELECT count(*)::int AS n FROM hiring_onboarding_reminder_log WHERE form_id = $1`, [formId]);
-      expect(log.n).toBe(1);
-      expect(await runOnboardingReminders(new Date('2026-12-20T08:15:00Z'))).toBe(0);
+      await expect(changeCandidateStatus(candidateId, 'reserve')).rejects.toMatchObject({ code: '23514' });
     } finally {
-      vi.useRealTimers();
+      await q(`ALTER TABLE hiring_onboarding_events DROP CONSTRAINT tmp_no_cancel`);
+    }
+    expect(await candidateStatus(q, candidateId)).toBe('offer');
+    expect((await form(formId)).status).toBe('awaiting_manager');
+
+    const sent = await changeCandidateStatus(candidateId, 'reserve');
+    expect(sent.map(row => row.type)).toEqual(['hiring_onboarding_cancelled']);
+    expect(await candidateStatus(q, candidateId)).toBe('reserve');
+    expect(await form(formId)).toMatchObject({ status: 'cancelled', cancel_reason: 'Кандидат переведён в «Резерв»' });
+
+    // Флаг выключен — доска как раньше: «Оффер» ставится руками.
+    await q(`UPDATE system_settings SET value = 'false' WHERE key = 'hiring_onboarding_enabled'`);
+    try {
+      await changeCandidateStatus(candidateId, 'offer');
+      expect(await candidateStatus(q, candidateId)).toBe('offer');
+    } finally {
+      await q(`UPDATE system_settings SET value = 'true' WHERE key = 'hiring_onboarding_enabled'`);
     }
   });
 
-  it('кандидат ушёл с «Принят» — незавершённый бланк отменяется с оповещением; оформленный остаётся', async () => {
-    const candidateId = await addCandidate();
-    const { formId } = await create(candidateId);
-    const cancelled = await cancelOnboardingForCandidate(candidateId, userId(RECRUITER), 'Кандидат отказался', true);
-    expect(cancelled?.changed).toBe(true);
-    expect((await loadOnboardingForm(formId))!).toMatchObject({ status: 'cancelled', cancel_reason: 'Кандидат отказался' });
-    expect((await notificationsOf(MANAGER, 'hiring_onboarding_cancelled')).length).toBeGreaterThan(0);
-    expect(await cancelOnboardingForCandidate(candidateId, userId(RECRUITER), 'повтор', true)).toBeNull();
-    // После отмены можно завести новый бланк тому же кандидату.
-    expect((await create(candidateId)).changed).toBe(true);
+  it('удаление кандидата: живой бланк отменяется в той же транзакции', async () => {
+    const candidateId = await addCandidate(q);
+    const { formId } = await startOffer(candidateId);
+    await withTransaction(async (client) => {
+      await closeFormsBeforeCandidateDeleteTx(client, candidateId, userId(RECRUITER));
+      await client.query(`DELETE FROM hiring_candidates WHERE id = $1`, [candidateId]);
+    });
+    expect(await form(formId)).toMatchObject({ status: 'cancelled', candidate_id: null, cancel_reason: 'Кандидат удалён из заявки' });
+  });
 
-    const doneCandidate = await addCandidate();
-    const done = await create(doneCandidate);
-    await fillAndSubmit(done.formId);
-    await approveOnboardingForm(done.formId, actor(HR_HEAD), userId(HR_CLERK));
-    await completeOnboardingForm(done.formId, actor(HR_CLERK));
-    expect(await cancelOnboardingForCandidate(doneCandidate, userId(RECRUITER), 'поздно', true)).toBeNull();
-    // Кандидата удалили насовсем — бланк остаётся документом.
-    await q(`DELETE FROM hiring_candidates WHERE id = $1`, [doneCandidate]);
-    expect((await loadOnboardingForm(done.formId))!).toMatchObject({ status: 'completed', candidate_id: null });
+  it('параллельно «Принял оффер» и перевод кандидата в «Резерв» — «Резерв» только с закрытым бланком', async () => {
+    for (let i = 0; i < 4; i += 1) {
+      const { candidateId, formId } = await approvedForm(q);
+      const version = (await form(formId)).version;
+      const recruiter = await actorOf(RECRUITER);
+      await Promise.allSettled([
+        acceptOnboardingOffer(formId, recruiter, version, '2027-01-20'),
+        changeCandidateStatus(candidateId, 'reserve'),
+      ]);
+      expect(await candidateStatus(q, candidateId)).toBe('reserve');
+      expect((await form(formId)).status).toBe('cancelled');
+    }
+  });
+
+  it('руководитель бланка — сам согласующий: «Отправить» сразу даёт «Оффер согласован»; согласующего нет — 409', async () => {
+    const { formId } = await startOffer(await addCandidate(q), '2027-01-20', APPROVER);
+    await fillAndSubmit(formId, APPROVER);
+    expect(await form(formId)).toMatchObject({
+      status: 'approved', decided_by: userId(APPROVER), approver_user_id: userId(APPROVER),
+    });
+    expect(await eventKinds(q, formId)).toEqual(['created', 'submitted', 'approved']);
+    expect(await recipientsOf(q, formId, 'approved')).toEqual(sorted(RECRUITER, ASSIGNEE));
+
+    await q(`UPDATE system_settings SET value = '999999' WHERE key = 'hiring_onboarding_approver_employee_id'`);
+    try {
+      const other = (await startOffer(await addCandidate(q))).formId;
+      await expect(fillAndSubmit(other)).rejects.toMatchObject({ status: 409 });
+      expect((await form(other)).status).toBe('awaiting_manager');
+    } finally {
+      await q(`UPDATE system_settings SET value = '2063' WHERE key = 'hiring_onboarding_approver_employee_id'`);
+    }
   });
 });

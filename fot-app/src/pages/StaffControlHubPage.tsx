@@ -1,16 +1,17 @@
 import { lazy, useMemo, type FC } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Users, Briefcase, CalendarOff, ClipboardCheck, UserPlus, BedDouble, CircleMinus, FileSignature } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { Users, Briefcase, CalendarOff, ClipboardCheck, UserPlus, BedDouble, CircleMinus } from 'lucide-react';
 import { HubShell, type IHubTab } from '../components/hub/HubShell';
 import { useAuth } from '../contexts/AuthContext';
 import { hrProfileService } from '../services/hrProfileService';
+import { HIRING_ONBOARDING_PAGE } from '../utils/pageAccess';
 // Панель фильтров общая для вкладок раздела. Импорт здесь, а не в ленивых вкладках:
 // хаб грузится раньше любой из них, поэтому стили на месте при любом порядке открытия.
 import '../styles/FilterBar.css';
 
 const StaffControlPage = lazy(() => import('./StaffControlPage').then(m => ({ default: m.StaffControlPage })));
 const HiringRequestsBoard = lazy(() => import('../components/staff/hiring/HiringRequestsBoard').then(m => ({ default: m.HiringRequestsBoard })));
-const OnboardingBoard = lazy(() => import('../components/staff/onboarding/OnboardingBoard').then(m => ({ default: m.OnboardingBoard })));
 const WeekendsTab = lazy(() => import('../components/staff/weekends/WeekendsTab').then(m => ({ default: m.WeekendsTab })));
 const CorrectionsTab = lazy(() => import('../components/staff/corrections/CorrectionsTab').then(m => ({ default: m.CorrectionsTab })));
 const NewEmployeeTab = lazy(() => import('../components/staff/hr/NewEmployeeTab').then(m => ({ default: m.NewEmployeeTab })));
@@ -19,6 +20,7 @@ const DeductionsTab = lazy(() => import('../components/staff/deductions/Deductio
 
 export const StaffControlHubPage: FC = () => {
   const { isAdmin, canEditPage, canViewPage } = useAuth();
+  const [searchParams] = useSearchParams();
 
   // Вкладка «Новый сотрудник» требует оба права: создание идёт существующим
   // POST /api/employees (edit на /staff-control), профиль и сканы пишет HR API
@@ -49,17 +51,11 @@ export const StaffControlHubPage: FC = () => {
     {
       key: 'hiring',
       label: 'Заявки на поиск сотрудников',
-      accessPath: '/staff-control/hiring',
+      // Бланки заявок на приём (миграции 399, 401) — вид «Приём на работу» внутри вкладки, отдельной вкладки нет.
+      // Ключ бланков решает сервер (флаг + охват), админу он сам не открывается; только с ним — одни бланки.
+      accessPath: ['/staff-control/hiring', HIRING_ONBOARDING_PAGE],
       icon: Briefcase,
       render: () => <HiringRequestsBoard />,
-    },
-    {
-      // Бланки заявок на приём (миграция 399). Ключ решает сервер (флаг + охват), админу он не открывается сам.
-      key: 'onboarding',
-      label: 'Приём на работу',
-      accessPath: '/staff-control/onboarding',
-      icon: FileSignature,
-      render: () => <OnboardingBoard />,
     },
     {
       key: 'weekends',
@@ -98,7 +94,11 @@ export const StaffControlHubPage: FC = () => {
     },
   ], [newEmployeeTabAvailable]);
 
+  // ?form=<id> без состояния перехода (F5 на открытом бланке, скопированная ссылка) — бланк приёма во вкладке
+  // «Заявки на поиск»: открыть её, а не «Текущих сотрудников». Действует только при маунте хаба.
+  const defaultTab = searchParams.has('form') ? 'hiring' : 'roster';
+
   // persistInUrl={false}: StaffControlPage перезаписывает query string (dept/q/schedule)
   // и затирает ?tab=, что при URL-вкладках давало цикл навигации (Throttling navigation).
-  return <HubShell tabs={tabs} defaultTab="roster" persistInUrl={false} />;
+  return <HubShell tabs={tabs} defaultTab={defaultTab} persistInUrl={false} />;
 };

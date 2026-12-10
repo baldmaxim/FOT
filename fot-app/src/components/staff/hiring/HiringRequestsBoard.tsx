@@ -1,7 +1,10 @@
-import { useMemo, useState, type FC } from 'react';
+import { lazy, Suspense, useMemo, useState, type FC } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { Plus, Users2 } from 'lucide-react';
+import { useAuth } from '../../../contexts/AuthContext';
 import { hiringRequestService, stageMeta, type HiringStage } from '../../../services/hiringRequestService';
+import { HIRING_ONBOARDING_PAGE } from '../../../utils/pageAccess';
 import { HiringRequestCreateModal } from './HiringRequestCreateModal';
 import { HiringRequestPanel } from './HiringRequestPanel';
 import { RecruiterPoolModal } from './RecruiterPoolModal';
@@ -9,7 +12,18 @@ import { HiringAnalytics } from './HiringAnalytics';
 import { HiringDepartmentGroups } from './HiringDepartmentGroups';
 import styles from './hiring.module.css';
 
+const OnboardingBoard = lazy(() => import('../onboarding/OnboardingBoard').then(m => ({ default: m.OnboardingBoard })));
+
 export const HIRING_QK = ['hiring-requests'];
+
+const HIRING_PAGE = '/staff-control/hiring';
+
+type HiringView = 'board' | 'analytics' | 'onboarding';
+
+/** Состояние перехода: открыть вид «Приём на работу» (ссылка из уведомления, см. OnboardingRedirect). */
+export interface IHiringNavState {
+  hiringView?: 'onboarding';
+}
 
 const isArchived = (stage: HiringStage): boolean => stage === 'closed' || stage === 'cancelled';
 
@@ -18,26 +32,86 @@ interface IHiringRequestsBoardProps {
   padded?: boolean;
 }
 
+/**
+ * «Заявки на поиск сотрудников» и бланки заявок на приём (миграции 399, 401) — третьим видом «Приём на работу».
+ * Ключ бланков без ключа заявок (ИТ, кадровик-оформитель, руководитель бланка) — только бланки, заявки не грузятся.
+ */
 export const HiringRequestsBoard: FC<IHiringRequestsBoardProps> = ({ padded = false }) => {
+  const { canViewPage } = useAuth();
+  const canHiring = canViewPage(HIRING_PAGE);
+  const canOnboarding = canViewPage(HIRING_ONBOARDING_PAGE);
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  // Переход из уведомления: вид в состоянии перехода, бланк — ?form=.
+  const navWantsOnboarding = canOnboarding && (
+    (location.state as IHiringNavState | null)?.hiringView === 'onboarding' || searchParams.has('form')
+  );
+
   const [stageFilter, setStageFilter] = useState<HiringStage | 'all' | 'archive'>('all');
-  const [view, setView] = useState<'board' | 'analytics'>('board');
+  const [view, setView] = useState<HiringView>(() => (navWantsOnboarding ? 'onboarding' : 'board'));
   const [createOpen, setCreateOpen] = useState(false);
   const [poolOpen, setPoolOpen] = useState(false);
   const [openId, setOpenId] = useState<number | null>(null);
+
+  // Новый переход к бланку, когда доска уже открыта, — переключить вид (подстройка при смене location.key).
+  const [seenNavKey, setSeenNavKey] = useState(location.key);
+  if (location.key !== seenNavKey) {
+    setSeenNavKey(location.key);
+    if (navWantsOnboarding) setView('onboarding');
+  }
 
   const { data, isLoading } = useQuery({
     queryKey: HIRING_QK,
     queryFn: () => hiringRequestService.list(),
     staleTime: 20_000,
+    enabled: canHiring,
   });
   const requests = data?.data ?? [];
   const caps = data?.meta ?? { can_manage: false, is_recruiter: false, can_create: false, applicant_departments: [] };
-
   const counts = useMemo(() => {
     const c: Record<string, number> = {};
     for (const r of requests) c[r.stage] = (c[r.stage] ?? 0) + 1;
     return c;
   }, [requests]);
+
+  const wrapClass = `${styles.wrap}${padded ? ' ' + styles.padded : ''}`;
+
+  /** Уйти с бланков: открытый из уведомления ?form= не должен вернуть вид при следующем переходе. */
+  const selectView = (next: HiringView): void => {
+    setView(next);
+    if (next !== 'onboarding' && searchParams.has('form')) {
+      setSearchParams(prev => {
+        const params = new URLSearchParams(prev);
+        params.delete('form');
+        return params;
+      }, { replace: true });
+    }
+  };
+
+  const onboardingBoard = (
+    <Suspense fallback={<div className={styles.empty}>Загрузка…</div>}>
+      <OnboardingBoard />
+    </Suspense>
+  );
+
+  if (!canHiring) {
+    return <div className={wrapClass}>{onboardingBoard}</div>;
+  }
+
+  const showSwitch = caps.can_manage || canOnboarding;
+  const viewSwitch = showSwitch && (
+    <div className={styles.viewSwitch}>
+      <button type="button" className={view === 'board' ? styles.on : undefined} onClick={() => selectView('board')}>Доска</button>
+      {caps.can_manage && (
+        <button type="button" className={view === 'analytics' ? styles.on : undefined} onClick={() => selectView('analytics')}>Аналитика</button>
+      )}
+      {canOnboarding && (
+        <button type="button" className={view === 'onboarding' ? styles.on : undefined} onClick={() => selectView('onboarding')}>
+          Приём на работу
+        </button>
+      )}
+    </div>
+  );
 
   const open = requests.filter(r => r.stage !== 'closed' && r.stage !== 'rework' && r.stage !== 'cancelled').length;
   const closed = requests.filter(r => r.stage === 'closed').length;
@@ -57,28 +131,27 @@ export const HiringRequestsBoard: FC<IHiringRequestsBoardProps> = ({ padded = fa
 
   if (view === 'analytics') {
     return (
-      <div className={`${styles.wrap}${padded ? ' ' + styles.padded : ''}`}>
-        <div className={styles.toolbar}>
-          <div className={styles.viewSwitch}>
-            <button onClick={() => setView('board')}>Доска</button>
-            <button className={styles.on} onClick={() => setView('analytics')}>Аналитика</button>
-          </div>
-        </div>
+      <div className={wrapClass}>
+        <div className={styles.toolbar}>{viewSwitch}</div>
         <HiringAnalytics />
       </div>
     );
   }
 
+  if (view === 'onboarding' && canOnboarding) {
+    return (
+      <div className={wrapClass}>
+        <div className={styles.toolbar}>{viewSwitch}</div>
+        {onboardingBoard}
+      </div>
+    );
+  }
+
   return (
-    <div className={`${styles.wrap}${padded ? ' ' + styles.padded : ''}`}>
+    <div className={wrapClass}>
       <div className={styles.toolbar}>
         <div className={styles.toolbarLeft}>
-          {caps.can_manage && (
-            <div className={styles.viewSwitch}>
-              <button className={styles.on}>Доска</button>
-              <button onClick={() => setView('analytics')}>Аналитика</button>
-            </div>
-          )}
+          {viewSwitch}
           {caps.can_manage && (
             <button className={styles.btnGhost} onClick={() => setPoolOpen(true)}>
               <Users2 size={14} /> Команда подбора

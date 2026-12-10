@@ -5,14 +5,12 @@ import { useToast } from '../../../contexts/ToastContext';
 import { useOverlayDismiss } from '../../../hooks/useOverlayDismiss';
 import { hiringOnboardingService } from '../../../services/hiringOnboardingService';
 import { triggerBlobDownload } from '../../../utils/download';
-import { errorMessage, formatDateRu, missingItemNumbers } from './onboardingFormat';
-import { OnboardingConfirmModal } from './OnboardingConfirmModal';
+import { errorMessage, formatDateRu, formatOnboardingAt, missingItemNumbers } from './onboardingFormat';
+import { OnboardingActionModals } from './OnboardingActionModals';
 import { OnboardingEvents } from './OnboardingEvents';
 import { OnboardingFormActions, type OnboardingPanelModal } from './OnboardingFormActions';
 import { OnboardingFormFields } from './OnboardingFormFields';
-import { OnboardingManagerModal } from './OnboardingManagerModal';
-import { OnboardingResponsibleModal } from './OnboardingResponsibleModal';
-import { OnboardingReturnModal } from './OnboardingReturnModal';
+import { OnboardingStatusBanner } from './OnboardingStatusBanner';
 import { OnboardingStatusBadge } from './OnboardingStatusBadge';
 import { useOnboardingForm } from './useOnboardingForm';
 import ui from './onboarding.module.css';
@@ -99,20 +97,7 @@ export const OnboardingFormPanel: FC<IOnboardingFormPanelProps> = ({ formId, onC
                   </div>
                 </div>
               )}
-              {form.status === 'returned' && (
-                <div className={`${ui.banner} ${ui.bannerWarn}`}>
-                  <span className={ui.bannerTitle}>Возвращён на доработку{form.decided_by_name ? ` · ${form.decided_by_name}` : ''}</span>
-                  {form.return_comment
-                    ? <span className={ui.bannerText}>{form.return_comment}</span>
-                    : 'Исправьте бланк и отправьте снова.'}
-                </div>
-              )}
-              {form.status === 'cancelled' && (
-                <div className={ui.banner}>
-                  <span className={ui.bannerTitle}>Бланк отменён{form.cancelled_by_name ? ` · ${form.cancelled_by_name}` : ''}</span>
-                  {form.cancel_reason && <span className={ui.bannerText}>{form.cancel_reason}</span>}
-                </div>
-              )}
+              <OnboardingStatusBanner form={form} />
               {missing && missing.length > 0 && (
                 <div className={`${ui.banner} ${ui.bannerError}`} role="alert">
                   <span className={ui.bannerTitle}>Заполните пункты бланка</span>
@@ -122,9 +107,11 @@ export const OnboardingFormPanel: FC<IOnboardingFormPanelProps> = ({ formId, onC
 
               <dl className={styles.people}>
                 <div><dt>Руководитель</dt><dd>{form.manager_name ?? '—'}</dd></div>
-                <div><dt>Ответственный</dt><dd>{form.responsible_name ?? '—'}</dd></div>
+                <div><dt>Согласующий</dt><dd>{form.approver_name ?? form.current_approver_name ?? '—'}</dd></div>
+                <div><dt>Рекрутер</dt><dd>{form.created_by_name ?? '—'}</dd></div>
                 <div><dt>Отдел</dt><dd>{form.department_name ?? '—'}</dd></div>
-                <div><dt>Создал</dt><dd>{form.created_by_name ?? '—'}</dd></div>
+                <div><dt>Оформление</dt><dd>{form.onboarding_at ? formatOnboardingAt(form.onboarding_at) : '—'}</dd></div>
+                <div><dt>Кадровик</dt><dd>{form.responsible_name ?? '—'}</dd></div>
               </dl>
               {form.salary_hidden && <p className={ui.hint}>Зарплата (п. 11–12) вам не показывается.</p>}
 
@@ -144,6 +131,7 @@ export const OnboardingFormPanel: FC<IOnboardingFormPanelProps> = ({ formId, onC
           <footer className={styles.foot}>
             <OnboardingFormActions
               caps={form.caps}
+              status={form.status}
               dirty={dirty}
               busy={busy}
               downloading={downloading}
@@ -156,56 +144,7 @@ export const OnboardingFormPanel: FC<IOnboardingFormPanelProps> = ({ formId, onC
         )}
       </aside>
 
-      {form && modal === 'return' && (
-        <OnboardingReturnModal
-          employeeName={name}
-          onClose={() => setModal(null)}
-          onSubmit={comment => run(() => hiringOnboardingService.returnForm(form.id, comment), 'Бланк возвращён руководителю')}
-        />
-      )}
-      {form && (modal === 'approve' || modal === 'responsible') && (
-        <OnboardingResponsibleModal
-          mode={modal === 'approve' ? 'approve' : 'change'}
-          employeeName={name}
-          currentUserId={form.responsible_user_id}
-          onClose={() => setModal(null)}
-          onSubmit={userId => (modal === 'approve'
-            ? run(() => hiringOnboardingService.approve(form.id, userId), 'Бланк согласован')
-            : run(() => hiringOnboardingService.setResponsible(form.id, userId), 'Ответственный назначен'))}
-        />
-      )}
-      {form && modal === 'manager' && (
-        <OnboardingManagerModal
-          formId={form.id}
-          employeeName={name}
-          currentUserId={form.manager_user_id}
-          onClose={() => setModal(null)}
-          onSubmit={userId => run(() => hiringOnboardingService.changeManager(form.id, userId), 'Бланк передан новому руководителю')}
-        />
-      )}
-      {form && modal === 'complete' && (
-        <OnboardingConfirmModal
-          title="Сотрудник оформлен?"
-          subtitle={name}
-          text="Бланк закроется со статусом «Оформлен». Отменить это нельзя."
-          confirmLabel="Оформлен"
-          tone="primary"
-          onClose={() => setModal(null)}
-          onConfirm={() => run(() => hiringOnboardingService.complete(form.id), 'Отмечено: оформлен')}
-        />
-      )}
-      {form && modal === 'cancel' && (
-        <OnboardingConfirmModal
-          title="Отменить бланк?"
-          subtitle={name}
-          text="Бланк закроется со статусом «Отменён», участники получат уведомление."
-          confirmLabel="Отменить бланк"
-          tone="danger"
-          withReason
-          onClose={() => setModal(null)}
-          onConfirm={reason => run(() => hiringOnboardingService.cancel(form.id, reason), 'Бланк отменён')}
-        />
-      )}
+      {form && modal && <OnboardingActionModals form={form} modal={modal} onClose={() => setModal(null)} run={run} />}
     </>
   );
 };

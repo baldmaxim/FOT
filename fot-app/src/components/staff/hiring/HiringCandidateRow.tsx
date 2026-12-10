@@ -1,25 +1,16 @@
 import { useState, type FC } from 'react';
-import { Link } from 'react-router-dom';
 import {
   hiringRequestService, CANDIDATE_STATUS_META,
-  type CandidateStatus, type IHiringCandidate, type IHiringCandidateOnboardingForm,
+  type CandidateStatus, type IHiringCandidate,
 } from '../../../services/hiringRequestService';
 import { useToast } from '../../../contexts/ToastContext';
 import { useOverlayDismiss } from '../../../hooks/useOverlayDismiss';
 import { ApiError } from '../../../api/client';
-import { OnboardingStatusBadge } from '../onboarding/OnboardingStatusBadge';
+import { isLiveOnboardingForm, type ICandidateOnboarding } from './candidateOnboarding';
+import { HiringCandidateOnboarding } from './HiringCandidateOnboarding';
 import { Avatar, fmtDate } from './hiringUi';
-import { OfferAcceptedModal } from './OfferAcceptedModal';
+import { OfferApprovalModal } from './OfferApprovalModal';
 import styles from './hiring.module.css';
-
-/** Бланки приёма у кандидата (миграция 399). enabled=false — всё как до бланков. */
-export interface ICandidateOnboarding {
-  enabled: boolean;
-  /** Живой (не отменённый) бланк кандидата. */
-  form: IHiringCandidateOnboardingForm | null;
-  /** Есть вкладка «Приём на работу» — бейдж ведёт в бланк. */
-  canView: boolean;
-}
 
 interface IHiringCandidateRowProps {
   c: IHiringCandidate;
@@ -45,17 +36,25 @@ export const HiringCandidateRow: FC<IHiringCandidateRowProps> = ({ c, requestId,
   // (включая заместителя) и рекрутёр/HR.
 
   const status = c.applicant_approved ? { label: 'Кандидат выбран', color: 'var(--success)' } : CANDIDATE_STATUS_META[c.status];
-  const liveForm = onboarding.enabled ? onboarding.form : null;
-  // Уход со статуса «Принят» сервер отменяет только незавершённый бланк — оформленный остаётся.
-  const formWillBeCancelled = liveForm != null && liveForm.status !== 'completed' && liveForm.status !== 'cancelled';
+  const onboardingForm = onboarding.enabled ? onboarding.form : null;
+  const liveForm = isLiveOnboardingForm(onboardingForm) ? onboardingForm : null;
+  // Уход с «Оффер»/«Принят» сервер отменяет только незавершённый бланк; при оформленном статус не меняется (409).
+  const formWillBeCancelled = liveForm != null && liveForm.status !== 'completed';
   const approve = async (v: boolean) => { try { await hiringRequestService.approveCandidate(requestId, c.id, v); onChanged(); } catch (e) { onErr(e); } };
   const saveFb = async () => { try { await hiringRequestService.updateCandidate(requestId, c.id, { applicant_feedback: fbEdit ?? '' }); setFbEdit(null); onChanged(); } catch (e) { onErr(e); } };
   const changeStatus = async (s: CandidateStatus) => {
     if (s === c.status) return;
-    // «Принял оффер»: дата выхода и руководитель — бланк приёма уходит руководителю (статус ставит сервер).
-    if (s === 'accepted' && onboarding.enabled && !liveForm) { setOfferOpen(true); return; }
-    if (c.status === 'accepted' && s !== 'accepted' && formWillBeCancelled
-      && !window.confirm('Бланк приёма будет отменён. Сменить статус кандидата?')) return;
+    // При бланках «Оффер» и «Принят» ставят только шаги бланка: «Согласовать оффер» и «Принял оффер».
+    if (onboarding.enabled && s === 'offer') {
+      if (liveForm) toast.info('По кандидату уже идёт согласование оффера — бланк открывается из строки кандидата');
+      else setOfferOpen(true);
+      return;
+    }
+    if (onboarding.enabled && s === 'accepted') {
+      toast.info('«Принят» ставит «Принял оффер» в согласованном бланке приёма');
+      return;
+    }
+    if (formWillBeCancelled && !window.confirm('Бланк приёма будет отменён. Сменить статус кандидата?')) return;
     try { await hiringRequestService.updateCandidate(requestId, c.id, { status: s }); onChanged(); } catch (e) { onErr(e); }
   };
   const submitVerdict = async (verdict: 'invite' | 'reject', comment: string) => {
@@ -69,8 +68,6 @@ export const HiringCandidateRow: FC<IHiringCandidateRowProps> = ({ c, requestId,
     c.applicant_feedback ? `Заказчик: ${c.applicant_feedback}` : null,
     c.seeker_feedback ? `HR: ${c.seeker_feedback}` : null,
   ].filter(Boolean).join('\n') || undefined;
-
-  const showOnboardingLine = onboarding.enabled && c.status === 'accepted' && (liveForm != null || canWork);
 
   return (
     <div className={styles.cand}>
@@ -94,24 +91,14 @@ export const HiringCandidateRow: FC<IHiringCandidateRowProps> = ({ c, requestId,
         <span className={styles.cpill} style={{ color: status.color, background: c.applicant_approved ? 'var(--success-muted,rgba(34,197,94,.13))' : 'var(--surface-elevated)' }}>{c.applicant_approved ? '✓ ' : ''}{status.label}</span>
         {c.hh_resume_url && <a className={styles.hh} href={c.hh_resume_url} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()}>HH ↗</a>}
       </div>
-      {showOnboardingLine && (
-        <div className={styles.candOnboarding}>
-          {liveForm ? (
-            onboarding.canView ? (
-              <Link className={styles.candOnboardingLink} to={`/employee/onboarding?form=${liveForm.form_id}`} title="Открыть бланк приёма">
-                <OnboardingStatusBadge status={liveForm.status} prefix="Бланк: " />
-              </Link>
-            ) : (
-              <OnboardingStatusBadge status={liveForm.status} prefix="Бланк: " />
-            )
-          ) : (
-            <button type="button" className={`${styles.mini} ${styles.ok} ${styles.candOnboardingBtn}`} onClick={() => setOfferOpen(true)}>
-              Бланк приёма
-            </button>
-          )}
-          {liveForm && <span className={styles.candOnboardingDate}>выход {fmtDate(liveForm.start_date)}</span>}
-        </div>
-      )}
+      <HiringCandidateOnboarding
+        candidateName={c.full_name}
+        candidateStatus={c.status}
+        onboarding={onboarding}
+        canWork={canWork}
+        onStartOffer={() => setOfferOpen(true)}
+        onChanged={onChanged}
+      />
       {vModal && (
         <CandidateVerdictModal
           action={vModal}
@@ -121,9 +108,10 @@ export const HiringCandidateRow: FC<IHiringCandidateRowProps> = ({ c, requestId,
         />
       )}
       {offerOpen && (
-        <OfferAcceptedModal
+        <OfferApprovalModal
           candidateId={Number(c.id)}
           candidateName={c.full_name}
+          initialStartDate={onboardingForm && !liveForm ? onboardingForm.start_date : undefined}
           onClose={() => setOfferOpen(false)}
           onDone={onChanged}
         />

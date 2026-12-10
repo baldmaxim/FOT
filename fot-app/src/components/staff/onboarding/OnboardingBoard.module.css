@@ -9,11 +9,6 @@
   min-width: 0;
 }
 
-/* Отступы в ЛК (EmployeeLayout не пэддит контент). */
-.padded {
-  padding: 12px 12px calc(24px + env(safe-area-inset-bottom));
-}
-
 .toolbar {
   display: flex;
   flex-direction: column;
@@ -170,11 +165,14 @@
   color: var(--text-tertiary);
 }
 
-@media (min-width: 768px) {
-  .padded {
-    padding: 20px 24px 32px;
-  }
+/* Вторая строка ячейки: кадровик под временем оформления. */
+.cellSub {
+  display: block;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
 
+@media (min-width: 768px) {
   .toolbar {
     flex-direction: row;
     flex-wrap: wrap;

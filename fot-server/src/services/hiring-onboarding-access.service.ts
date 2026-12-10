@@ -1,14 +1,18 @@
 /**
- * Кто видит бланки заявки на приём на работу (миграция 399) и вкладку «Приём на работу».
+ * Кто видит бланки заявки на приём на работу (миграция 399) и вид «Приём на работу» во вкладке «Заявки на поиск
+ * сотрудников» (без ключа заявок — одни бланки).
  *
  * Всё под флагом system_settings.hiring_onboarding_enabled: выключен — бланков не видит никто, и админ тоже.
  * Охват:
  *  - full — админ, роль «Кадровый админ», работающий сотрудник отдела руководителя ОУП (должность по
- *    HR_HEAD_POSITION_REGEX): все бланки целиком;
- *  - it — галочка «Приём на работу» в назначениях (ИТ): все бланки без п. 11–12 (зарплата вырезается сервером);
- *  - participant — руководитель, ответственный кадровик или создатель хотя бы одного бланка: только свои бланки.
+ *    HR_HEAD_POSITION_REGEX), текущий согласующий (миграция 401): все бланки целиком;
+ *  - it — галочка «Приём на работу» в назначениях (ИТ): бланки с «Принял оффер» без п. 11–12 (вырезает сервер);
+ *  - participant — участник хотя бы одного бланка (руководитель, кадровик, согласующий, рекрутер — создатель или
+ *    назначенный на заявку): только свои бланки.
+ * Участник своего бланка видит его целиком и с зарплатой, даже если у него галочка ИТ.
  * Роль «Кадровая служба» сама по себе бланков не открывает.
  */
+import type { DbExecutor } from '../config/postgres.js';
 import { query, queryOne } from '../config/postgres.js';
 import type { AuthenticatedRequest } from '../types/index.js';
 import { HR_HEAD_POSITION_REGEX } from './hiring-access.service.js';
@@ -16,6 +20,8 @@ import { listStaffTabGrants } from './staff-tab-access.service.js';
 
 export const HIRING_ONBOARDING_PAGE = '/staff-control/onboarding';
 export const HIRING_ONBOARDING_FLAG_KEY = 'hiring_onboarding_enabled';
+/** Согласующий бланков: employees.id в system_settings (миграция 401, Чепиков П.В.). */
+export const HIRING_ONBOARDING_APPROVER_KEY = 'hiring_onboarding_approver_employee_id';
 
 export type OnboardingScope = 'full' | 'it' | 'participant';
 
@@ -47,7 +53,29 @@ export async function listHrDepartmentIds(): Promise<string[]> {
   return rows.map(row => row.id);
 }
 
-/** Руководитель ОУП (по должности, работающий): согласует, возвращает, назначает кадровика. */
+export interface IOnboardingApprover {
+  user_id: string;
+  employee_id: number;
+  full_name: string | null;
+}
+
+/**
+ * Текущий согласующий: сотрудник из настройки — работающий, с одобренной учёткой. Иначе null (бланк не отправить).
+ * Берётся на момент действия: замена в настройке сразу передаёт ему бланки «на согласовании».
+ */
+export async function loadOnboardingApprover(exec?: DbExecutor): Promise<IOnboardingApprover | null> {
+  const sql = `SELECT up.id::text AS user_id, e.id::int AS employee_id, COALESCE(e.full_name, up.full_name) AS full_name
+                 FROM system_settings s
+                 JOIN employees e ON e.id::text = btrim(s.value)
+                 JOIN user_profiles up ON up.employee_id = e.id AND up.is_approved = true
+                WHERE s.key = $1 AND e.employment_status = 'active' AND e.is_archived = false
+                ORDER BY up.id
+                LIMIT 1`;
+  if (exec) return (await exec.query<IOnboardingApprover>(sql, [HIRING_ONBOARDING_APPROVER_KEY])).rows[0] ?? null;
+  return queryOne<IOnboardingApprover>(sql, [HIRING_ONBOARDING_APPROVER_KEY]);
+}
+
+/** Руководитель ОУП (по должности, работающий): назначает кадровика, дату и время оформления. */
 export async function isHrHeadEmployee(employeeId: number | null | undefined): Promise<boolean> {
   if (!employeeId) return false;
   const row = await queryOne<{ ok: boolean }>(
@@ -61,19 +89,39 @@ export async function isHrHeadEmployee(employeeId: number | null | undefined): P
   return row?.ok === true;
 }
 
-/** Учётки руководителей ОУП: им уходит «бланк на согласование». */
-export async function listHrHeadUserIds(): Promise<string[]> {
-  const rows = await query<{ id: string }>(
-    `SELECT up.id::text AS id
-       FROM employees e
-       JOIN positions p ON p.id = e.position_id
-       JOIN user_profiles up ON up.employee_id = e.id AND up.is_approved = true
-      WHERE lower(p.name) ~ $1
-        AND e.employment_status = 'active' AND e.is_archived = false`,
-    [HR_HEAD_POSITION_REGEX],
-  );
+/** Учётки руководителей ОУП: им уходит «кандидат принял оффер — назначьте оформление». */
+export async function listHrHeadUserIds(exec?: DbExecutor): Promise<string[]> {
+  const sql = `SELECT up.id::text AS id
+                 FROM employees e
+                 JOIN positions p ON p.id = e.position_id
+                 JOIN user_profiles up ON up.employee_id = e.id AND up.is_approved = true
+                WHERE lower(p.name) ~ $1
+                  AND e.employment_status = 'active' AND e.is_archived = false`;
+  const rows = exec
+    ? (await exec.query<{ id: string }>(sql, [HR_HEAD_POSITION_REGEX])).rows
+    : await query<{ id: string }>(sql, [HR_HEAD_POSITION_REGEX]);
   return [...new Set(rows.map(row => row.id))];
 }
+
+/** Учётки ИТ с галочкой «Приём на работу» (работающие, с одобренным входом): им — дата и время оформления. */
+export async function listOnboardingItUserIds(exec: DbExecutor): Promise<string[]> {
+  const rows = (await exec.query<{ id: string }>(
+    `SELECT DISTINCT up.id::text AS id
+       FROM employee_staff_tab_access t
+       JOIN employees e ON e.id = t.employee_id AND e.employment_status = 'active' AND e.is_archived = false
+       JOIN user_profiles up ON up.employee_id = e.id AND up.is_approved = true
+      WHERE t.tab = 'onboarding'`,
+  )).rows;
+  return rows.map(row => row.id);
+}
+
+/** Участник бланка в SQL (алиас f): руководитель, кадровик, создатель, согласующий, назначенный на заявку рекрутер. */
+export const FORM_PARTY_SQL = (userParam: string, employeeParam: string): string => `(
+  f.manager_user_id = ${userParam}::uuid OR f.responsible_user_id = ${userParam}::uuid
+  OR f.created_by = ${userParam}::uuid OR f.approver_user_id = ${userParam}::uuid
+  OR (${employeeParam}::int IS NOT NULL AND EXISTS (
+        SELECT 1 FROM hiring_request_assignees pa
+         WHERE pa.request_id = f.request_id AND pa.is_active AND pa.employee_id = ${employeeParam}::int)))`;
 
 const isHrDepartmentMember = async (employeeId: number): Promise<boolean> => {
   const row = await queryOne<{ ok: boolean }>(
@@ -92,15 +140,17 @@ const isHrDepartmentMember = async (employeeId: number): Promise<boolean> => {
   return row?.ok === true;
 };
 
-const isFormParticipant = async (userId: string): Promise<boolean> => {
+const isFormParticipant = async (userId: string, employeeId: number | null | undefined): Promise<boolean> => {
   const row = await queryOne<{ ok: boolean }>(
-    `SELECT TRUE AS ok FROM hiring_onboarding_forms
-      WHERE manager_user_id = $1 OR responsible_user_id = $1 OR created_by = $1
-      LIMIT 1`,
-    [userId],
+    `SELECT TRUE AS ok FROM hiring_onboarding_forms f WHERE ${FORM_PARTY_SQL('$1', '$2')} LIMIT 1`,
+    [userId, employeeId ?? null],
   );
   return row?.ok === true;
 };
+
+const isCurrentApprover = async (employeeId: number): Promise<boolean> => (
+  (await loadOnboardingApprover())?.employee_id === employeeId
+);
 
 export interface IOnboardingViewer {
   userId: string;
@@ -113,8 +163,9 @@ export interface IOnboardingViewer {
 export async function resolveOnboardingScopeIgnoringFlag(viewer: IOnboardingViewer): Promise<OnboardingScope | null> {
   if (viewer.isAdmin || viewer.roleCode === 'hr_admin') return 'full';
   if (viewer.employeeId && await isHrDepartmentMember(viewer.employeeId)) return 'full';
+  if (viewer.employeeId && await isCurrentApprover(viewer.employeeId)) return 'full';
   if (!viewer.isAdmin && (await listStaffTabGrants(viewer.employeeId)).includes('onboarding')) return 'it';
-  if (await isFormParticipant(viewer.userId)) return 'participant';
+  if (await isFormParticipant(viewer.userId, viewer.employeeId)) return 'participant';
   return null;
 }
 
@@ -146,19 +197,29 @@ export interface IOnboardingFormParties {
   manager_user_id: string | null;
   responsible_user_id: string | null;
   created_by: string | null;
+  approver_user_id: string | null;
+  /** Работающие рекрутеры бланка: создатель и назначенные на заявку (FORM_SELECT_SQL). */
+  recruiter_user_ids: string[];
+  offer_accepted_at: string | null;
 }
 
-/** Участник конкретного бланка: видит его целиком, и с зарплатой (руководитель её и заполняет). */
+/** Участник конкретного бланка: видит его целиком, и с зарплатой (руководитель её заполняет, согласующий согласует). */
 export const isFormParty = (userId: string, form: IOnboardingFormParties): boolean => (
   form.manager_user_id === userId || form.responsible_user_id === userId || form.created_by === userId
+  || form.approver_user_id === userId || form.recruiter_user_ids.includes(userId)
 );
 
-/** Видит ли бланк: full и it — любые, participant — только свои. */
+/**
+ * Видит ли бланк: full — любые; участник — свои; ИТ — с «Принял оффер» (раньше кандидат может отказаться, а
+ * отмену уже назначенного оформления ИТ увидят). Одно правило для списка, карточки, Word и действий.
+ */
 export const canViewOnboardingForm = (
   scope: OnboardingScope | null,
   userId: string,
   form: IOnboardingFormParties,
-): boolean => scope === 'full' || scope === 'it' || (scope != null && isFormParty(userId, form));
+): boolean => scope === 'full'
+  || (scope != null && isFormParty(userId, form))
+  || (scope === 'it' && form.offer_accepted_at != null);
 
 /** Видит ли п. 11–12 (зарплата): ИТ — нет, кроме своих бланков. */
 export const canSeeOnboardingSalary = (

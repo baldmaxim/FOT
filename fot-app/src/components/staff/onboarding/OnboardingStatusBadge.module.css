@@ -31,9 +31,26 @@
   background: var(--error-muted);
 }
 
+.badge[data-status='rejected'] {
+  color: var(--error);
+  background: var(--bg-tertiary);
+  border-style: dashed;
+}
+
 .badge[data-status='approved'] {
   color: var(--purple);
   background: color-mix(in srgb, var(--purple) 12%, transparent);
+}
+
+.badge[data-status='offer_accepted'] {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+}
+
+.badge[data-status='scheduled'] {
+  color: var(--success);
+  background: transparent;
+  border-style: dashed;
 }
 
 .badge[data-status='completed'] {

@@ -28,7 +28,8 @@ export interface ITelegramStatus {
 
 /**
  * Кнопку показываем тем, кому бот что-то шлёт: руководитель/заместитель отдела, личный руководитель, ответственный
- * за выходные или за табель, рекрутер пула, отдел кадров, адресат «ничьих» заявлений, админ, кадровый админ.
+ * за выходные или за табель, рекрутер пула, отдел кадров, адресат «ничьих» заявлений, согласующий бланков приёма,
+ * ИТ с галочкой «Приём на работу», админ, кадровый админ.
  * Рабочим и подрядчикам кнопка ни к чему.
  */
 export async function isTelegramEligible(req: AuthenticatedRequest): Promise<boolean> {
@@ -38,8 +39,9 @@ export async function isTelegramEligible(req: AuthenticatedRequest): Promise<boo
     `SELECT (
         EXISTS (SELECT 1 FROM timesheet_responsibles tr WHERE tr.user_id = $1::uuid AND tr.is_active)
         OR EXISTS (SELECT 1 FROM hiring_onboarding_forms f
-                    WHERE (f.manager_user_id = $1::uuid OR f.responsible_user_id = $1::uuid)
-                      AND f.status NOT IN ('completed', 'cancelled'))
+                    WHERE (f.manager_user_id = $1::uuid OR f.responsible_user_id = $1::uuid
+                           OR f.approver_user_id = $1::uuid)
+                      AND f.status NOT IN ('completed', 'cancelled', 'rejected'))
         OR ($2::bigint IS NOT NULL AND (
           EXISTS (SELECT 1 FROM employee_department_access eda
                    WHERE eda.employee_id = $2 AND eda.is_active AND eda.source <> 'sigur_sync')
@@ -58,6 +60,10 @@ export async function isTelegramEligible(req: AuthenticatedRequest): Promise<boo
                        FROM system_settings s,
                             unnest(string_to_array(s.value, ',')) AS v(id)
                       WHERE s.key = 'leave_unowned_notify_employee_ids' AND btrim(v.id) = $2::text)
+          -- Бланки приёма (миграция 401): согласующий и ИТ с галочкой (им — дата и время оформления).
+          OR EXISTS (SELECT 1 FROM system_settings s
+                      WHERE s.key = 'hiring_onboarding_approver_employee_id' AND btrim(s.value) = $2::text)
+          OR EXISTS (SELECT 1 FROM employee_staff_tab_access t WHERE t.employee_id = $2 AND t.tab = 'onboarding')
         ))
       ) AS eligible`,
     [req.user.id, employeeId ?? null, HR_HEAD_POSITION_REGEX],

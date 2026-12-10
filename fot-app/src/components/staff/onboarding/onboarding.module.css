@@ -33,6 +33,13 @@
   color: var(--error);
 }
 
+/* Два поля в строку (дата + время): на 360px — по ~150px, нативные date/time помещаются. */
+.fieldRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
 /* Нативные date/time и textarea: свои крестики у них не нужны (не текстовые поля / многострочный ввод). */
 .nativeInput,
 .textarea {

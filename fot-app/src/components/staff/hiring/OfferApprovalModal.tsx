@@ -7,23 +7,25 @@ import { OnboardingModal } from '../onboarding/OnboardingModal';
 import { conflictFormIdOf, errorMessage, startDateBounds, validateStartDate } from '../onboarding/onboardingFormat';
 import ui from '../onboarding/onboarding.module.css';
 
-interface IOfferAcceptedModalProps {
+interface IOfferApprovalModalProps {
   candidateId: number;
   candidateName: string;
+  /** Дата выхода прошлого закрытого бланка («Оффер — переоформить»). */
+  initialStartDate?: string;
   onClose: () => void;
-  /** Заявку перечитать: кандидат стал «Принят», у него появился бланк. */
+  /** Заявку перечитать: кандидат стал «Оффер», у него появился бланк. */
   onDone: () => void;
 }
 
 /**
- * «Принял оффер» (миграция 399): дата выхода и руководитель → кандидат «Принят», бланк приёма уходит руководителю
- * на заполнение — одной операцией на сервере.
+ * «Согласовать оффер» (миграция 401) — до предложения кандидату: желаемая дата выхода и ответственный руководитель →
+ * кандидат «Оффер», бланк приёма уходит руководителю на заполнение и дальше на согласование — одной операцией.
  */
-export const OfferAcceptedModal: FC<IOfferAcceptedModalProps> = ({ candidateId, candidateName, onClose, onDone }) => {
+export const OfferApprovalModal: FC<IOfferApprovalModalProps> = ({ candidateId, candidateName, initialStartDate = '', onClose, onDone }) => {
   const toast = useToast();
   const { refreshProfile } = useAuth();
   const [bounds] = useState(startDateBounds);
-  const [startDate, setStartDate] = useState('');
+  const [startDate, setStartDate] = useState(initialStartDate);
   const [manager, setManager] = useState<IOnboardingManagerOption | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -62,7 +64,7 @@ export const OfferAcceptedModal: FC<IOfferAcceptedModalProps> = ({ candidateId, 
 
   return (
     <OnboardingModal
-      title="Кандидат принял оффер"
+      title="Согласовать оффер"
       subtitle={candidateName}
       onClose={onClose}
       busy={busy}
@@ -76,10 +78,11 @@ export const OfferAcceptedModal: FC<IOfferAcceptedModalProps> = ({ candidateId, 
       )}
     >
       <p className={ui.hint}>
-        Кандидат станет «Принят», а руководитель получит бланк заявки на приём на заполнение.
+        Кандидат станет «Оффер». Руководитель заполнит бланк заявки на приём и отправит на согласование; итог придёт
+        вам и руководителю. Если по кандидату уже был бланк, новый заполнится его данными.
       </p>
       <label className={ui.field}>
-        <span className={ui.label}>Дата выхода на работу <span className={ui.req}>*</span></span>
+        <span className={ui.label}>Желаемая дата выхода <span className={ui.req}>*</span></span>
         <input
           type="date"
           className={ui.nativeInput}

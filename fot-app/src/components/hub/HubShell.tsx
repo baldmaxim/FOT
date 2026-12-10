@@ -1,5 +1,5 @@
 import { Suspense, useEffect, useMemo, useState, type FC, type ReactNode } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import styles from './HubShell.module.css';
 
@@ -10,6 +10,14 @@ export interface IHubTab {
   accessPath: string | string[];
   icon?: FC<{ size?: number }>;
   render: () => ReactNode;
+}
+
+/**
+ * Состояние перехода: какую вкладку открыть (ссылка из уведомления). Для хабов с persistInUrl={false}: у них вкладка
+ * не в URL, а переход на ту же страницу хаб не перемонтирует — вкладку выбирает каждый новый переход (location.key).
+ */
+export interface IHubNavState {
+  hubTab?: string;
 }
 
 interface IHubShellProps {
@@ -27,6 +35,8 @@ interface IHubShellProps {
 export const HubShell: FC<IHubShellProps> = ({ tabs, defaultTab, persistInUrl = true }) => {
   const { canViewPage } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
+  const navTab = (location.state as IHubNavState | null)?.hubTab ?? null;
 
   const visibleTabs = useMemo(
     () => tabs.filter(tab => (
@@ -43,12 +53,20 @@ export const HubShell: FC<IHubShellProps> = ({ tabs, defaultTab, persistInUrl = 
     ? defaultTab
     : visibleTabs[0]?.key;
 
-  // Локальное состояние вкладки (для persistInUrl=false). Seed из `?tab=` один
+  // Локальное состояние вкладки (для persistInUrl=false). Seed из состояния перехода или `?tab=` один
   // раз при маунте — только если запрошенная вкладка доступна по правам.
   const [localTab, setLocalTab] = useState<string | undefined>(() => {
-    const req = searchParams.get('tab');
+    const req = navTab ?? searchParams.get('tab');
     return visibleTabs.some(tab => tab.key === req) ? (req as string) : fallbackTab;
   });
+
+  // Новый переход с вкладкой в состоянии (клик по уведомлению, когда хаб уже открыт) — переключить. Подстройка
+  // состояния при смене location.key, без эффекта; переходы без hubTab (фильтры вкладки в URL) вкладку не трогают.
+  const [seenNavKey, setSeenNavKey] = useState(location.key);
+  if (!persistInUrl && location.key !== seenNavKey) {
+    setSeenNavKey(location.key);
+    if (navTab && visibleTabs.some(tab => tab.key === navTab)) setLocalTab(navTab);
+  }
 
   const requestedTab = persistInUrl ? searchParams.get('tab') : (localTab ?? null);
   const activeTab = visibleTabs.some(tab => tab.key === requestedTab)

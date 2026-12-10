@@ -6,42 +6,43 @@ import { ClearableInput } from '../../ui/ClearableInput';
 import {
   hiringOnboardingService,
   ONBOARDING_ACTIVE_STATUSES,
+  ONBOARDING_CLOSED_STATUSES,
   type IOnboardingForm,
 } from '../../../services/hiringOnboardingService';
 import { createFioMatcher, includesText, withFioFallback } from '../../../utils/fioSearch';
-import { formatDateRu, ONBOARDING_LIST_QK } from './onboardingFormat';
+import { formatDateRu, formatOnboardingAt, ONBOARDING_LIST_QK } from './onboardingFormat';
 import { OnboardingFormPanel } from './OnboardingFormPanel';
 import { OnboardingStatusBadge } from './OnboardingStatusBadge';
 import ui from './onboarding.module.css';
 import styles from './OnboardingBoard.module.css';
 
-type BoardFilter = 'active' | 'completed' | 'cancelled' | 'all';
+type BoardFilter = 'active' | 'completed' | 'closed' | 'all';
 
 const FILTERS: ReadonlyArray<{ key: BoardFilter; label: string }> = [
   { key: 'active', label: 'Активные' },
   { key: 'completed', label: 'Оформлены' },
-  { key: 'cancelled', label: 'Отменены' },
+  { key: 'closed', label: 'Закрыты' },
   { key: 'all', label: 'Все' },
 ];
 
 const matchesFilter = (form: IOnboardingForm, filter: BoardFilter): boolean => {
   if (filter === 'all') return true;
   if (filter === 'active') return ONBOARDING_ACTIVE_STATUSES.includes(form.status);
+  if (filter === 'closed') return ONBOARDING_CLOSED_STATUSES.includes(form.status);
   return form.status === filter;
 };
 
-/** Действие за мной: заполнить, решить, оформить. */
+/** Действие за мной: заполнить, решить, отметить ответ кандидата, назначить оформление, оформить. */
 const needsMyAction = (form: IOnboardingForm): boolean => (
-  form.caps.can_submit || form.caps.can_decide || form.caps.can_complete
+  form.caps.can_submit || form.caps.can_decide || form.caps.can_answer_offer || form.caps.can_complete
+  || (form.caps.can_schedule && form.status === 'offer_accepted')
 );
 
-interface IOnboardingBoardProps {
-  /** Внешние отступы — для ЛК (EmployeeLayout не пэддит контент). */
-  padded?: boolean;
-}
-
-/** «Приём на работу»: бланки заявок на приём (миграция 399). ?form=<id> открывает бланк сразу (из уведомлений). */
-export const OnboardingBoard: FC<IOnboardingBoardProps> = ({ padded = false }) => {
+/**
+ * «Приём на работу»: бланки заявок на приём (миграции 399, 401) — вид во вкладке «Заявки на поиск сотрудников».
+ * ?form=<id> открывает бланк сразу (из уведомлений, через OnboardingRedirect).
+ */
+export const OnboardingBoard: FC = () => {
   const [filter, setFilter] = useState<BoardFilter>('active');
   const [search, setSearch] = useState('');
   const [openId, setOpenId] = useState<number | null>(null);
@@ -59,11 +60,11 @@ export const OnboardingBoard: FC<IOnboardingBoardProps> = ({ padded = false }) =
   const forms = useMemo(() => listQuery.data?.data ?? [], [listQuery.data]);
 
   const counts = useMemo(() => {
-    const result: Record<BoardFilter, number> = { active: 0, completed: 0, cancelled: 0, all: forms.length };
+    const result: Record<BoardFilter, number> = { active: 0, completed: 0, closed: 0, all: forms.length };
     for (const form of forms) {
       if (ONBOARDING_ACTIVE_STATUSES.includes(form.status)) result.active += 1;
       else if (form.status === 'completed') result.completed += 1;
-      else if (form.status === 'cancelled') result.cancelled += 1;
+      else if (ONBOARDING_CLOSED_STATUSES.includes(form.status)) result.closed += 1;
     }
     return result;
   }, [forms]);
@@ -92,7 +93,7 @@ export const OnboardingBoard: FC<IOnboardingBoardProps> = ({ padded = false }) =
   const status = listQuery.error instanceof ApiError ? listQuery.error.status : null;
 
   return (
-    <div className={`${styles.wrap} ${padded ? styles.padded : ''}`}>
+    <div className={styles.wrap}>
       <div className={styles.toolbar}>
         <div className={styles.chips} role="tablist" aria-label="Статус бланков">
           {FILTERS.map(item => (
@@ -134,7 +135,7 @@ export const OnboardingBoard: FC<IOnboardingBoardProps> = ({ padded = false }) =
             <span>Отдел</span>
             <span>Выход</span>
             <span>Руководитель</span>
-            <span>Ответственный</span>
+            <span>Оформление</span>
             <span>Статус</span>
           </div>
           {visible.map(form => (
@@ -149,7 +150,10 @@ export const OnboardingBoard: FC<IOnboardingBoardProps> = ({ padded = false }) =
               <span className={styles.cell} data-caption="Отдел">{form.department_name ?? '—'}</span>
               <span className={styles.cell} data-caption="Выход">{formatDateRu(form.start_date)}</span>
               <span className={styles.cell} data-caption="Руководитель">{form.manager_name ?? '—'}</span>
-              <span className={styles.cell} data-caption="Ответственный">{form.responsible_name ?? '—'}</span>
+              <span className={styles.cell} data-caption="Оформление">
+                {form.onboarding_at ? formatOnboardingAt(form.onboarding_at) : '—'}
+                {form.onboarding_at && form.responsible_name && <span className={styles.cellSub}>{form.responsible_name}</span>}
+              </span>
               <span className={styles.cellStatus}><OnboardingStatusBadge status={form.status} /></span>
             </button>
           ))}

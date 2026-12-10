@@ -1,13 +1,16 @@
 import { useState, type FC } from 'react';
 import { FileDown, MoreHorizontal } from 'lucide-react';
-import type { IOnboardingCaps } from '../../../services/hiringOnboardingService';
+import type { IOnboardingCaps, OnboardingStatus } from '../../../services/hiringOnboardingService';
 import ui from './onboarding.module.css';
 import styles from './OnboardingFormPanel.module.css';
 
-export type OnboardingPanelModal = 'return' | 'approve' | 'responsible' | 'complete' | 'cancel' | 'manager';
+export type OnboardingPanelModal =
+  | 'return' | 'reject' | 'approve' | 'offer_accepted' | 'offer_declined' | 'start_date' | 'schedule'
+  | 'complete' | 'cancel' | 'manager';
 
 interface IOnboardingFormActionsProps {
   caps: IOnboardingCaps;
+  status: OnboardingStatus;
   dirty: boolean;
   busy: boolean;
   downloading: boolean;
@@ -17,9 +20,10 @@ interface IOnboardingFormActionsProps {
   onDownload: () => void;
 }
 
-/** Кнопки бланка по правам (caps) — их считает сервер. */
+/** Кнопки бланка по правам (caps) — их считает сервер. Главное действие шага — справа, цветом. */
 export const OnboardingFormActions: FC<IOnboardingFormActionsProps> = ({
   caps,
+  status,
   dirty,
   busy,
   downloading,
@@ -29,7 +33,11 @@ export const OnboardingFormActions: FC<IOnboardingFormActionsProps> = ({
   onDownload,
 }) => {
   const [moreOpen, setMoreOpen] = useState(false);
-  const hasMain = caps.can_edit || caps.can_submit || caps.can_decide || caps.can_complete;
+  // Назначить оформление — главное действие шага; перенос назначенного — второстепенное.
+  const scheduleMain = caps.can_schedule && status === 'offer_accepted';
+  const rescheduleMore = caps.can_schedule && status === 'scheduled';
+  const hasMain = caps.can_edit || caps.can_submit || caps.can_decide || caps.can_answer_offer || scheduleMain
+    || caps.can_complete;
   // На телефоне второстепенные кнопки — под «Ещё», чтобы подвал не съедал экран; с 768px видны всегда.
   const collapsible = hasMain;
   return (
@@ -48,13 +56,31 @@ export const OnboardingFormActions: FC<IOnboardingFormActionsProps> = ({
           )}
           {caps.can_decide && (
             <>
-              <button type="button" className={`${ui.btn} ${ui.btnDanger}`} onClick={() => onOpen('return')} disabled={busy}>
+              <button type="button" className={`${ui.btn} ${ui.btnDanger}`} onClick={() => onOpen('reject')} disabled={busy}>
+                Не согласовать
+              </button>
+              <button type="button" className={ui.btn} onClick={() => onOpen('return')} disabled={busy}>
                 Вернуть на доработку
               </button>
               <button type="button" className={`${ui.btn} ${ui.btnPrimary}`} onClick={() => onOpen('approve')} disabled={busy}>
                 Согласовать
               </button>
             </>
+          )}
+          {caps.can_answer_offer && (
+            <>
+              <button type="button" className={`${ui.btn} ${ui.btnDanger}`} onClick={() => onOpen('offer_declined')} disabled={busy}>
+                Отказался
+              </button>
+              <button type="button" className={`${ui.btn} ${ui.btnPrimary}`} onClick={() => onOpen('offer_accepted')} disabled={busy}>
+                Принял оффер
+              </button>
+            </>
+          )}
+          {scheduleMain && (
+            <button type="button" className={`${ui.btn} ${ui.btnPrimary}`} onClick={() => onOpen('schedule')} disabled={busy}>
+              Назначить оформление
+            </button>
           )}
           {caps.can_complete && (
             <button type="button" className={`${ui.btn} ${ui.btnSuccess}`} onClick={() => onOpen('complete')} disabled={busy}>
@@ -75,9 +101,14 @@ export const OnboardingFormActions: FC<IOnboardingFormActionsProps> = ({
         </div>
       )}
       <div className={`${styles.actionsMore} ${collapsible && !moreOpen ? styles.actionsMoreCollapsed : ''}`}>
-        {caps.can_set_responsible && (
-          <button type="button" className={`${ui.btn} ${ui.btnGhost}`} onClick={() => onOpen('responsible')} disabled={busy}>
-            Сменить ответственного
+        {rescheduleMore && (
+          <button type="button" className={`${ui.btn} ${ui.btnGhost}`} onClick={() => onOpen('schedule')} disabled={busy}>
+            Перенести оформление
+          </button>
+        )}
+        {caps.can_change_start_date && (
+          <button type="button" className={`${ui.btn} ${ui.btnGhost}`} onClick={() => onOpen('start_date')} disabled={busy}>
+            Изменить дату выхода
           </button>
         )}
         {caps.can_change_manager && (

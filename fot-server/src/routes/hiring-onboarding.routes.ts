@@ -15,7 +15,7 @@ router.use(c.requireEnabled);
 // Вкладка: флаг + охват (отдел кадров, кадровый админ, админ, галочка ИТ, участник бланка). Права действий — в контроллере.
 const guard = requirePageAccess('/staff-control/onboarding', 'view');
 
-// «Принял оффер» и выбор руководителя ставит рекрутер заявки — вкладки бланков у него может не быть: достаточно
+// «Согласовать оффер» и выбор руководителя — рекрутер заявки: вкладки бланков у него может не быть, достаточно
 // доски заявок (как у всех её действий), тонкие права — по заявке в контроллере. Смену руководителя из карточки
 // бланка ведут с вкладки бланков.
 const offerGuard = requireAnyPageAccess(['/staff-control/hiring', '/staff-control/onboarding'], 'view');
@@ -28,9 +28,16 @@ router.get('/:id', guard, c.getById);
 router.get('/:id/docx', guard, c.downloadDocx);
 router.patch('/:id', guard, c.saveDraft);
 router.post('/:id/submit', guard, c.submit);
-router.post('/:id/return', guard, c.returnForm);
+// Решение согласующего (миграция 401).
 router.post('/:id/approve', guard, c.approve);
-router.patch('/:id/responsible', guard, c.setResponsible);
+router.post('/:id/return', guard, c.returnForm);
+router.post('/:id/reject', guard, c.reject);
+// Ответ кандидата и дата выхода — рекрутер заявки.
+router.post('/:id/offer-accepted', guard, c.offerAccepted);
+router.post('/:id/offer-declined', guard, c.offerDeclined);
+router.patch('/:id/start-date', guard, c.changeStartDate);
+// Оформление — руководитель ОУП.
+router.post('/:id/schedule', guard, c.schedule);
 router.post('/:id/complete', guard, c.complete);
 router.post('/:id/cancel', guard, c.cancel);
 router.patch('/:id/manager', guard, c.changeManager);
