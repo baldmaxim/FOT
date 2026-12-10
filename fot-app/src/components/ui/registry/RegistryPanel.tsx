@@ -4,7 +4,9 @@ import { Download, UserPlus, type LucideIcon } from 'lucide-react';
 import { useColumnWidths } from '../../../hooks/useColumnWidths';
 import { useSessionState } from '../../../hooks/useSessionState';
 import { useSnapshotExport } from '../../../hooks/useSnapshotExport';
-import { DISMISSED_FILTER_DEFAULT, filterByDismissed, type IDismissedFilter } from '../../../utils/dismissedFilter';
+import {
+  DELETED_FILTER_DEFAULT, DISMISSED_FILTER_DEFAULT, filterRegistryRows, type IDismissedFilter,
+} from '../../../utils/dismissedFilter';
 import { searchRowsByFio } from '../../../utils/fioSearch';
 import {
   applyTableView, matchesNameSearch, parseTableView, type IRegistryColumn, type ITableExportSnapshot, type ITableView,
@@ -18,23 +20,31 @@ const DEFAULT_VIEW: ITableView = { sort: 'full_name', dir: 'asc', filters: {} };
 
 /**
  * Что переживает уход в карточку сотрудника (viewKey): сортировка, фильтры столбцов, поиск, галочки «Уволенные» и
- * «Только уволенные».
+ * «Только уволенные», «Удалённые» и «Только удалённые».
  */
 interface IRegistryPanelState {
   view: ITableView;
   search: string;
   showDismissed: boolean;
   onlyDismissed: boolean;
+  showDeleted: boolean;
+  onlyDeleted: boolean;
 }
 
-/** Сохранённое до «Только уволенные» (08.12.2026) — без onlyDismissed: читается как «не только уволенные». */
+/**
+ * Сохранённое до «Только уволенные» (08.12.2026) — без onlyDismissed: читается как «не только уволенные»; до
+ * «Удалённых» (миграция 402) — без их галочек: удалённые показаны.
+ */
 const parsePanelState = (raw: unknown): IRegistryPanelState | null => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const { view, search, showDismissed, onlyDismissed = false } = raw as Record<string, unknown>;
+  const {
+    view, search, showDismissed, onlyDismissed = false,
+    showDeleted = DELETED_FILTER_DEFAULT.show, onlyDeleted = DELETED_FILTER_DEFAULT.only,
+  } = raw as Record<string, unknown>;
   const parsedView = parseTableView(view);
   if (!parsedView || typeof search !== 'string' || typeof showDismissed !== 'boolean') return null;
-  if (typeof onlyDismissed !== 'boolean') return null;
-  return { view: parsedView, search, showDismissed, onlyDismissed };
+  if (typeof onlyDismissed !== 'boolean' || typeof showDeleted !== 'boolean' || typeof onlyDeleted !== 'boolean') return null;
+  return { view: parsedView, search, showDismissed, onlyDismissed, showDeleted, onlyDeleted };
 };
 
 /** Итог видимых строк: текст в строке «Итого» таблицы и значения той же строки в xlsx (ключ — столбец). */
@@ -64,7 +74,8 @@ export interface IRegistryMonths {
 interface IRegistryPanelProps<Row, Snapshot = ITableExportSnapshot>
   extends Omit<
     IRegistryTableProps<Row>,
-    'rows' | 'visibleRows' | 'view' | 'onViewChange' | 'loading' | 'footer' | 'columnWidths' | 'onColumnWidth' | 'dismissedFilter'
+    | 'rows' | 'visibleRows' | 'view' | 'onViewChange' | 'loading' | 'footer' | 'columnWidths' | 'onColumnWidth'
+    | 'dismissedFilter' | 'deletedFilter'
   > {
   /** undefined — ещё не загружены. */
   rows: Row[] | undefined;
@@ -104,6 +115,11 @@ interface IRegistryPanelProps<Row, Snapshot = ITableExportSnapshot>
    */
   isDismissed?: (row: Row) => boolean;
   /**
+   * Передан — там же «Удалённые» (по умолчанию показаны, зачёркнутыми) и «Только удалённые»: удалена ли доплата или
+   * удержание строки (миграция 402). От «Уволенных» не зависит.
+   */
+  isDeleted?: (row: Row) => boolean;
+  /**
    * Передан — сортировка, фильтры столбцов, поиск и «Уволенные» хранятся в sessionStorage по этому ключу (у каждой
    * учётки свои, при выходе стираются): переживают уход в карточку сотрудника и пересоздание таблицы («Проживание»).
    */
@@ -118,7 +134,8 @@ interface IRegistryPanelProps<Row, Snapshot = ITableExportSnapshot>
 export const RegistryPanel = <Row, Snapshot = ITableExportSnapshot>({
   rows, isLoading, isError, onRetry, searchText, fioSearch = false, searchPlaceholder = 'Поиск по ФИО...', buildExport, sendExport, onAdd,
   addLabel = 'Добавить сотрудника',
-  initialView = DEFAULT_VIEW, months, totals, toolbarAction, searchAside, columnWidthsKey, isDismissed, viewKey, ...tableProps
+  initialView = DEFAULT_VIEW, months, totals, toolbarAction, searchAside, columnWidthsKey, isDismissed, isDeleted, viewKey,
+  ...tableProps
 }: IRegistryPanelProps<Row, Snapshot>): ReactElement => {
   const { columns } = tableProps;
   const { widths: columnWidths, setWidth: setColumnWidth } = useColumnWidths(columnWidthsKey);
@@ -126,26 +143,35 @@ export const RegistryPanel = <Row, Snapshot = ITableExportSnapshot>({
     viewKey ? `registry-view:${viewKey}` : null,
     () => ({
       view: initialView, search: '', showDismissed: DISMISSED_FILTER_DEFAULT.show, onlyDismissed: DISMISSED_FILTER_DEFAULT.only,
+      showDeleted: DELETED_FILTER_DEFAULT.show, onlyDeleted: DELETED_FILTER_DEFAULT.only,
     }),
     { parse: parsePanelState },
   );
-  const { view, search, showDismissed, onlyDismissed } = panelState;
+  const { view, search, showDismissed, onlyDismissed, showDeleted, onlyDeleted } = panelState;
   const setSearch = useCallback((next: string) => setPanelState(prev => ({ ...prev, search: next })), [setPanelState]);
   const setView = useCallback((next: ITableView) => setPanelState(prev => ({ ...prev, view: next })), [setPanelState]);
   const setDismissedFilter = useCallback(
     (next: IDismissedFilter) => setPanelState(prev => ({ ...prev, showDismissed: next.show, onlyDismissed: next.only })),
     [setPanelState],
   );
+  const setDeletedFilter = useCallback(
+    (next: IDismissedFilter) => setPanelState(prev => ({ ...prev, showDeleted: next.show, onlyDeleted: next.only })),
+    [setPanelState],
+  );
   // Итог считается из тех же строк, что уходят в снимок, — экран и xlsx не расходятся.
   const buildSnapshot = (exported: ReadonlyArray<Row>) => buildExport(exported, totals?.(exported)?.export);
   const { exporting, exportRows } = useSnapshotExport(buildSnapshot, sendExport);
 
-  // Все строки — для ширин столбцов (не прыгают); по галочкам «Уволенные» / «Только уволенные» — для поиска, фильтров,
+  // Все строки — для ширин столбцов (не прыгают); по галочкам «Уволенные» и «Удалённые» — для поиска, фильтров,
   // итога и «Экспорта».
   const sizeRows = useMemo(() => rows ?? [], [rows]);
   const allRows = useMemo(
-    () => filterByDismissed(sizeRows, isDismissed, { show: showDismissed, only: onlyDismissed }),
-    [isDismissed, showDismissed, onlyDismissed, sizeRows],
+    () => filterRegistryRows(
+      sizeRows,
+      { isDismissed, filter: { show: showDismissed, only: onlyDismissed } },
+      { isDeleted, filter: { show: showDeleted, only: onlyDeleted } },
+    ),
+    [isDismissed, showDismissed, onlyDismissed, isDeleted, showDeleted, onlyDeleted, sizeRows],
   );
   const searchRows = useCallback((list: ReadonlyArray<Row>, listColumns: ReadonlyArray<IRegistryColumn<Row>>) => {
     const finalize = (found: Row[]) => applyTableView(found, listColumns, view);
@@ -215,6 +241,9 @@ export const RegistryPanel = <Row, Snapshot = ITableExportSnapshot>({
           onColumnWidth={setColumnWidth}
           dismissedFilter={isDismissed
             ? { show: showDismissed, only: onlyDismissed, onApply: setDismissedFilter }
+            : undefined}
+          deletedFilter={isDeleted
+            ? { show: showDeleted, only: onlyDeleted, onApply: setDeletedFilter }
             : undefined}
           rows={searchedRows}
           sizeRows={sizeRows}

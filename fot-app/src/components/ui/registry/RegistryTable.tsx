@@ -44,7 +44,8 @@ const NO_WIDTHS: ColumnWidths = {};
 
 /** Подсветка строки таблицы-реестра и подсказка при наведении. */
 export interface IRegistryRowTone {
-  tone: 'dismissed' | 'brigade';
+  /** deleted — удалённая доплата или удержание (миграция 402): зачёркнута, без ✎ и 🗑. */
+  tone: 'dismissed' | 'brigade' | 'deleted';
   hint: string;
 }
 
@@ -111,6 +112,8 @@ export interface IRegistryTableProps<Row> {
    * Передан — галочки «Уволенные» и «Только уволенные» в фильтре столбца «Сотрудник» (не «все» — воронка подсвечена).
    */
   dismissedFilter?: IDismissedFilter & { onApply: (next: IDismissedFilter) => void };
+  /** Передан — там же галочки «Удалённые» и «Только удалённые» (доплаты и удержания, миграция 402). */
+  deletedFilter?: IDismissedFilter & { onApply: (next: IDismissedFilter) => void };
   /** «—» и пустые — первыми в списке фильтра столбца («Проживание»: сначала «—», затем даты). */
   emptyFilterFirst?: boolean;
 }
@@ -125,7 +128,7 @@ export const RegistryTable = <Row,>({
   columns, rows, sizeRows = rows, visibleRows, view, onViewChange, loading, label, rowKey, rowLabel,
   onEdit, onDelete, deleteLabel = 'Удалить', canEditRow, canDeleteRow, busyKey = null, raisedFilters = false, onFilterOpenChange,
   onRowClick, footer = null, groupRows, cellRenderers, rowTone, headerLeads, columnWidths = NO_WIDTHS, onColumnWidth, dismissedFilter,
-  emptyFilterFirst = false,
+  deletedFilter, emptyFilterFirst = false,
 }: IRegistryTableProps<Row>): ReactElement => {
   const [filterFor, setFilterFor] = useState<{ key: string; anchor: HTMLElement } | null>(null);
   const [finePointer] = useState(() => typeof window !== 'undefined' && window.matchMedia(FINE_POINTER_QUERY).matches);
@@ -294,7 +297,9 @@ export const RegistryTable = <Row,>({
                 onOpenFilter={(key, anchor) => setFilterFor({ key, anchor })}
                 filterActive={isColumnFiltered(view, column.key)
                   || (column.key === EMPLOYEE_COLUMN_KEY && dismissedFilter !== undefined
-                    && isDismissedFilterActive(dismissedFilter))}
+                    && isDismissedFilterActive(dismissedFilter))
+                  || (column.key === EMPLOYEE_COLUMN_KEY && deletedFilter !== undefined
+                    && isDismissedFilterActive(deletedFilter))}
               />
             ))}
             {withActions && <th aria-label="Действия" />}
@@ -314,19 +319,22 @@ export const RegistryTable = <Row,>({
           )}
           {!loading && visibleRows.map((row, index) => {
             const key = rowKey(row);
-            const editable = canEditRow ? canEditRow(row) : true;
-            const deletable = canDeleteRow ? canDeleteRow(row) : editable;
+            const tone = rowTone?.(row) ?? null;
+            // Удалённую строку не правят и не удаляют второй раз: она осталась только для истории.
+            const deletedRow = tone?.tone === 'deleted';
+            const editable = !deletedRow && (canEditRow ? canEditRow(row) : true);
+            const deletable = !deletedRow && (canDeleteRow ? canDeleteRow(row) : editable);
             const group = groups?.[index] ?? null;
             // Не первая строка группы: столбцы сотрудника пустые на экране, текст — для экранного диктора.
             const repeated = group !== null && !group.first;
             const stripe = group ? group.index : index;
-            const tone = rowTone?.(row) ?? null;
             const rowClass = [
               stripe % 2 === 1 ? styles.rowEven : '',
               group && !group.last ? styles.rowGroupInner : '',
               onRowClick ? styles.rowClickable : '',
               tone?.tone === 'dismissed' ? styles.rowDismissed : '',
               tone?.tone === 'brigade' ? styles.rowBrigade : '',
+              deletedRow ? styles.rowDeleted : '',
             ].filter(Boolean).join(' ');
             return (
               // Чередование — по индексу видимой строки (с группами — по группе): после фильтра полосы не «слипаются».
@@ -432,6 +440,7 @@ export const RegistryTable = <Row,>({
           onClose={() => setFilterFor(null)}
           raised={raisedFilters}
           {...(filterColumn.key === EMPLOYEE_COLUMN_KEY && dismissedFilter ? { dismissed: dismissedFilter } : {})}
+          {...(filterColumn.key === EMPLOYEE_COLUMN_KEY && deletedFilter ? { deleted: deletedFilter } : {})}
         />
       )}
     </div>

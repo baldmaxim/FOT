@@ -76,6 +76,10 @@ export interface IPayrollSupplementRow {
   employment_status?: 'active' | 'fired';
   /** Уволенный: YYYY-MM-DD; иначе null или нет поля (старый бэкенд). */
   dismissal_date?: string | null;
+  /** Удалена (миграция 402): ISO-время; плановая — снятая. Действующая и старый сервер — null / нет поля. */
+  deleted_at?: string | null;
+  /** Кто удалил; снятая синком 1С плановая — null. */
+  deleted_by_name?: string | null;
   can_edit: boolean;
 }
 
@@ -316,7 +320,8 @@ export const payrollRegistryService = {
     await apiClient.delete(`/payroll/housing-allowances/${id}`);
   },
 
-  listSupplements: (signal?: AbortSignal) => list<IPayrollSupplementRow>('/payroll/supplements', signal),
+  /** С удалёнными (миграция 402): реестр показывает их зачёркнутыми; в расчёты они не входят. */
+  listSupplements: (signal?: AbortSignal) => list<IPayrollSupplementRow>('/payroll/supplements?include_deleted=1', signal),
 
   /**
    * Новая плановая доплата рядом с прежними — даты могут совпадать (миграция 369). ApiError 409 SUPPLEMENT_EXISTS — у
@@ -507,7 +512,7 @@ export const payrollRegistryService = {
 
   /** months — registryMonthsParam выбора. */
   listDeductions: (months: string, signal?: AbortSignal) =>
-    list<IDeductionRegistryRow>(withMonths('/payroll/staff-deductions', months), signal),
+    list<IDeductionRegistryRow>(`${withMonths('/payroll/staff-deductions', months)}&include_deleted=1`, signal),
 
   /** Вида или подвида уже нет — ApiError 409. */
   addDeduction: async (employeeId: number, payload: IStaffDeductionPayload): Promise<void> => {

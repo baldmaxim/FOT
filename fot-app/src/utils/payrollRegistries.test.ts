@@ -259,13 +259,33 @@ describe('«Доплата»', () => {
     const all = buildSupplementRegistryRows([supplement({})], [apartment({})], ['2026-10']) ?? [];
     expect(buildSupplementExport(all)).toMatchObject({ title: 'Доплата за месяц', file_name: at('Доплата_за_месяц') });
     expect(buildSupplementExport(all).columns.map(column => column.label))
-      .toEqual(['№', 'ФИО', 'Отдел', 'Должность', 'Вид', 'Сумма, ₽', 'Период', 'Основание', 'Комментарий', 'Файлы']);
+      .toEqual(['№', 'ФИО', 'Отдел', 'Должность', 'Вид', 'Сумма, ₽', 'Период', 'Основание', 'Комментарий', 'Файлы', 'Удалено']);
     expect(buildPlannedSupplementExport([supplement({})])).toMatchObject({
       title: 'Плановые доплаты', file_name: at('Плановые_доплаты'),
     });
     expect(buildPlannedSupplementExport([supplement({})]).columns.map(column => column.label))
-      .toEqual(['№', 'ФИО', 'Отдел', 'Должность', 'Сумма, ₽/мес', 'Период', 'Комментарий']);
+      .toEqual(['№', 'ФИО', 'Отдел', 'Должность', 'Сумма, ₽/мес', 'Период', 'Комментарий', 'Удалено']);
     expect(buildHousingExport([apartment({})])).toMatchObject({ title: 'Квартира', file_name: at('Квартира') });
+  });
+
+  it('удалённая (миграция 402): в xlsx сумма как у действующей (money) и «Удалено дата · кто»; у действующей и квартиры — «—»', () => {
+    const removed = supplement({
+      kind: 'one_time', id: 7, month: '2026-10', date_from: null, date_to: null, reason: 'Премия', amount: '1500.50',
+      deleted_at: '2026-12-10T09:15:00Z', deleted_by_name: 'Петрова Анна Павловна',
+    });
+    const rows = buildSupplementRegistryRows([removed, supplement({})], [apartment({})], ['2026-10']) ?? [];
+    expect(rows.map(row => [row.key, row.deleted_at, row.deleted_by_name])).toEqual([
+      ['planned-1', null, null],
+      ['once-7', '2026-12-10T09:15:00Z', 'Петрова Анна Павловна'],
+      ['apartment-5-2026-10', null, null],
+    ]);
+    const exported = buildSupplementExport(rows);
+    const column = (label: string) => exported.columns.findIndex(item => item.label === label);
+    expect(exported.rows.map(row => [row.cells[column('Сумма, ₽')], row.cells[column('Удалено')]])).toEqual([
+      [expect.anything(), '—'],
+      ['1500.50', '10.12.2026 · Петрова А. П.'],
+      [expect.anything(), '—'],
+    ]);
   });
 });
 

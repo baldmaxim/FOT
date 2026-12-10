@@ -28,6 +28,9 @@ export interface IStaffDeduction {
   violation_place?: string | null;
   /** Дата нарушения, YYYY-MM-DD. */
   violation_date?: string | null;
+  /** Удалено (миграция 402): ISO-время, строка — только для истории. Действующее и старый сервер — null / нет поля. */
+  deleted_at?: string | null;
+  deleted_by_name?: string | null;
 }
 
 export interface IStaffDeductionPayload {
@@ -77,6 +80,9 @@ export interface IPlannedDeduction {
   updated_at: string;
   /** Право правки строки (у кадров — всегда true, решает право вкладки). */
   can_edit: boolean;
+  /** Удалено (миграция 402): ISO-время, строка — только для истории. Действующее и старый сервер — null / нет поля. */
+  deleted_at?: string | null;
+  deleted_by_name?: string | null;
 }
 
 /** Плановое удержание в одном месяце — строка «Удержаний за месяц» (та же развёртка, что в расчёте). */
@@ -152,8 +158,11 @@ export interface IStaffDeductionCandidate extends IDormitoryCandidate {
 export const STAFF_DEDUCTIONS_KEY = ['staff-deductions'] as const;
 export const STAFF_DEDUCTION_KINDS_KEY = ['staff-deduction-kinds'] as const;
 
-/** ?months= списков: месяцы YYYY-MM через запятую (registryMonthsParam). */
-const withMonths = (path: string, months: string): string => `${path}?months=${encodeURIComponent(months)}`;
+/**
+ * ?months= списков реестра: месяцы YYYY-MM через запятую (registryMonthsParam) и удалённые (миграция 402) — реестр
+ * показывает их зачёркнутыми, в расчёты они не входят.
+ */
+const withMonths = (path: string, months: string): string => `${path}?months=${encodeURIComponent(months)}&include_deleted=1`;
 
 /** Плановые удержания одного раздела: кадры и «Зарплата» ходят в свои пути (свои права), записи одни. */
 export const plannedDeductionApi = (base: string) => ({
@@ -188,7 +197,8 @@ export type IPlannedDeductionApi = ReturnType<typeof plannedDeductionApi>;
 
 export const staffDeductionService = {
   list: async (signal?: AbortSignal): Promise<IStaffDeduction[]> => {
-    const res = await apiClient.get<IApiResponse<IStaffDeduction[]>>('/staff-deductions', { signal });
+    // С удалёнными (миграция 402): вкладка показывает их зачёркнутыми.
+    const res = await apiClient.get<IApiResponse<IStaffDeduction[]>>('/staff-deductions?include_deleted=1', { signal });
     return res.data;
   },
 

@@ -28,9 +28,12 @@ import {
   supplementRowKey,
   type ISupplementRegistryRow,
 } from '../../../utils/payrollRegistries';
+import { isDeletedDocument } from '../../../utils/deletedDocument';
 import { formatDate } from '../../../utils/formatMoney';
 import { FilePreviewModal } from '../../documents/FilePreviewModal';
+import { RegistryDeletedCell } from '../../ui/registry/RegistryDeletedCell';
 import { RegistryPanel } from '../../ui/registry/RegistryPanel';
+import { deletedRowTone } from '../../ui/registry/registryDeletedTone';
 import { RegistryTabs, type IRegistryTab } from '../../ui/registry/RegistryTabs';
 import { HousingAllowanceForm } from './HousingAllowanceForm';
 import { OneTimeSupplementAddForm } from './OneTimeSupplementAddForm';
@@ -78,7 +81,9 @@ const commentCell = (comment: string | null | undefined): ReactNode | undefined 
   comment ? <span className={tableStyles.clamp2} title={comment}>{comment}</span> : undefined
 );
 const PLANNED_CELL_RENDERERS = {
-  comment: (row: IPayrollSupplementRow): ReactNode | undefined => commentCell(row.comment),
+  comment: (row: IPayrollSupplementRow): ReactNode | undefined => (isDeletedDocument(row)
+    ? <RegistryDeletedCell row={row}>{commentCell(row.comment) ?? (row.comment || '—')}</RegistryDeletedCell>
+    : commentCell(row.comment)),
 };
 
 /**
@@ -150,6 +155,32 @@ export const SupplementRegistry: FC<ISupplementRegistryProps> = ({ canEdit, onCl
   }, [openFile]);
   // Разовая: под основанием — комментарий, справа — 📎N (отдельным столбцам на 1280px места нет); у плановой основание —
   // её комментарий.
+  const reasonContent = useCallback((row: ISupplementRegistryRow): ReactNode | undefined => {
+    if (row.kind === 'planned') return commentCell(row.reason);
+    const count = supplementFileCount(row);
+    const { supplement } = row;
+    if (!supplement || (count === null && !row.comment)) return undefined;
+    return (
+      <span className={fileStyles.reasonCell}>
+        <span className={fileStyles.reasonBody}>
+          <span className={fileStyles.reasonText}>{row.reason ?? '—'}</span>
+          {row.comment && <span className={fileStyles.reasonComment} title={row.comment}>{row.comment}</span>}
+        </span>
+        {count !== null && (
+          <button
+            type="button"
+            className={fileStyles.cellButton}
+            title="Файлы"
+            aria-label={`Файлы: ${row.full_name}, ${count}`}
+            onClick={() => openRowFiles(supplement)}
+          >
+            <Paperclip size={14} aria-hidden="true" />
+            {count}
+          </button>
+        )}
+      </span>
+    );
+  }, [openRowFiles]);
   const cellRenderers = useMemo(() => ({
     // Уволенный (разовая доплата, миграция 396): под ФИО — дата увольнения; отдел — тот, из которого уволен.
     full_name: (row: ISupplementRegistryRow): ReactNode | undefined => (row.dismissal_date ? (
@@ -159,32 +190,13 @@ export const SupplementRegistry: FC<ISupplementRegistryProps> = ({ canEdit, onCl
       </span>
     ) : undefined),
     reason: (row: ISupplementRegistryRow): ReactNode | undefined => {
-      if (row.kind === 'planned') return commentCell(row.reason);
-      const count = supplementFileCount(row);
-      const { supplement } = row;
-      if (!supplement || (count === null && !row.comment)) return undefined;
-      return (
-        <span className={fileStyles.reasonCell}>
-          <span className={fileStyles.reasonBody}>
-            <span className={fileStyles.reasonText}>{row.reason ?? '—'}</span>
-            {row.comment && <span className={fileStyles.reasonComment} title={row.comment}>{row.comment}</span>}
-          </span>
-          {count !== null && (
-            <button
-              type="button"
-              className={fileStyles.cellButton}
-              title="Файлы"
-              aria-label={`Файлы: ${row.full_name}, ${count}`}
-              onClick={() => openRowFiles(supplement)}
-            >
-              <Paperclip size={14} aria-hidden="true" />
-              {count}
-            </button>
-          )}
-        </span>
-      );
+      const content = reasonContent(row);
+      // Удалённая (миграция 402): под основанием — когда и кто удалил; 📎 остаётся — файлы сохранены.
+      return isDeletedDocument(row)
+        ? <RegistryDeletedCell row={row}>{content ?? (row.reason || '—')}</RegistryDeletedCell>
+        : content;
     },
-  }), [openRowFiles]);
+  }), [reasonContent]);
 
   const handleEdit = (row: ISupplementRegistryRow) => {
     if (row.supplement) setEditor({ mode: 'supplement', row: row.supplement });
@@ -243,6 +255,8 @@ export const SupplementRegistry: FC<ISupplementRegistryProps> = ({ canEdit, onCl
           busyKey={busyKey}
           groupRows={EMPLOYEE_ROW_GROUP}
           cellRenderers={cellRenderers}
+          isDeleted={isDeletedDocument}
+          rowTone={deletedRowTone}
           raisedFilters
           onFilterOpenChange={setFilterOpen}
         />
@@ -270,6 +284,8 @@ export const SupplementRegistry: FC<ISupplementRegistryProps> = ({ canEdit, onCl
           canEditRow={canEditSupplement}
           busyKey={busyKey}
           cellRenderers={PLANNED_CELL_RENDERERS}
+          isDeleted={isDeletedDocument}
+          rowTone={deletedRowTone}
           raisedFilters
           onFilterOpenChange={setFilterOpen}
         />

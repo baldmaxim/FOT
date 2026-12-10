@@ -9,6 +9,7 @@ import type {
   ISalaryByDays,
   PayrollSupplementKind,
 } from '../services/payrollRegistryService';
+import { deletedExportColumn } from './deletedDocument';
 import { formatDate, formatMonthLabel } from './formatMoney';
 import { moscowTodayIso, shiftMonth } from './moscowDate';
 import { formatPayrollMoney } from './payrollFormat';
@@ -149,6 +150,9 @@ export interface ISupplementRegistryRow extends ISupplementPeriodFields {
   /** Уволенный (разовая доплата, миграция 396) — дата увольнения: пометка под ФИО; работающий и квартира — null. */
   dismissal_date: string | null;
   can_edit: boolean;
+  /** Удалена (миграция 402) — строка зачёркнута, в расчёт не входит; действующая и квартира — null. */
+  deleted_at: string | null;
+  deleted_by_name: string | null;
   supplement: IPayrollSupplementRow | null;
   housing: IHousingAllowanceRow | null;
 }
@@ -318,10 +322,17 @@ const buildSnapshot = <Row,>(title: string, columns: ReadonlyArray<IRegistryColu
   };
 
 export const buildHousingExport = buildSnapshot('Квартира', HOUSING_COLUMNS);
+/** xlsx доплат — как экран и столбец «Удалено» (миграция 402): у удалённых сумма остаётся числом. */
 export const buildSupplementExport = buildSnapshot(
-  'Доплата за месяц', [...SUPPLEMENT_COLUMNS, SUPPLEMENT_COMMENT_EXPORT_COLUMN, SUPPLEMENT_FILES_EXPORT_COLUMN],
+  'Доплата за месяц',
+  [
+    ...SUPPLEMENT_COLUMNS, SUPPLEMENT_COMMENT_EXPORT_COLUMN, SUPPLEMENT_FILES_EXPORT_COLUMN,
+    deletedExportColumn<ISupplementRegistryRow>(),
+  ],
 );
-export const buildPlannedSupplementExport = buildSnapshot('Плановые доплаты', PLANNED_SUPPLEMENT_COLUMNS);
+export const buildPlannedSupplementExport = buildSnapshot(
+  'Плановые доплаты', [...PLANNED_SUPPLEMENT_COLUMNS, deletedExportColumn<IPayrollSupplementRow>()],
+);
 export const buildCompensationStopExport = buildSnapshot('Без проезда', COMPENSATION_STOP_COLUMNS);
 export const buildOvertimeStopExport = buildSnapshot('Без переработки', OVERTIME_STOP_COLUMNS);
 export const buildSalaryByDaysExport = buildSnapshot('Расчёты по дням', SALARY_BY_DAYS_COLUMNS);
@@ -550,6 +561,8 @@ export const buildSupplementRegistryRows = (
         reason: row.kind === 'planned' ? row.comment ?? null : row.reason,
         comment: row.kind === 'one_time' ? row.comment ?? null : null,
         dismissal_date: row.employment_status === 'fired' ? row.dismissal_date ?? null : null,
+        deleted_at: row.deleted_at ?? null,
+        deleted_by_name: row.deleted_by_name ?? null,
         supplement: row,
         housing: null,
       })),
@@ -568,6 +581,8 @@ export const buildSupplementRegistryRows = (
       comment: null,
       dismissal_date: null,
       can_edit: row.can_edit,
+      deleted_at: null,
+      deleted_by_name: null,
       supplement: null,
       housing: row,
     })),

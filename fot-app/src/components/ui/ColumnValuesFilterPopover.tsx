@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type CSSProperties, type FC } from 'react
 import { createPortal } from 'react-dom';
 
 import { useOverlayDismiss } from '../../hooks/useOverlayDismiss';
-import { DISMISSED_FILTER_DEFAULT, type IDismissedFilter } from '../../utils/dismissedFilter';
+import { DELETED_FILTER_DEFAULT, DISMISSED_FILTER_DEFAULT, type IDismissedFilter } from '../../utils/dismissedFilter';
 import styles from './ColumnValuesFilterPopover.module.css';
 
 const POPOVER_WIDTH = 320;
@@ -31,18 +31,43 @@ interface IColumnValuesFilterPopoverProps {
    * включена и заблокирована). Применяются вместе с «Применить», «Сбросить» возвращает «все».
    */
   dismissed?: IDismissedFilter & { onApply: (next: IDismissedFilter) => void };
+  /** Та же пара у доплат и удержаний: «Удалённые» и «Только удалённые» (миграция 402); от «Уволенных» не зависит. */
+  deleted?: IDismissedFilter & { onApply: (next: IDismissedFilter) => void };
 }
+
+/** Пара галочек над списком: «X» и «Только X» (отмечена — «X» включена и заблокирована). */
+const StatusToggles: FC<{
+  show: boolean;
+  only: boolean;
+  label: string;
+  onlyLabel: string;
+  onShow: (next: boolean) => void;
+  onOnly: (next: boolean) => void;
+}> = ({ show, only, label, onlyLabel, onShow, onOnly }) => (
+  <>
+    <label className={`${styles.option} ${styles.toggle}${only ? ` ${styles.toggleLocked}` : ''}`}>
+      <input type="checkbox" checked={show || only} disabled={only} onChange={event => onShow(event.target.checked)} />
+      <span className={styles.optionLabel}>{label}</span>
+    </label>
+    <label className={`${styles.option} ${styles.toggle}`}>
+      <input type="checkbox" checked={only} onChange={event => onOnly(event.target.checked)} />
+      <span className={styles.optionLabel}>{onlyLabel}</span>
+    </label>
+  </>
+);
 
 /**
  * Фильтр столбца по значениям — как в «Текущих сотрудниках» и «Зарплате», но без запроса к
  * серверу: все строки таблицы уже на клиенте. Применяется только по «Применить».
  */
 export const ColumnValuesFilterPopover: FC<IColumnValuesFilterPopoverProps> = ({
-  label, options, selected: initialSelected, anchor, onApply, onClose, raised = false, dismissed,
+  label, options, selected: initialSelected, anchor, onApply, onClose, raised = false, dismissed, deleted,
 }) => {
   const [selected, setSelected] = useState<string[]>(initialSelected);
   const [showDismissed, setShowDismissed] = useState(dismissed?.show ?? DISMISSED_FILTER_DEFAULT.show);
   const [onlyDismissed, setOnlyDismissed] = useState(dismissed?.only ?? DISMISSED_FILTER_DEFAULT.only);
+  const [showDeleted, setShowDeleted] = useState(deleted?.show ?? DELETED_FILTER_DEFAULT.show);
+  const [onlyDeleted, setOnlyDeleted] = useState(deleted?.only ?? DELETED_FILTER_DEFAULT.only);
   const [search, setSearch] = useState('');
   const dismiss = useOverlayDismiss(onClose);
 
@@ -78,11 +103,13 @@ export const ColumnValuesFilterPopover: FC<IColumnValuesFilterPopoverProps> = ({
   const apply = () => {
     onApply(selected.length > 0 ? selected : null);
     dismissed?.onApply({ show: showDismissed || onlyDismissed, only: onlyDismissed });
+    deleted?.onApply({ show: showDeleted || onlyDeleted, only: onlyDeleted });
     onClose();
   };
   const reset = () => {
     onApply(null);
     dismissed?.onApply(DISMISSED_FILTER_DEFAULT);
+    deleted?.onApply(DELETED_FILTER_DEFAULT);
     onClose();
   };
 
@@ -97,23 +124,26 @@ export const ColumnValuesFilterPopover: FC<IColumnValuesFilterPopoverProps> = ({
         aria-label={`Фильтр: ${label}`}
       >
         <div className={styles.title}>{label}</div>
+        {/* «Только уволенные» включает «Уволенные»: снять её, не сняв вторую, нельзя; так же у удалённых. */}
         {dismissed && (
-          <>
-            {/* «Только уволенные» включает «Уволенные»: снять её, не сняв вторую, нельзя. */}
-            <label className={`${styles.option} ${styles.toggle}${onlyDismissed ? ` ${styles.toggleLocked}` : ''}`}>
-              <input
-                type="checkbox"
-                checked={showDismissed || onlyDismissed}
-                disabled={onlyDismissed}
-                onChange={event => setShowDismissed(event.target.checked)}
-              />
-              <span className={styles.optionLabel}>Уволенные</span>
-            </label>
-            <label className={`${styles.option} ${styles.toggle}`}>
-              <input type="checkbox" checked={onlyDismissed} onChange={event => setOnlyDismissed(event.target.checked)} />
-              <span className={styles.optionLabel}>Только уволенные</span>
-            </label>
-          </>
+          <StatusToggles
+            show={showDismissed}
+            only={onlyDismissed}
+            label="Уволенные"
+            onlyLabel="Только уволенные"
+            onShow={setShowDismissed}
+            onOnly={setOnlyDismissed}
+          />
+        )}
+        {deleted && (
+          <StatusToggles
+            show={showDeleted}
+            only={onlyDeleted}
+            label="Удалённые"
+            onlyLabel="Только удалённые"
+            onShow={setShowDeleted}
+            onOnly={setOnlyDeleted}
+          />
         )}
         <input
           className={styles.input}

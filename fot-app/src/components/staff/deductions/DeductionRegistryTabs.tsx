@@ -11,6 +11,7 @@ import type {
   IStaffDeductionKind,
 } from '../../../services/staffDeductionService';
 import { invalidateDeductionQueries } from '../../../utils/deductionQueries';
+import { isDeletedDocument } from '../../../utils/deletedDocument';
 import { formatMonthLabel } from '../../../utils/formatMoney';
 import { moscowTodayIso } from '../../../utils/moscowDate';
 import { EMPLOYEE_ROW_GROUP } from '../../../utils/payrollRegistries';
@@ -25,7 +26,9 @@ import {
 } from '../../../utils/plannedDeductionTable';
 import { staffDeductionKindLabel } from '../../../utils/staffDeductionTable';
 import type { ITableExportSnapshot } from '../../../utils/tableView';
+import { RegistryDeletedCell } from '../../ui/registry/RegistryDeletedCell';
 import { RegistryPanel, type IRegistryToolbarAction } from '../../ui/registry/RegistryPanel';
+import { deletedRowTone } from '../../ui/registry/registryDeletedTone';
 import { RegistryTabs, type IRegistryTab } from '../../ui/registry/RegistryTabs';
 import tabStyles from '../../ui/registry/RegistryTabs.module.css';
 import { PlannedDeductionForm, type IPlannedDeductionEditorApi } from './PlannedDeductionForm';
@@ -84,11 +87,19 @@ const plannedRowKey = (row: IPlannedDeduction): string => `planned:${row.id}`;
 const canEditMonthRow = (row: IDeductionMonthRow): boolean => row.can_edit;
 const canEditPlannedRow = (row: IPlannedDeduction): boolean => row.can_edit;
 
+/** Удалённое (миграция 402): под видом — «Удалено дата · кто»; строка зачёркнута (deletedRowTone). */
+const KIND_CELL_RENDERERS = {
+  kind_name: (row: IDeductionMonthRow | IPlannedDeduction) => (isDeletedDocument(row)
+    ? <RegistryDeletedCell row={row}>{staffDeductionKindLabel(row)}</RegistryDeletedCell>
+    : undefined),
+};
+
 /**
  * «Удержания» кадров и «Справочника» «Зарплаты» (миграции 321, 357) — вкладки одного окна, месяц общий, поиск и
  * фильтры у каждой свои. «Удержания за месяц» — помесячные и плановые выбранных месяцев (плановые сервер
  * разворачивает тем же SQL, что и расчёт), столбец «Тип»; «Добавить сотрудника» — помесячное. «Плановые удержания» —
  * периоды; «Убрать» идущее закрывает месяцем перед текущим (прошлые месяцы остаются), остальное удаляет.
+ * Удалённые (миграция 402) остаются зачёркнутыми, под видом — когда и кто удалил; «Удалённые» в фильтре ФИО — скрыть.
  */
 export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
   api, canEdit, kinds, raised = false, toolbarAction, onOverlayChange,
@@ -206,6 +217,9 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
           canEditRow={canEditMonthRow}
           busyKey={busyKey}
           groupRows={EMPLOYEE_ROW_GROUP}
+          isDeleted={isDeletedDocument}
+          rowTone={deletedRowTone}
+          cellRenderers={KIND_CELL_RENDERERS}
           raisedFilters={raised}
           onFilterOpenChange={setFilterOpen}
         />
@@ -233,6 +247,9 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
           deleteLabel="Убрать"
           canEditRow={canEditPlannedRow}
           busyKey={busyKey}
+          isDeleted={isDeletedDocument}
+          rowTone={deletedRowTone}
+          cellRenderers={KIND_CELL_RENDERERS}
           raisedFilters={raised}
           onFilterOpenChange={setFilterOpen}
         />

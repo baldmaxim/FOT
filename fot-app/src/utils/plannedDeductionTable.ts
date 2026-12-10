@@ -3,6 +3,7 @@ import type {
   IPlannedDeductionMonth,
   IStaffDeduction,
 } from '../services/staffDeductionService';
+import { deletedExportColumn } from './deletedDocument';
 import { moscowTodayIso, shiftMonth } from './moscowDate';
 import { formatPayrollMoney } from './payrollFormat';
 import { staffDeductionColumns, staffDeductionKindLabel } from './staffDeductionTable';
@@ -90,6 +91,9 @@ export interface IDeductionMonthRow {
   violation_place: string | null;
   violation_date: string | null;
   can_edit: boolean;
+  /** Удалено (миграция 402) — строка зачёркнута, в расчёт не входит; действующее — null. */
+  deleted_at: string | null;
+  deleted_by_name: string | null;
   staff?: IStaffDeduction;
   planned?: IPlannedDeductionMonth;
 }
@@ -118,6 +122,8 @@ export const buildDeductionMonthRows = <Staff extends IStaffDeduction>(
     subkind_name: row.subkind_name,
     month: row.month,
     amount,
+    deleted_at: row.deleted_at ?? null,
+    deleted_by_name: row.deleted_by_name ?? null,
   });
   // Плановые первыми: при равных ФИО, сотруднике и месяце порядок — как в списке. Сумма планового — этого месяца
   // (в последнем — своя, миграция 362), как в расчёте.
@@ -174,8 +180,11 @@ const snapshot = <Row,>(title: string, columns: ReadonlyArray<IRegistryColumn<Ro
     });
   };
 
-export const buildDeductionMonthExport = snapshot('Удержания', DEDUCTION_MONTH_COLUMNS);
-export const buildPlannedDeductionExport = snapshot('Плановые удержания', PLANNED_DEDUCTION_COLUMNS);
+/** xlsx — как экран и столбец «Удалено» (миграция 402): у удалённых сумма остаётся числом. */
+export const buildDeductionMonthExport = snapshot('Удержания', [...DEDUCTION_MONTH_COLUMNS, deletedExportColumn<IDeductionMonthRow>()]);
+export const buildPlannedDeductionExport = snapshot(
+  'Плановые удержания', [...PLANNED_DEDUCTION_COLUMNS, deletedExportColumn<IPlannedDeduction>()],
+);
 
 /**
  * Что сделает «Убрать» (то же правило — на сервере, plannedDeductionRemovalAction): начинается с текущего месяца или
