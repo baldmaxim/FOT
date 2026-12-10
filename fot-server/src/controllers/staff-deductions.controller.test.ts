@@ -49,6 +49,15 @@ vi.mock('../services/staff-tab-access.service.js', () => grant);
 const paid = vi.hoisted(() => ({ getPaidAmounts: vi.fn() }));
 vi.mock('../services/payroll/payroll-paid.service.js', () => paid);
 
+// Файлы (миграция 403): ссылка — по охвату списка кадров.
+const files = vi.hoisted(() => ({ getDeductionFile: vi.fn() }));
+vi.mock('../services/payroll/payroll-deduction-files.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../services/payroll/payroll-deduction-files.js')>()),
+  ...files,
+}));
+const r2 = vi.hoisted(() => ({ isEnabledAsync: vi.fn(), generateDownloadUrl: vi.fn() }));
+vi.mock('../services/r2.service.js', () => ({ r2Service: r2 }));
+
 import { staffDeductionsController as c } from './staff-deductions.controller.js';
 import { dismissedSearchFrom } from './staff-deduction-input.js';
 import { moscowTodayIso } from '../utils/date.utils.js';
@@ -623,5 +632,41 @@ describe('галочка «Удержания» в назначениях (ми�
     const res = makeRes();
     await c.add(makeReq({ body }), res);
     expect(res.statusCode).toBe(403);
+  });
+});
+
+describe('ссылка на файл удержания (403) — кто видит строку, тот открывает файл', () => {
+  const urlReq = () => makeReq({ params: { id: '7', fileId: '3' }, query: { disposition: 'inline' } });
+
+  beforeEach(() => {
+    files.getDeductionFile.mockResolvedValue({ r2_key: 'payroll-deductions/a.pdf', file_name: 'акт.pdf', employee_id: 43 });
+    r2.isEnabledAsync.mockResolvedValue(true);
+    r2.generateDownloadUrl.mockResolvedValue('https://r2/a');
+  });
+
+  it('галочка «Удержания» (351) — вся организация; охват роли — только свой список (и уволенные в нём)', async () => {
+    grant.getRequestStaffTabGrant.mockImplementation(async (_req: unknown, asked: string) => asked === 'deductions');
+    const granted = makeRes();
+    await c.fileUrl(urlReq(), granted);
+    expect(granted.body).toEqual({ success: true, data: { url: 'https://r2/a' } });
+    expect(files.getDeductionFile).toHaveBeenLastCalledWith('staff', 7, 3);
+    expect(scope.resolveStaffRosterEmployeeIds).not.toHaveBeenCalled();
+
+    grant.getRequestStaffTabGrant.mockResolvedValue(false);
+    scope.resolveStaffRosterEmployeeIds.mockResolvedValueOnce(new Set([42]));
+    const outside = makeRes();
+    await c.fileUrl(urlReq(), outside);
+    expect(outside.statusCode).toBe(404);
+    expect(r2.generateDownloadUrl).toHaveBeenCalledTimes(1);
+
+    // Тот же охват, что у списка: уволенный 43 в списке кадров — файл открывается.
+    scope.resolveStaffRosterEmployeeIds.mockResolvedValueOnce(new Set([42, 43]));
+    const inside = makeRes();
+    await c.fileUrl(urlReq(), inside);
+    expect(inside.statusCode).toBe(200);
+    scope.resolveStaffRosterEmployeeIds.mockResolvedValueOnce('all');
+    const all = makeRes();
+    await c.fileUrl(urlReq(), all);
+    expect(all.statusCode).toBe(200);
   });
 });

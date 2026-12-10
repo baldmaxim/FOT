@@ -159,8 +159,8 @@ describe.skipIf(!PG_URL)('таблицы «Справочника» на Postgre
         payroll_one_time_supplement_files, payroll_one_time_supplements, payroll_supplement_reasons, payroll_paid_amounts,
         payroll_planned_supplements, payroll_settings, payroll_item_types, payroll_rate_values, payroll_rates,
         payroll_compensation_terms,
-        staff_deductions, payroll_employee_deductions, payroll_deduction_subkinds, payroll_deduction_kinds,
-        employee_schedule_assignments, work_schedules, positions, employee_dismissal_events,
+        staff_deduction_files, staff_deductions, payroll_employee_deductions, payroll_deduction_subkinds,
+        payroll_deduction_kinds, employee_schedule_assignments, work_schedules, positions, employee_dismissal_events,
         user_profiles, employees, org_departments, skud_objects CASCADE;
       DROP FUNCTION IF EXISTS public.get_descendant_department_ids(uuid[]);
       CREATE TABLE org_departments (id uuid PRIMARY KEY, name text, parent_id uuid, kind text);

@@ -42,6 +42,20 @@ vi.mock('../utils/date.utils.js', () => ({ moscowTodayIso: () => '2026-11-10' })
 const paid = vi.hoisted(() => ({ getPaidAmounts: vi.fn() }));
 vi.mock('../services/payroll/payroll-paid.service.js', () => paid);
 
+// Файлы (миграция 403): ссылка — по охвату списка раздела.
+const files = vi.hoisted(() => ({ getDeductionFile: vi.fn() }));
+vi.mock('../services/payroll/payroll-deduction-files.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../services/payroll/payroll-deduction-files.js')>()),
+  ...files,
+}));
+const r2 = vi.hoisted(() => ({ isEnabledAsync: vi.fn(async () => true), generateDownloadUrl: vi.fn(async () => 'https://r2/f') }));
+vi.mock('../services/r2.service.js', () => ({ r2Service: r2 }));
+const registryScope = vi.hoisted(() => ({ isPayrollStaffEmployee: vi.fn() }));
+vi.mock('../services/payroll/payroll-registry-scope.service.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../services/payroll/payroll-registry-scope.service.js')>()),
+  ...registryScope,
+}));
+
 import { createPlannedDeductionHandlers } from './planned-deduction-handlers.js';
 
 const access = {
@@ -313,5 +327,46 @@ describe('правка и «Убрать»', () => {
     expect(res.statusCode).toBe(409);
     expect(res.body).toMatchObject({ code: 'DOCUMENT_DELETED' });
     expect(service.updatePlannedDeduction).not.toHaveBeenCalled();
+  });
+});
+
+describe('ссылка на файл (403)', () => {
+  const urlReq = () => makeReq({ params: { id: '5', fileId: '3' }, query: {} });
+  const fileOf = (employeeId: number) => ({ r2_key: 'payroll-deductions/a.pdf', file_name: 'акт.pdf', employee_id: employeeId });
+
+  it('кадры: вся организация (null) — любой сотрудник; свой список — только из него', async () => {
+    files.getDeductionFile.mockResolvedValue(fileOf(8));
+    const all = makeRes();
+    await handlers.fileUrl(urlReq(), all);
+    expect(all.body).toEqual({ success: true, data: { url: 'https://r2/f' } });
+    expect(files.getDeductionFile).toHaveBeenLastCalledWith('planned', 5, 3);
+
+    access.scope.mockResolvedValueOnce({ kind: 'employees', employeeIds: [7] } as never);
+    const outside = makeRes();
+    await handlers.fileUrl(urlReq(), outside);
+    expect(outside.statusCode).toBe(404);
+
+    files.getDeductionFile.mockResolvedValueOnce(fileOf(7));
+    access.scope.mockResolvedValueOnce({ kind: 'employees', employeeIds: [7] } as never);
+    const inside = makeRes();
+    await handlers.fileUrl(urlReq(), inside);
+    expect(inside.statusCode).toBe(200);
+  });
+
+  it('«Зарплата»: штат зарплаты охвата — как строки таблицы', async () => {
+    files.getDeductionFile.mockResolvedValue(fileOf(8));
+    const payrollScope = { kind: 'payroll', contractorRootId: null, departmentIds: ['d-1'] };
+    access.scope.mockResolvedValue(payrollScope as never);
+    registryScope.isPayrollStaffEmployee.mockResolvedValueOnce(false);
+    const outside = makeRes();
+    await handlers.fileUrl(urlReq(), outside);
+    expect(outside.statusCode).toBe(404);
+    expect(registryScope.isPayrollStaffEmployee).toHaveBeenLastCalledWith(8, payrollScope);
+
+    registryScope.isPayrollStaffEmployee.mockResolvedValueOnce(true);
+    const inside = makeRes();
+    await handlers.fileUrl(urlReq(), inside);
+    expect(inside.statusCode).toBe(200);
+    access.scope.mockResolvedValue({ kind: 'employees', employeeIds: null } as never);
   });
 });

@@ -122,7 +122,8 @@ describe.skipIf(!PG_URL)('«Свод» на PostgreSQL', () => {
       DROP TABLE IF EXISTS timesheet_version_objects, timesheet_versions, skud_objects, payroll_paid_amounts,
         payroll_compensation_terms, payroll_compensation_stops, payroll_one_time_supplements, payroll_planned_supplements,
         payroll_settings, payroll_item_types, payroll_rates, payroll_employee_deductions, payroll_deduction_kinds,
-        staff_deductions, payroll_planned_deductions, employee_assignments,
+        staff_deduction_files, payroll_planned_deduction_files, staff_deductions, payroll_planned_deductions,
+        employee_assignments,
         employee_schedule_assignments, work_schedules, positions, user_profiles, system_roles,
         employee_dismissal_events, timesheet_object_auto_state, employees, org_departments CASCADE;
       DROP FUNCTION IF EXISTS public.get_descendant_department_ids(uuid[]);

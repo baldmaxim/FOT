@@ -84,7 +84,8 @@ describe.skipIf(!PG_URL)('«Удержания» кадров на PostgreSQL', 
 
   beforeAll(async () => {
     await run(`
-      DROP TABLE IF EXISTS payroll_planned_deduction_changes, payroll_planned_deductions,
+      DROP TABLE IF EXISTS staff_deduction_files, payroll_planned_deduction_files,
+        payroll_planned_deduction_changes, payroll_planned_deductions,
         staff_deductions, payroll_employee_deductions, payroll_deduction_subkinds,
         payroll_deduction_kinds, payroll_compensation_terms, employee_dormitory_stays, role_page_access, access_pages,
         user_profiles, employees, positions, org_departments, skud_objects CASCADE;

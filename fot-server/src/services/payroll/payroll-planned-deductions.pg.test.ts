@@ -580,6 +580,11 @@ describe.skipIf(!PG_URL)('плановые удержания на PostgreSQL', 
     expect([plannedFiles.changed, plannedFiles.after.comment, plannedFiles.after.files.length]).toEqual([true, 'По акту №5', 2]);
     expect(plannedFiles.after.updated_at).not.toBe(recommented.after.updated_at);
     expect(await listPlannedDeductionChanges(SECOND)).toHaveLength(historyBefore);
+    // «Удержания за месяц» (развёртка по месяцам) — тот же комментарий и файлы, что у периода.
+    const monthRows = await listPlannedDeductionMonths({ kind: 'employees', employeeIds: [SECOND] }, ['2027-06-01']);
+    expect(monthRows.filter(item => item.id === planned.id)).toMatchObject([{
+      month: '2027-06', comment: 'По акту №5', files: [{ file_name: 'акт.pdf' }, { file_name: 'график.pdf' }],
+    }]);
 
     // Общий ключ: снят у разового — объект держит плановое (удалять нельзя); снят и у планового — удалить.
     const dropShared = await updateDeduction(one.id, base, { removeFileIds: [sharedFile.id] });
