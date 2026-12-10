@@ -80,6 +80,13 @@ const canEditHousing = (row: IHousingAllowanceRow): boolean => row.can_edit;
 const commentCell = (comment: string | null | undefined): ReactNode | undefined => (
   comment ? <span className={tableStyles.clamp2} title={comment}>{comment}</span> : undefined
 );
+/** Основание разовой и под ним её комментарий. */
+const supplementReasonBody = (row: ISupplementRegistryRow): ReactNode => (
+  <span className={fileStyles.reasonBody}>
+    <span className={fileStyles.reasonText}>{row.reason ?? '—'}</span>
+    {row.comment && <span className={fileStyles.reasonComment} title={row.comment}>{row.comment}</span>}
+  </span>
+);
 const PLANNED_CELL_RENDERERS = {
   comment: (row: IPayrollSupplementRow): ReactNode | undefined => (isDeletedDocument(row)
     ? <RegistryDeletedCell row={row}>{commentCell(row.comment) ?? (row.comment || '—')}</RegistryDeletedCell>
@@ -155,30 +162,21 @@ export const SupplementRegistry: FC<ISupplementRegistryProps> = ({ canEdit, onCl
   }, [openFile]);
   // Разовая: под основанием — комментарий, справа — 📎N (отдельным столбцам на 1280px места нет); у плановой основание —
   // её комментарий.
-  const reasonContent = useCallback((row: ISupplementRegistryRow): ReactNode | undefined => {
-    if (row.kind === 'planned') return commentCell(row.reason);
+  const fileButton = useCallback((row: ISupplementRegistryRow): ReactNode => {
     const count = supplementFileCount(row);
     const { supplement } = row;
-    if (!supplement || (count === null && !row.comment)) return undefined;
+    if (!supplement || count === null) return null;
     return (
-      <span className={fileStyles.reasonCell}>
-        <span className={fileStyles.reasonBody}>
-          <span className={fileStyles.reasonText}>{row.reason ?? '—'}</span>
-          {row.comment && <span className={fileStyles.reasonComment} title={row.comment}>{row.comment}</span>}
-        </span>
-        {count !== null && (
-          <button
-            type="button"
-            className={fileStyles.cellButton}
-            title="Файлы"
-            aria-label={`Файлы: ${row.full_name}, ${count}`}
-            onClick={() => openRowFiles(supplement)}
-          >
-            <Paperclip size={14} aria-hidden="true" />
-            {count}
-          </button>
-        )}
-      </span>
+      <button
+        type="button"
+        className={fileStyles.cellButton}
+        title="Файлы"
+        aria-label={`Файлы: ${row.full_name}, ${count}`}
+        onClick={() => openRowFiles(supplement)}
+      >
+        <Paperclip size={14} aria-hidden="true" />
+        {count}
+      </button>
     );
   }, [openRowFiles]);
   const cellRenderers = useMemo(() => ({
@@ -190,13 +188,18 @@ export const SupplementRegistry: FC<ISupplementRegistryProps> = ({ canEdit, onCl
       </span>
     ) : undefined),
     reason: (row: ISupplementRegistryRow): ReactNode | undefined => {
-      const content = reasonContent(row);
-      // Удалённая (миграция 402): под основанием — когда и кто удалил; 📎 остаётся — файлы сохранены.
-      return isDeletedDocument(row)
-        ? <RegistryDeletedCell row={row}>{content ?? (row.reason || '—')}</RegistryDeletedCell>
-        : content;
+      const deleted = isDeletedDocument(row);
+      if (row.kind === 'planned') {
+        const comment = commentCell(row.reason);
+        return deleted ? <RegistryDeletedCell row={row}>{comment ?? (row.reason || '—')}</RegistryDeletedCell> : comment;
+      }
+      const button = fileButton(row);
+      // Удалённая (миграция 402): под основанием — когда и кто удалил; 📎 не зачёркнут — файлы сохранены.
+      if (deleted) return <RegistryDeletedCell row={row} aside={button}>{supplementReasonBody(row)}</RegistryDeletedCell>;
+      if (!row.supplement || (button === null && !row.comment)) return undefined;
+      return <span className={fileStyles.reasonCell}>{supplementReasonBody(row)}{button}</span>;
     },
-  }), [reasonContent]);
+  }), [fileButton]);
 
   const handleEdit = (row: ISupplementRegistryRow) => {
     if (row.supplement) setEditor({ mode: 'supplement', row: row.supplement });

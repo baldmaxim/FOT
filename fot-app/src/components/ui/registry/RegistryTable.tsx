@@ -352,8 +352,13 @@ export const RegistryTable = <Row,>({
                   },
                 } : {})}
               >
-                <td className={styles.cellNum}>{group ? (group.first ? group.index + 1 : '') : index + 1}</td>
+                <td className={`${styles.cellNum}${deletedRow && group ? ` ${styles.cellGroupKeep}` : ''}`}>
+                  {group ? (group.first ? group.index + 1 : '') : index + 1}
+                </td>
                 {columns.map(column => {
+                  // Удалённая строка с группой: № и ФИО/отдел/должность — общие с действующими строками сотрудника ниже,
+                  // их не зачёркиваем (удалён документ, не сотрудник).
+                  const keep = deletedRow && groupColumns.has(column.key) ? ` ${styles.cellGroupKeep}` : '';
                   if (repeated && groupColumns.has(column.key)) {
                     return (
                       <td key={column.key} className={styles.cellText}>
@@ -364,12 +369,12 @@ export const RegistryTable = <Row,>({
                   const custom = cellRenderers?.[column.key]?.(row);
                   const valueClass = column.numeric ? `${styles.cellValue} ${styles.cellNumeric}` : styles.cellValue;
                   if (custom !== undefined) {
-                    return <td key={column.key} className={column.nowrap ? valueClass : styles.cellText}>{custom}</td>;
+                    return <td key={column.key} className={`${column.nowrap ? valueClass : styles.cellText}${keep}`}>{custom}</td>;
                   }
                   return column.nowrap ? (
-                    <td key={column.key} className={valueClass}>{column.text(row)}</td>
+                    <td key={column.key} className={`${valueClass}${keep}`}>{column.text(row)}</td>
                   ) : (
-                    <td key={column.key} className={styles.cellText}>
+                    <td key={column.key} className={`${styles.cellText}${keep}`}>
                       <span className={styles.clamp2}>{column.text(row)}</span>
                     </td>
                   );

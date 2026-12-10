@@ -89,7 +89,14 @@
 /* Удалённая доплата или удержание (402): зачёркнута и приглушена, осталась для истории. Пометка «Удалено … · кто»
    (.deletedNote) — inline-block внутри блока: зачёркивание строки на неё не переходит. */
 .table tbody tr.rowDeleted td { color: var(--text-muted); text-decoration: line-through; }
+/* № и столбцы сотрудника в группе (groupRows) — общие с его действующими строками: не зачёркнуты. */
+.table tbody tr.rowDeleted td.cellGroupKeep { text-decoration: none; }
+.table tbody tr.rowDeleted td.cellGroupKeep:not(.cellNum) { color: var(--text-primary); }
+/* Ячейка с пометкой: зачёркнуто только содержимое (.deletedBody), 📎 и пометка — нет. */
+.table tbody tr.rowDeleted td:has(> .deletedCell) { text-decoration: none; }
 .deletedCell { display: block; min-width: 0; }
+.deletedMain { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.deletedBody { flex: 1 1 auto; min-width: 0; text-decoration: line-through; }
 .deletedNote {
   display: inline-block;
   margin-top: 2px;
