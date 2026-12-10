@@ -1,8 +1,9 @@
 import { apiClient, ApiError } from '../api/client';
 
 /**
- * «Питание на участок» (миграция 404): сумма участка делится по отработанным дням табеля (правило «Дни» «Единого 1С»)
- * на удержания рабочих одним документом. Считает только сервер; окно показывает превью и сохраняет его хеш.
+ * «Питание на участок» (миграции 404, 406): сумма участка делится по дням табеля на выбранном объекте (колонка «Дни»
+ * строк «Единого 1С» по этому объекту) на удержания рабочих одним документом. Считает только сервер; окно показывает
+ * превью и сохраняет его хеш.
  */
 
 export interface IDistributionBrigade {
@@ -21,6 +22,14 @@ export interface IDistributionSites {
   kind: { id: number; name: string } | null;
   sites: IDistributionSite[];
   brigades: IDistributionBrigade[];
+}
+
+/** Объект, где у бригад участка есть дни за месяц: дни и рабочие на нём. */
+export interface IDistributionObject {
+  object_id: string;
+  name: string;
+  days: number;
+  workers: number;
 }
 
 export interface IDistributionRow {
@@ -53,6 +62,11 @@ export interface IDistributionPreview {
   kind: { id: number; name: string };
   supervisor: { employee_id: number; full_name: string };
   brigades: IDistributionBrigade[];
+  /** Объекты бригад за месяц — по убыванию дней. */
+  objects: IDistributionObject[];
+  /** Объект расчёта (не задан в запросе — с наибольшим числом дней); у бригад нет дней ни на одном — null. */
+  object_id: string | null;
+  object_name: string | null;
   rows: IDistributionRow[];
   removed: IDistributionRemovedRow[];
   total_days: number;
@@ -101,17 +115,22 @@ export interface IDistributionDocument {
   supervisor_name: string;
   brigade_ids: string[];
   brigade_names: string[];
+  /** Версия до 406 — null. */
+  object_id: string | null;
+  object_name: string | null;
   excluded_employee_ids: number[];
   calculated_at: string;
   rows: IDistributionDocumentRow[];
 }
 
-/** Что задаёт пользователь: участок, месяц, убранные. */
+/** Что задаёт пользователь: участок, месяц, объект, убранные. */
 export interface IDistributionParams {
   month: string;
   supervisor_employee_id: number;
   brigade_ids: string[];
   excluded_employee_ids: number[];
+  /** Превью: null — объект выберет сервер; /split, создание и правка — обязателен. */
+  object_id: string | null;
 }
 
 interface IApiResponse<T> {
@@ -143,6 +162,7 @@ export const deductionDistributionService = {
 
   split: async (
     params: IDistributionParams & {
+      object_id: string;
       total_amount: number;
       rows: Array<Pick<IDistributionRow, 'employee_id' | 'days' | 'brigade_days'>>;
     },
@@ -152,7 +172,7 @@ export const deductionDistributionService = {
 
   /** Повтор того же operation_id с тем же телом — replayed (уже сохранено). */
   create: async (
-    params: IDistributionParams & { operation_id: string; total_amount: number; preview_hash: string },
+    params: IDistributionParams & { object_id: string; operation_id: string; total_amount: number; preview_hash: string },
   ): Promise<{ document: IDistributionDocument; replayed: boolean }> => {
     const res = await apiClient.post<IApiResponse<IDistributionDocument> & { replayed?: boolean }>(BASE, params);
     return { document: res.data, replayed: res.replayed === true };
@@ -163,7 +183,7 @@ export const deductionDistributionService = {
 
   update: async (
     id: number,
-    params: IDistributionParams & { revision: number; total_amount: number; preview_hash: string },
+    params: IDistributionParams & { object_id: string; revision: number; total_amount: number; preview_hash: string },
   ): Promise<IDistributionDocument> =>
     (await apiClient.put<IApiResponse<IDistributionDocument>>(`${BASE}/${id}`, params)).data,
 

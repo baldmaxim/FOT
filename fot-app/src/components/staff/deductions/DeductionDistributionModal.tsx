@@ -42,8 +42,8 @@ const sortedStrings = (values: Iterable<string>): string[] => [...new Set(values
 const sortedNumbers = (values: Iterable<number>): number[] => [...new Set(values)].sort((a, b) => a - b);
 
 /**
- * «Питание на участок» (миграция 404): начальник участка → бригады, месяц, сумма — сервер делит её по отработанным
- * дням табеля; ✕ убирает рабочего (его дни выходят из Σ). Один документ: ✎ — новая версия «было → станет».
+ * «Питание на участок» (миграции 404, 406): начальник участка → бригады, объект, месяц, сумма — сервер делит её по
+ * дням табеля на объекте; ✕ убирает рабочего (его дни выходят из Σ). Один документ: ✎ — новая версия «было → станет».
  * Сохраняется ровно показанное (хеш превью); табель изменился — сервер присылает новый расчёт, сохранить ещё раз.
  */
 export const DeductionDistributionModal: FC<IDeductionDistributionModalProps> = ({
@@ -60,6 +60,8 @@ export const DeductionDistributionModal: FC<IDeductionDistributionModalProps> = 
   const [brigadeIds, setBrigadeIds] = useState<string[]>(() => sortedStrings(document?.brigade_ids ?? []));
   // Бригады в списке галочек, включая снятые и добавленные (снятая остаётся, чтобы вернуть).
   const [listedIds, setListedIds] = useState<string[]>(() => document?.brigade_ids ?? []);
+  // Выбранный объект; null — сервер возьмёт объект с наибольшим числом дней (смена участка, бригад, месяца).
+  const [objectId, setObjectId] = useState<string | null>(document?.object_id ?? null);
   const [excludedIds, setExcludedIds] = useState<number[]>(() => sortedNumbers(document?.excluded_employee_ids ?? []));
   const [amountRaw, setAmountRaw] = useState(document ? rateAmountInputValue(document.total_amount) : '');
   const [saving, setSaving] = useState(false);
@@ -73,7 +75,7 @@ export const DeductionDistributionModal: FC<IDeductionDistributionModalProps> = 
   const amountError = parsed && 'error' in parsed ? parsed.error : null;
 
   const preview = useDistributionPreview(api, {
-    distributionId: document?.id ?? null, month, supervisorId, brigadeIds, excludedIds, amount,
+    distributionId: document?.id ?? null, month, supervisorId, brigadeIds, objectId, excludedIds, amount,
   }, debouncedRaw === amountRaw);
 
   const brigadeNames = useMemo(() => {
@@ -106,15 +108,18 @@ export const DeductionDistributionModal: FC<IDeductionDistributionModalProps> = 
     setSupervisorId(id);
     setListedIds(ids);
     setBrigadeIds(sortedStrings(ids));
+    setObjectId(null);
     changed();
   };
   const toggleBrigade = (id: string) => {
     setBrigadeIds(current => (current.includes(id) ? current.filter(item => item !== id) : sortedStrings([...current, id])));
+    setObjectId(null);
     changed();
   };
   const addBrigade = (id: string) => {
     setListedIds(current => [...current, id]);
     setBrigadeIds(current => sortedStrings([...current, id]));
+    setObjectId(null);
     changed();
   };
   const toggleEmployee = (employeeId: number) => {
@@ -130,7 +135,8 @@ export const DeductionDistributionModal: FC<IDeductionDistributionModalProps> = 
   const previewError = preview.error instanceof ApiError ? preview.error.message : preview.error ? 'Не удалось рассчитать' : null;
 
   const submit = async (requestClose: () => void) => {
-    if (busy || block || !preview.split?.preview_hash || amount === null || supervisorId === null) return;
+    const previewObjectId = preview.objectId;
+    if (busy || block || !preview.split?.preview_hash || amount === null || supervisorId === null || !previewObjectId) return;
     setSaving(true);
     setError(null);
     const params = {
@@ -138,6 +144,7 @@ export const DeductionDistributionModal: FC<IDeductionDistributionModalProps> = 
       supervisor_employee_id: supervisorId,
       brigade_ids: brigadeIds,
       excluded_employee_ids: excludedIds,
+      object_id: previewObjectId,
       total_amount: amount,
       preview_hash: preview.split.preview_hash,
     };
@@ -200,9 +207,13 @@ export const DeductionDistributionModal: FC<IDeductionDistributionModalProps> = 
                 onToggleBrigade={toggleBrigade}
                 addable={addable}
                 onAddBrigade={addBrigade}
+                objects={preview.objectChoice.objects}
+                objectId={preview.objectChoice.selectedId}
+                objectName={preview.base?.object_name ?? null}
+                onObjectChange={value => { setObjectId(value); changed(); }}
                 month={month}
                 monthOptions={document ? null : oneTimeMonthOptions(currentMonth)}
-                onMonthChange={value => { setMonth(value); changed(); }}
+                onMonthChange={value => { setMonth(value); setObjectId(null); changed(); }}
                 amount={amountRaw}
                 onAmountChange={value => { setAmountRaw(value); changed(); }}
                 amountError={amountError}

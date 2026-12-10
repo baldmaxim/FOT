@@ -71,9 +71,9 @@ describe('«Удержания за месяц»: помесячные и пла
     expect(rows.map(row => [row.source, row.comment, row.files.length])).toEqual([['planned', null, 0], ['staff', 'Акт №5', 2]]);
     const table = buildDeductionMonthExport(rows);
     const headers = table.columns.map(column => column.label);
-    // 404: столбцы участка — между «Файлами» и «Удалено».
-    expect(headers.slice(-7)).toEqual(['Комментарий', 'Файлы', 'Участок', 'Дни', 'Σ дней участка', 'Расчёт от', 'Удалено']);
-    expect(table.rows.map(row => row.cells.slice(-7, -5))).toEqual([['—', '—'], ['Акт №5', 2]]);
+    // 404, 406: столбцы участка — между «Файлами» и «Удалено».
+    expect(headers.slice(-8)).toEqual(['Комментарий', 'Файлы', 'Участок', 'Объект', 'Дни', 'Σ дней участка', 'Расчёт от', 'Удалено']);
+    expect(table.rows.map(row => row.cells.slice(-8, -6))).toEqual([['—', '—'], ['Акт №5', 2]]);
 
     const plannedTable = buildPlannedDeductionExport([{ ...planned(5, 7, 'Каримов Акмал', '2026-11'), comment: 'Рассрочка' }]);
     expect(plannedTable.columns.map(column => column.label).slice(-3)).toEqual(['Комментарий', 'Файлы', 'Удалено']);

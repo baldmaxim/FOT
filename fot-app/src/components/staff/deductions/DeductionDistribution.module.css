@@ -26,6 +26,9 @@
 }
 .brigades legend { margin-bottom: 6px; padding: 0; }
 
+/* «Месяц» и «Сумма на участок» в одной строке (с 769px): поля прижаты к низу — подпись в две строки не сдвигает поле. */
+.monthAmount { align-items: end; }
+
 .placeholder {
   margin: 0;
   padding: 24px 12px;
@@ -229,6 +232,8 @@
 
 @media (min-width: 769px) {
   .container.container { width: min(720px, 100%); }
+  /* Месяц правки (текст вместо выбора) — высотой поля суммы. */
+  .monthAmount .monthFixed { min-height: 36px; }
   .blockHint { flex: 1 1 auto; margin-right: auto; }
 }
 

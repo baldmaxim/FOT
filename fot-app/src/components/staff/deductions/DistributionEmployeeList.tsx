@@ -62,7 +62,8 @@ export const DistributionEmployeeList: FC<IDistributionEmployeeListProps> = ({
       <ul className={styles.rows}>
         {rows.map(row => {
           const refused = !row.excluded && row.refusal !== null;
-          const after = row.excluded ? 'убран' : pending || row.amount === null ? '…' : formatMoney(row.amount);
+          // Сумма не введена — «—»; «…» — только пока считается.
+          const after = row.excluded ? 'убран' : pending ? '…' : row.amount === null ? '—' : formatMoney(row.amount);
           return (
             <li key={row.employee_id} className={cx(styles.row, row.excluded && styles.rowExcluded, refused && styles.rowRefused)}>
               <div className={styles.who}>
@@ -101,7 +102,7 @@ export const DistributionEmployeeList: FC<IDistributionEmployeeListProps> = ({
           <li key={`removed-${row.employee_id}`} className={cx(styles.row, styles.rowExcluded)}>
             <div className={styles.who}>
               <span className={styles.name}>{row.full_name}</span>
-              <span className={styles.meta}>Нет дней в бригадах участка за месяц — строка будет удалена</span>
+              <span className={styles.meta}>Нет дней на объекте за месяц — строка будет удалена</span>
             </div>
             <div className={styles.amount}>
               <span className={styles.previous}>{formatMoney(row.amount)} · {daysLabel(row.days)} →</span>
