@@ -2,7 +2,7 @@
  * Проверка справочника сотрудников для 1С (GET /api/public/v1/employees) на БД, только чтение: обходит все страницы
  * тем же кодом, что метод, и сверяет:
  *  - страницы без пропусков и повторов (ID_FOT по возрастанию);
- *  - покрытие: с кодом физлица 1С, датой рождения, табельным, организацией — у работающих и уволенных;
+ *  - покрытие: с кодом физлица 1С, датой рождения, табельным, организацией, учёткой портала — у работающих и уволенных;
  *  - состав ⊇ «сотрудники месяца» (staff-month) за месяцы --months: каждый ID_FOT месяца есть в справочнике;
  *  - --ids 587,1544 — эти ID_FOT есть в справочнике (выводятся статус, наличие кода физлица и даты рождения).
  *
@@ -49,6 +49,7 @@ async function main(): Promise<void> {
       with_birth_date: part.filter(row => row.birth_date !== null).length,
       with_tab_number: part.filter(row => row.tab_number !== null).length,
       without_organization: part.filter(row => row.organization === null).length,
+      portal_linked: part.filter(row => row.portal_linked).length,
     };
   };
   const byOrganization = rows.reduce<Record<string, number>>((acc, row) => {
@@ -76,7 +77,10 @@ async function main(): Promise<void> {
   const idsReport = ids.map(id => {
     const row = byId.get(id);
     return row
-      ? { id, status: row.status, dismissal_date: row.dismissal_date, id_all: row.id_all !== null, birth_date: row.birth_date !== null, organization: row.organization?.name ?? null }
+      ? {
+        id, status: row.status, dismissal_date: row.dismissal_date, id_all: row.id_all !== null, birth_date: row.birth_date !== null,
+        organization: row.organization?.name ?? null, portal_linked: row.portal_linked,
+      }
       : { id, missing: true };
   });
 

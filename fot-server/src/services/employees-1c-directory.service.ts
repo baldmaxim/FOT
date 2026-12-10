@@ -9,6 +9,9 @@
  * «Уволенных»; нет события — последний другой отдел из назначений). Организация — по тому же отделу: корень СУ-10 или
  * СМ (createDepartmentPlacer). Без карточек «не выгружать в 1С» и без не уволенных в «Декрете»
  * (employees-1c-exclusion.ts).
+ *
+ * portal_linked — к сотруднику привязана одобренная учётка портала («Система» → «Все пользователи»,
+ * user_profiles.employee_id). Время привязки не хранится и не отдаётся; у сотрудника бывает две учётки — строка одна.
  */
 import { query } from '../config/postgres.js';
 import { decreeDepartmentIds, excludedFrom1cSql } from './employees-1c-exclusion.js';
@@ -50,6 +53,7 @@ export interface IDirectoryEmployee {
   hire_date: string | null;
   dismissal_date: string | null;
   status: DirectoryStatus;
+  portal_linked: boolean;
 }
 
 interface IDirectorySqlRow {
@@ -66,6 +70,7 @@ interface IDirectorySqlRow {
   hire_date: string | null;
   dismissal_date: string | null;
   employment_status: string;
+  portal_linked: boolean;
 }
 
 /**
@@ -96,7 +101,8 @@ const DIRECTORY_SQL = `
          to_char(b.birth_date, 'YYYY-MM-DD') AS birth_date, NULLIF(btrim(b.tab_number), '') AS tab_number,
          b.directory_department_id::text AS department_id, p.name AS position,
          to_char(b.hire_date, 'YYYY-MM-DD') AS hire_date, to_char(b.dismissal_date, 'YYYY-MM-DD') AS dismissal_date,
-         b.employment_status
+         b.employment_status,
+         EXISTS (SELECT 1 FROM user_profiles up WHERE up.employee_id = b.id AND up.is_approved) AS portal_linked
     FROM base b
     LEFT JOIN employee_hr_profiles h ON h.employee_id = b.id
     LEFT JOIN positions p ON p.id = b.position_id
@@ -144,6 +150,7 @@ export const listDirectoryEmployees = async (filters: IDirectoryFilters): Promis
       hire_date: row.hire_date,
       dismissal_date: row.dismissal_date,
       status: row.employment_status === 'fired' ? 'fired' : 'active',
+      portal_linked: row.portal_linked === true,
     };
   });
   return { rows, nextAfterId: found.length > filters.limit && rows.length > 0 ? rows[rows.length - 1].employee_id : null };

@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 // Справочник сотрудников для 1С на настоящем PostgreSQL: состав (подрядчики по текущему отделу, по отделу увольнения и
 // по назначениям; архивные; уволенные до 06.2026; «уволен без даты»; «не выгружать в 1С» и «Декрет» — с колонкой 386
-// и без неё), организация по отделу увольнения, поиск по коду физлица и ID_FOT, статус, страницы без пропусков.
+// и без неё), организация по отделу увольнения, поиск по коду физлица и ID_FOT, статус, страницы без пропусков,
+// привязка учётки портала (только одобренная; две учётки — одна строка).
 // Запускается только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД.
 
 const PG_URL = process.env.FOT_TEST_PG_URL;
@@ -35,7 +36,7 @@ const ALL: IDirectoryFilters = { idAll: null, employeeId: null, status: null, af
 describe.skipIf(!PG_URL)('employees-1c-directory — PostgreSQL', () => {
   beforeAll(async () => {
     await sql(`DROP TABLE IF EXISTS org_departments, employees, employee_hr_profiles, positions, employee_dismissal_events,
-                 employee_assignments CASCADE`);
+                 employee_assignments, user_profiles CASCADE`);
     await sql('CREATE TABLE org_departments (id uuid PRIMARY KEY, parent_id uuid, name text NOT NULL, kind text)');
     await sql(`CREATE TABLE employees (id int PRIMARY KEY, full_name text, last_name text, first_name text, middle_name text,
                  birth_date date, tab_number text, org_department_id uuid, position_id uuid, hire_date date, dismissal_date date,
@@ -45,6 +46,7 @@ describe.skipIf(!PG_URL)('employees-1c-directory — PostgreSQL', () => {
     await sql(`CREATE TABLE employee_dismissal_events (employee_id int, from_department_id uuid, cancelled boolean DEFAULT false,
                  created_at timestamptz DEFAULT now())`);
     await sql('CREATE TABLE employee_assignments (employee_id int, org_department_id uuid, effective_from date, effective_to date)');
+    await sql('CREATE TABLE user_profiles (id uuid PRIMARY KEY, employee_id int, is_approved boolean NOT NULL DEFAULT false)');
 
     await sql(`INSERT INTO org_departments VALUES
                  ($1, NULL, 'Объект', 'object'), ($2, $1, '(СУ-10) ООО СУ-10', NULL), ($3, $1, '(СМ) Служба Механизации', NULL),
@@ -80,6 +82,12 @@ describe.skipIf(!PG_URL)('employees-1c-directory — PostgreSQL', () => {
     await sql(`INSERT INTO employee_assignments VALUES (9, $1, '2025-01-01', '2026-03-31'), (9, $2, '2026-04-01', '2026-09-15'),
                  (9, $3, '2026-09-16', NULL), (10, $4, '2026-01-01', '2026-09-15'), (10, $3, '2026-09-16', NULL)`,
     [SU10_PTO, SM_GARAGE, ARCH, CONTR_CO]);
+    // Учётки портала: 1 — одобренная; 2 — привязана, но не одобрена; 4 — две (одобренная и нет); учётка без
+    // сотрудника (employee_id NULL) ни к кому не относится.
+    await sql(`INSERT INTO user_profiles VALUES
+                 ('f0000000-0000-4000-8000-000000000001', 1, true), ('f0000000-0000-4000-8000-000000000002', 2, false),
+                 ('f0000000-0000-4000-8000-000000000004', 4, true), ('f0000000-0000-4000-8000-000000000044', 4, false),
+                 ('f0000000-0000-4000-8000-000000000009', NULL, true)`);
   });
 
   afterAll(async () => {
@@ -103,13 +111,17 @@ describe.skipIf(!PG_URL)('employees-1c-directory — PostgreSQL', () => {
       employee_id: 1, id_all: null, full_name: 'Иванов Иван Иванович', last_name: 'Иванов', first_name: 'Иван',
       middle_name: 'Иванович', birth_date: '1990-05-01', tab_number: '0001',
       organization: { inn: '7736255508', name: 'СУ-10' }, department: { id: SU10_PTO, name: 'Отдел ПТО' },
-      position: 'Инженер ПТО', hire_date: '2024-01-10', dismissal_date: null, status: 'active',
+      position: 'Инженер ПТО', hire_date: '2024-01-10', dismissal_date: null, status: 'active', portal_linked: true,
     });
     expect(petrov.organization).toEqual({ inn: '7705794997', name: 'Служба механизации' });
+    expect(petrov.portal_linked).toBe(false);
     expect(savkin).toMatchObject({
       id_all: ID_ALL, status: 'fired', dismissal_date: '2026-11-20', department: { id: SU10_PTO }, organization: { name: 'СУ-10' },
+      portal_linked: true,
     });
-    expect(noEvent).toMatchObject({ department: { id: SM_GARAGE }, organization: { name: 'Служба механизации' } });
+    expect(noEvent).toMatchObject({
+      department: { id: SM_GARAGE }, organization: { name: 'Служба механизации' }, portal_linked: false,
+    });
 
     expect((await listDirectoryEmployees({ ...ALL, idAll: ID_ALL })).rows.map(row => row.employee_id)).toEqual([4]);
     expect((await listDirectoryEmployees({ ...ALL, employeeId: 2 })).rows.map(row => row.employee_id)).toEqual([2]);

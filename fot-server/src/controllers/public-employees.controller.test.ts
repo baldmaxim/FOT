@@ -35,7 +35,7 @@ const ROW = {
   employee_id: 1544, id_all: ID_ALL.toLowerCase(), full_name: 'Савкин Дмитрий Александрович', last_name: 'Савкин',
   first_name: 'Дмитрий', middle_name: 'Александрович', birth_date: '1980-01-31', tab_number: '0000-01544',
   organization: { inn: '7736255508', name: 'СУ-10' }, department: { id: 'd1', name: 'Отдел' }, position: 'Инженер',
-  hire_date: '2024-03-01', dismissal_date: '2026-11-20', status: 'fired',
+  hire_date: '2024-03-01', dismissal_date: '2026-11-20', status: 'fired', portal_linked: true,
 };
 
 describe('public-employees.controller', () => {
