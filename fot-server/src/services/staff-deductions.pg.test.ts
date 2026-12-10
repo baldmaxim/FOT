@@ -282,7 +282,6 @@ describe.skipIf(!PG_URL)('«Удержания» кадров на PostgreSQL', 
       // 404: не строка «Питания на участок» — полей документа нет.
       distribution_id: null, worked_days: null, brigade_days: null, distribution_total_amount: null,
       distribution_total_days: null, distribution_supervisor_name: null, distribution_brigade_names: null,
-      distribution_object_name: null,
       distribution_calculated_at: null,
     });
     const again = await addDeduction(1, { kind_id: garbage, subkind_id: null, month: '2026-10', amount: 2500 });

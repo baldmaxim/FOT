@@ -64,8 +64,6 @@ export interface IStaffDeduction extends IStaffDeductionViolation {
   distribution_total_days: number | null;
   distribution_supervisor_name: string | null;
   distribution_brigade_names: string[] | null;
-  /** Объект расчёта строки (406); до 406 и обычное удержание — null. */
-  distribution_object_name: string | null;
   distribution_calculated_at: string | null;
 }
 
@@ -133,7 +131,6 @@ const DEDUCTION_SELECT = `
          s.distribution_id, s.worked_days, s.brigade_days,
          dv.total_amount::text AS distribution_total_amount, dv.total_days AS distribution_total_days,
          dv.supervisor_name AS distribution_supervisor_name, dv.brigade_names AS distribution_brigade_names,
-         dv.object_name AS distribution_object_name,
          to_char(dv.calculated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS distribution_calculated_at,
          s.violation_object_id::text AS violation_object_id, vo.name AS violation_object_name,
          s.violation_place, to_char(s.violation_date, 'YYYY-MM-DD') AS violation_date,

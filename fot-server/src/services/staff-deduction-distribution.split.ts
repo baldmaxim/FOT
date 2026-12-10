@@ -1,9 +1,9 @@
 /**
  * «Питание на участок» (миграция 404): деление суммы участка по отработанным дням — чистые функции, без БД.
  *
- * Доля = сумма × дни человека ÷ Σ дней, в целых копейках (BigInt: 9 999 999 999,99 ₽ × 31 день не помещается в
- * точность double). Недостающие копейки раздаются по наибольшим остаткам; ничьи — остаток ↓, дни ↓, employee_id ↑.
- * Σ долей = сумме участка до копейки.
+ * Доля = сумма × дни человека ÷ Σ дней, в целых рублях (решение 10.12; BigInt: 9 999 999 999 ₽ × 31 день не
+ * помещается в точность double). Сумма участка — только целыми рублями. Недостающие рубли раздаются по наибольшим
+ * остаткам; ничьи — остаток ↓, дни ↓, employee_id ↑. Σ долей = сумме участка ровно.
  */
 import { createHash } from 'crypto';
 
@@ -19,8 +19,10 @@ export interface ISplitShare extends IDaysItem {
 export type SplitRefusal =
   /** Нет рабочих с днями > 0 (или убраны все). */
   | 'no_days'
-  /** У кого-то доля меньше копейки. */
-  | 'below_kopeck'
+  /** Сумма с копейками: доли целыми рублями ровно её не дадут. */
+  | 'not_whole_rubles'
+  /** У кого-то доля меньше рубля. */
+  | 'below_ruble'
   /** Один сотрудник дважды. */
   | 'duplicate';
 
@@ -28,7 +30,8 @@ export type SplitResult = { ok: true; shares: ISplitShare[]; totalDays: number }
 
 export const SPLIT_REFUSAL_MESSAGES: Record<SplitRefusal, string> = {
   no_days: 'Нет рабочих с отработанными днями',
-  below_kopeck: 'При указанной сумме у некоторых сотрудников удержание меньше одной копейки',
+  not_whole_rubles: 'Сумма на участок — целыми рублями',
+  below_ruble: 'При указанной сумме у некоторых сотрудников удержание меньше рубля',
   duplicate: 'Сотрудник указан дважды',
 };
 
@@ -47,23 +50,30 @@ export const kopecksToAmount = (kopecks: bigint): string => {
   return `${sign}${abs / 100n}.${(abs % 100n).toString().padStart(2, '0')}`;
 };
 
-/** Делит totalKopecks по дням. Строки с 0 дней не участвуют (в ответе их нет). Порядок ответа — employee_id ↑. */
+const KOPECKS_PER_RUBLE = 100n;
+
+/**
+ * Делит totalKopecks (целые рубли) по дням долями в целых рублях; ответ — в копейках. Строки с 0 дней не участвуют
+ * (в ответе их нет). Порядок ответа — employee_id ↑.
+ */
 export const splitByDays = (totalKopecks: bigint, items: readonly IDaysItem[]): SplitResult => {
   const seen = new Set<number>();
   for (const item of items) {
     if (seen.has(item.employee_id)) return { ok: false, reason: 'duplicate' };
     seen.add(item.employee_id);
   }
+  if (totalKopecks % KOPECKS_PER_RUBLE !== 0n) return { ok: false, reason: 'not_whole_rubles' };
   const working = items.filter((item) => item.days > 0);
   const totalDays = working.reduce((sum, item) => sum + item.days, 0);
   if (working.length === 0 || totalDays <= 0) return { ok: false, reason: 'no_days' };
 
+  const totalRubles = totalKopecks / KOPECKS_PER_RUBLE;
   const denominator = BigInt(totalDays);
   const parts = working.map((item) => {
-    const numerator = totalKopecks * BigInt(item.days);
-    return { ...item, kopecks: numerator / denominator, remainder: numerator % denominator };
+    const numerator = totalRubles * BigInt(item.days);
+    return { ...item, rubles: numerator / denominator, remainder: numerator % denominator };
   });
-  let leftover = totalKopecks - parts.reduce((sum, part) => sum + part.kopecks, 0n);
+  let leftover = totalRubles - parts.reduce((sum, part) => sum + part.rubles, 0n);
   const order = [...parts].sort((a, b) => {
     if (a.remainder !== b.remainder) return a.remainder > b.remainder ? -1 : 1;
     if (a.days !== b.days) return b.days - a.days;
@@ -71,13 +81,13 @@ export const splitByDays = (totalKopecks: bigint, items: readonly IDaysItem[]): 
   });
   for (const part of order) {
     if (leftover <= 0n) break;
-    part.kopecks += 1n;
+    part.rubles += 1n;
     leftover -= 1n;
   }
-  if (parts.some((part) => part.kopecks <= 0n)) return { ok: false, reason: 'below_kopeck' };
+  if (parts.some((part) => part.rubles <= 0n)) return { ok: false, reason: 'below_ruble' };
 
   const shares = parts
-    .map(({ employee_id, days, kopecks }) => ({ employee_id, days, kopecks }))
+    .map(({ employee_id, days, rubles }) => ({ employee_id, days, kopecks: rubles * KOPECKS_PER_RUBLE }))
     .sort((a, b) => a.employee_id - b.employee_id);
   return { ok: true, shares, totalDays };
 };
@@ -107,8 +117,6 @@ export interface IDistributionRequest {
   brigade_ids: readonly string[];
   excluded_employee_ids: readonly number[];
   total_kopecks: bigint;
-  /** Объект (406): делится по дням только на нём. */
-  object_id: string | null;
 }
 
 const requestPayload = (request: IDistributionRequest) => ({
@@ -117,7 +125,6 @@ const requestPayload = (request: IDistributionRequest) => ({
   brigade_ids: sortedStrings(request.brigade_ids),
   excluded_employee_ids: sortedNumbers(request.excluded_employee_ids),
   total: request.total_kopecks.toString(),
-  object_id: request.object_id,
 });
 
 /** Хеш тела создания: порядок бригад и убранных не важен. */

@@ -41,7 +41,6 @@ const BRIGADE_MESSAGE = 'Выберите бригаду';
 const MAX_BRIGADES = 30;
 const MAX_EMPLOYEES = 2000;
 const HASH_MESSAGE = 'Расчёт устарел — обновите окно';
-const OBJECT_MESSAGE = 'Выберите объект';
 
 const uniqueBy = <T>(key: (value: T) => string | number) => (values: T[]): boolean => (
   new Set(values.map(key)).size === values.length
@@ -60,16 +59,11 @@ const baseSchema = z.object({
     .refine(uniqueBy(id => id), 'Сотрудник указан дважды')
     .optional()
     .transform(value => value ?? []),
-  // Объект (406): в превью не задан — объект с наибольшим числом дней.
-  object_id: z.string({ invalid_type_error: OBJECT_MESSAGE }).uuid(OBJECT_MESSAGE)
-    .nullable()
-    .optional()
-    .transform(value => value ?? null),
 });
 
-const requiredObjectSchema = z.string({ required_error: OBJECT_MESSAGE, invalid_type_error: OBJECT_MESSAGE }).uuid(OBJECT_MESSAGE);
-
-const totalSchema = payrollPositiveMoneySchema('Укажите сумму на участок');
+// Доли — целыми рублями (решение 10.12): сумма с копейками ровно не делится.
+const totalSchema = payrollPositiveMoneySchema('Укажите сумму на участок')
+  .refine(value => Number.isInteger(value), 'Сумма на участок — целыми рублями');
 const hashSchema = z.string({ required_error: HASH_MESSAGE, invalid_type_error: HASH_MESSAGE }).regex(/^[0-9a-f]{64}$/, HASH_MESSAGE);
 
 const previewSchema = baseSchema.extend({
@@ -79,7 +73,6 @@ const previewSchema = baseSchema.extend({
 
 const daysSchema = z.number().int().min(0).max(31);
 const splitSchema = baseSchema.extend({
-  object_id: requiredObjectSchema,
   total_amount: totalSchema,
   rows: z.array(z.object({
     employee_id: payrollEmployeeIdSchema,
@@ -89,14 +82,12 @@ const splitSchema = baseSchema.extend({
 });
 
 const createSchema = baseSchema.extend({
-  object_id: requiredObjectSchema,
   operation_id: z.string({ required_error: HASH_MESSAGE }).uuid(HASH_MESSAGE),
   total_amount: totalSchema,
   preview_hash: hashSchema,
 });
 
 const updateSchema = baseSchema.extend({
-  object_id: requiredObjectSchema,
   revision: z.number({ required_error: HASH_MESSAGE }).int().positive(),
   total_amount: totalSchema,
   preview_hash: hashSchema,
@@ -108,7 +99,6 @@ const toInput = (body: z.output<typeof baseSchema> & { total_amount: number | nu
   brigade_ids: body.brigade_ids.map(id => id.toLowerCase()),
   excluded_employee_ids: body.excluded_employee_ids,
   total_kopecks: body.total_amount === null ? null : amountToKopecks(body.total_amount),
-  object_id: body.object_id === null ? null : body.object_id.toLowerCase(),
 });
 
 /** Галочка «Удержания» в назначениях (миграция 351): охват — вся организация. */

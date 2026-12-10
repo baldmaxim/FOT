@@ -10,12 +10,7 @@ import { effectiveDepartmentSql } from './employees-export.service.js';
 import type { IBrigadeApprovalRow } from './payroll/brigade-salary-source.service.js';
 import { payrollContractorDeptsCte } from './payroll/payroll-registry-scope.service.js';
 import { needsSummaryCalc } from './payroll/payroll-summary-calc.rules.js';
-import {
-  siteOnObject,
-  type ISiteDays,
-  type ISiteDaysByObject,
-  type ISiteObject,
-} from './staff-deduction-distribution-days.service.js';
+import type { ISiteDays } from './staff-deduction-distribution-days.service.js';
 import {
   kopecksToAmount,
   previewHash,
@@ -69,11 +64,6 @@ export interface IDistributionPreview {
   kind: { id: number; name: string };
   supervisor: { employee_id: number; full_name: string };
   brigades: Array<{ id: string; name: string }>;
-  /** Объекты бригад за месяц с днями (406) — выбор «Объекта»; по убыванию дней. */
-  objects: ISiteObject[];
-  /** Объект расчёта: делится по дням только на нём; у бригад нет дней на объектах — null. */
-  object_id: string | null;
-  object_name: string | null;
   rows: IDistributionRow[];
   removed: IDistributionRemovedRow[];
   /** Σ дней участников (без убранных). */
@@ -103,8 +93,6 @@ export interface IPreviewParams {
   total_kopecks: bigint | null;
   /** Правка: документ (его строки — «было», его же «Питание» не предупреждение). */
   distribution_id: number | null;
-  /** Объект (406): в превью null — объект с наибольшим числом дней; в делёже и хешах — выбранный. */
-  object_id: string | null;
 }
 
 interface IStateRow {
@@ -206,10 +194,9 @@ interface IPreviousRow {
 }
 
 /**
- * Предупреждения (не запрет): табель бригады за месяц не утверждён (считаем по текущему); «Питание» этим бригадам на
- * этом объекте за месяц уже внесено другим документом;
- * у рабочих уже есть «Питание» за месяц (только действующие, свой документ не считается); «К выплате» уже согласовано
- * (391) или «Остаток» отправлен в 1С (394) — пересчёт изменит остаток.
+ * Предупреждения (не запрет): табель бригады за месяц не утверждён (считаем по текущему); «Питание» этим бригадам за
+ * месяц уже внесено другим документом; у рабочих уже есть «Питание» за месяц (только действующие, свой документ не
+ * считается); «К выплате» уже согласовано (391) или «Остаток» отправлен в 1С (394) — пересчёт изменит остаток.
  */
 const buildWarnings = async (
   exec: DbExecutor,
@@ -234,9 +221,8 @@ const buildWarnings = async (
        JOIN staff_deduction_distribution_versions v ON v.distribution_id = d.id AND v.revision = d.revision
       WHERE d.month = $1::date AND d.deleted_at IS NULL AND d.id IS DISTINCT FROM $3::int
         AND v.brigade_ids && $2::uuid[]
-        AND (v.object_id IS NULL OR $4::uuid IS NULL OR v.object_id = $4::uuid)
       ORDER BY d.created_at`,
-    [monthStart, params.brigade_ids, params.distribution_id, params.object_id],
+    [monthStart, params.brigade_ids, params.distribution_id],
   )).rows;
   for (const other of others) {
     warnings.push(`Питание за ${monthTitle(params.month)} этим бригадам уже внесено: участок ${other.supervisor_name}, `
@@ -290,7 +276,6 @@ export const distributionRequest = (params: IPreviewParams, totalKopecks: bigint
   brigade_ids: params.brigade_ids,
   excluded_employee_ids: params.excluded_employee_ids,
   total_kopecks: totalKopecks,
-  object_id: params.object_id,
 });
 
 /**
@@ -323,34 +308,12 @@ export const shareRows = (
   return { amounts, total_days: split.totalDays, split_error: null, preview_hash: hash, per_day: kopecksToAmount(perDay) };
 };
 
-/**
- * Объект расчёта: запрошенный (название — из списка объектов, иначе из skud_objects: у бригад могло не остаться дней на
- * нём), не запрошен — с наибольшим числом дней. Нет такого объекта или объектов нет — null.
- */
-const resolveObject = async (
-  exec: DbExecutor,
-  site: ISiteDaysByObject,
-  requested: string | null,
-): Promise<{ id: string; name: string } | null> => {
-  if (requested === null) {
-    const top = site.objects[0];
-    return top ? { id: top.object_id, name: top.name } : null;
-  }
-  const known = site.objects.find(object => object.object_id === requested);
-  if (known) return { id: known.object_id, name: known.name };
-  const row = (await exec.query<{ name: string }>('SELECT name FROM skud_objects WHERE id = $1::uuid', [requested])).rows[0];
-  return row ? { id: requested, name: row.name } : null;
-};
-
-/** Превью по уже посчитанным дням участка (siteByObject — тем же exec): делится по дням на объекте params.object_id. */
+/** Превью по уже посчитанным дням участка (site — тем же exec). */
 export const buildDistributionPreview = async (
   exec: DbExecutor,
-  siteByObject: ISiteDaysByObject,
-  requestParams: IPreviewParams,
+  site: ISiteDays,
+  params: IPreviewParams,
 ): Promise<IDistributionPreview> => {
-  const object = await resolveObject(exec, siteByObject, requestParams.object_id);
-  const params: IPreviewParams = { ...requestParams, object_id: object?.id ?? null };
-  const site = siteOnObject(siteByObject, params.object_id);
   const excluded = new Set(params.excluded_employee_ids);
   const workerIds = site.workers.map(worker => worker.employee_id);
   const participantIds = workerIds.filter(id => !excluded.has(id));
@@ -388,9 +351,6 @@ export const buildDistributionPreview = async (
     kind: params.kind,
     supervisor: params.supervisor,
     brigades: site.brigades.map(brigade => ({ id: brigade.id, name: brigade.name })),
-    objects: siteByObject.objects,
-    object_id: object?.id ?? null,
-    object_name: object?.name ?? null,
     rows,
     removed,
     total_days: shares.total_days,

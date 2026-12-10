@@ -1,21 +1,19 @@
-// «Питание на участок» (миграции 404, 406): дни рабочих участка за месяц на объекте — тем же кодом, что окно
-// (computeSiteDays + siteOnObject), только чтение, в одном снимке БД. Сверка с файлом «Единого 1С» по объекту: число
-// работающих и уволенных, Σ часов работающих, дни отдельных людей. Без --object — объект с наибольшим числом дней (как
-// окно); objects — сводка по всем объектам бригад.
+// «Питание на участок» (миграция 404): дни рабочих участка за месяц — тем же кодом, что окно (computeSiteDays), только
+// чтение, в одном снимке БД. Сверка с файлом «Единого 1С» из письма: число работающих и уволенных, Σ часов работающих,
+// дни отдельных людей.
 //
 // Usage:
-//   npx tsx scripts/report-site-deduction-days.ts --supervisor=52 --month=2026-11 [--object=uuid] [--brigades=uuid,uuid] [--names=Муродова,Нуралиев] [--all]
+//   npx tsx scripts/report-site-deduction-days.ts --supervisor=52 --month=2026-11 [--brigades=uuid,uuid] [--names=Муродова,Нуралиев] [--all]
 
 import { parseArgs } from 'node:util';
 
 import { closeDb, query, runInReadOnlySnapshot } from '../src/config/postgres.js';
 import { listSupervisedBrigadeIds } from '../src/services/brigade-supervisors.service.js';
-import { computeSiteDays, siteOnObject } from '../src/services/staff-deduction-distribution-days.service.js';
+import { computeSiteDays } from '../src/services/staff-deduction-distribution-days.service.js';
 import { resolveKnownArchiveDepartmentId } from '../src/services/timesheet-department-assignments.service.js';
 
 const { values } = parseArgs({ args: process.argv.slice(2), strict: true, options: {
   supervisor: { type: 'string' }, month: { type: 'string' }, brigades: { type: 'string' }, names: { type: 'string' }, all: { type: 'boolean' },
-  object: { type: 'string' },
 } });
 
 const MONTH = values.month ?? '';
@@ -33,18 +31,14 @@ const main = async (): Promise<void> => {
   ));
   const archiveId = await resolveKnownArchiveDepartmentId();
   const startedAt = Date.now();
-  const byObject = await runInReadOnlySnapshot(client => computeSiteDays(client, MONTH, brigades, archiveId));
+  const site = await runInReadOnlySnapshot(client => computeSiteDays(client, MONTH, brigades, archiveId));
   const elapsed = Date.now() - startedAt;
-  const objectId = values.object?.toLowerCase() ?? byObject.objects[0]?.object_id ?? null;
-  const site = siteOnObject(byObject, objectId);
 
   const working = site.workers.filter(worker => worker.employment_status !== 'fired');
   const fired = site.workers.filter(worker => worker.employment_status === 'fired');
   console.log(JSON.stringify({
     month: MONTH,
     elapsed_ms: elapsed,
-    object: byObject.objects.find(object => object.object_id === objectId)?.name ?? objectId,
-    objects: byObject.objects,
     brigades: site.brigades.map(brigade => ({
       name: brigade.name,
       closed: brigade.closure.closed,
