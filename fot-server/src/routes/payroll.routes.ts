@@ -174,14 +174,17 @@ router.delete('/dormitory-allowances/:id', deductionsEdit, payrollDormitoryAllow
 router.get('/staff-deductions', deductionsView, payrollStaffDeductionsController.list);
 // «Место» нарушения (миграция 383): объекты для окна удержания.
 router.get('/staff-deductions/objects', deductionsView, payrollStaffDeductionsController.violationObjects);
-router.post('/staff-deductions', termsEdit, payrollStaffDeductionsController.add);
-router.patch('/staff-deductions/:id', termsEdit, payrollStaffDeductionsController.update);
+// Комментарий и файлы удержаний (миграция 403): multipart, как у разовой доплаты; ссылка на файл — по праву видеть.
+router.post('/staff-deductions', termsEdit, acceptSupplementFiles, payrollStaffDeductionsController.add);
+router.patch('/staff-deductions/:id', termsEdit, acceptSupplementFiles, payrollStaffDeductionsController.update);
+router.get('/staff-deductions/:id/files/:fileId/url', deductionsView, payrollStaffDeductionsController.fileUrl);
 router.delete('/staff-deductions/:id', termsEdit, payrollStaffDeductionsController.remove);
 // «Плановые удержания» (миграция 357): те же записи, что у кадров; by-month — развёртка по месяцам, как в расчёте.
 router.get('/planned-deductions', deductionsView, payrollPlannedDeductionsController.list);
 router.get('/planned-deductions/by-month', deductionsView, payrollPlannedDeductionsController.listByMonth);
-router.post('/planned-deductions', termsEdit, payrollPlannedDeductionsController.add);
-router.patch('/planned-deductions/:id', termsEdit, payrollPlannedDeductionsController.update);
+router.post('/planned-deductions', termsEdit, acceptSupplementFiles, payrollPlannedDeductionsController.add);
+router.patch('/planned-deductions/:id', termsEdit, acceptSupplementFiles, payrollPlannedDeductionsController.update);
+router.get('/planned-deductions/:id/files/:fileId/url', deductionsView, payrollPlannedDeductionsController.fileUrl);
 router.delete('/planned-deductions/:id', termsEdit, payrollPlannedDeductionsController.remove);
 // «Экспорт» видимых строк таблицы (:table — housing, supplements, compensation-stops, overtime-stops, dormitory-allowances,
 // dormitory-stays, deductions, planned-deductions, summary).

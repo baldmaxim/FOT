@@ -139,6 +139,12 @@ export const r2Service = {
   generatePayrollSupplementKey: (employeeId: number, ext: string): string =>
     `payroll-supplements/${employeeId}/${randomUUID()}${ext || '.bin'}`,
 
+  /**
+   * Файл удержания (миграция 403): без сотрудника в ключе — на один объект ссылаются строки нескольких удержаний
+   * (пакет на нескольких, «Копировать»).
+   */
+  generatePayrollDeductionKey: (ext: string): string => `payroll-deductions/${randomUUID()}${ext || '.bin'}`,
+
   /** Файл шаблона графика работы (миграция 376). */
   generateWorkScheduleKey: (scheduleId: string, ext: string): string =>
     `work-schedules/${scheduleId}/${randomUUID()}${ext || '.bin'}`,

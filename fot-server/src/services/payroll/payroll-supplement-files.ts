@@ -81,14 +81,16 @@ export const deleteSupplementObjects = async (keys: readonly string[]): Promise<
 
 /**
  * Загрузить файлы в R2 по одному. Упал N-й — удаляются уже загруженные и бросается SupplementFileUploadError.
+ * makeKey — ключ по расширению; по умолчанию — ключ разовой доплаты сотрудника (удержания — без сотрудника, 403).
  */
 export const uploadSupplementFiles = async (
   employeeId: number,
   files: readonly IPreparedSupplementFile[],
+  makeKey: (ext: string) => string = ext => r2Service.generatePayrollSupplementKey(employeeId, ext),
 ): Promise<INewOneTimeSupplementFile[]> => {
   const uploaded: INewOneTimeSupplementFile[] = [];
   for (const file of files) {
-    const r2Key = r2Service.generatePayrollSupplementKey(employeeId, file.ext);
+    const r2Key = makeKey(file.ext);
     try {
       await r2Service.uploadObject(r2Key, file.buffer, file.mimeType);
     } catch (error) {

@@ -1,14 +1,17 @@
 /**
- * Миграция 402 (удалённые доплаты и удержания остаются для истории) для PG-тестов «Зарплаты» и удержаний: настоящий
- * текст docs/migrations/402_…sql, но только операторы таблиц, которые есть в схеме теста, — фикстуры собирают лишь
- * нужные им таблицы. Каждый оператор миграции касается одной из четырёх таблиц; оператор без неё — ошибка (миграцию
- * поменяли, хелпер — нет). Нужна user_profiles: deleted_by ссылается на неё.
+ * Миграции 402 (удалённые доплаты и удержания остаются для истории) и 403 (комментарий и файлы удержаний) для PG-тестов
+ * «Зарплаты» и удержаний: настоящий текст docs/migrations/40x_…sql, но только операторы таблиц, которые есть в схеме
+ * теста, — фикстуры собирают лишь нужные им таблицы. Каждый оператор миграции касается одной из известных таблиц;
+ * оператор без неё — ошибка (миграцию поменяли, хелпер — нет). 402 нужна user_profiles: deleted_by ссылается на неё.
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const MIGRATION_402 = fileURLToPath(
   new URL('../../../docs/migrations/402_payroll_documents_soft_delete.sql', import.meta.url),
+);
+const MIGRATION_403 = fileURLToPath(
+  new URL('../../../docs/migrations/403_payroll_deduction_comment_files.sql', import.meta.url),
 );
 
 const TABLES = [
@@ -23,8 +26,8 @@ type Run = (sql: string, params?: unknown[]) => Promise<unknown>;
 type Read = (sql: string, params?: unknown[]) => Promise<{ rows: Array<{ table_name: string }> }>;
 
 /** Операторы миграции между BEGIN и COMMIT, без строк-комментариев. */
-const migrationStatements = (): string[] => {
-  const sql = readFileSync(MIGRATION_402, 'utf8');
+const migrationStatements = (file: string): string[] => {
+  const sql = readFileSync(file, 'utf8');
   const body = sql.slice(sql.indexOf('BEGIN;') + 'BEGIN;'.length, sql.lastIndexOf('COMMIT;'));
   return body
     .split(/;\s*\n/)
@@ -39,9 +42,36 @@ export const applyMigration402 = async (read: Read, run: Run = read): Promise<vo
       WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`,
     [[...TABLES]],
   )).rows.map(row => row.table_name));
-  for (const statement of migrationStatements()) {
+  for (const statement of migrationStatements(MIGRATION_402)) {
     const table = TABLE_RE.exec(statement)?.[1];
     if (!table) throw new Error(`Миграция 402: оператор без таблицы — обновите хелпер:\n${statement}`);
     if (present.has(table)) await run(statement);
+  }
+};
+
+/**
+ * Таблица оператора 403 → таблица, без которой он не нужен: таблицы файлов — дети удержаний (проверяются первыми:
+ * в CREATE TABLE файлов есть и REFERENCES на родителя), история плановых — сама по себе.
+ */
+const OWNERS_403: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\bstaff_deduction_files\b/, 'staff_deductions'],
+  [/\bpayroll_planned_deduction_files\b/, 'payroll_planned_deductions'],
+  [/\bpayroll_planned_deduction_changes\b/, 'payroll_planned_deduction_changes'],
+  [/\bstaff_deductions\b/, 'staff_deductions'],
+  [/\bpayroll_planned_deductions\b/, 'payroll_planned_deductions'],
+];
+
+/** Применить 403 к таблицам удержаний схемы теста (повтор безопасен, как и у самой миграции). */
+export const applyMigration403 = async (read: Read, run: Run = read): Promise<void> => {
+  const owners = [...new Set(OWNERS_403.map(([, table]) => table))];
+  const present = new Set((await read(
+    `SELECT table_name FROM information_schema.tables
+      WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`,
+    [owners],
+  )).rows.map(row => row.table_name));
+  for (const statement of migrationStatements(MIGRATION_403)) {
+    const owner = OWNERS_403.find(([re]) => re.test(statement))?.[1];
+    if (!owner) throw new Error(`Миграция 403: оператор без таблицы — обновите хелпер:\n${statement}`);
+    if (present.has(owner)) await run(statement);
   }
 };

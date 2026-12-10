@@ -4,6 +4,7 @@ import { deductionSubkindsController as subkinds } from '../controllers/deductio
 import { staffDeductionsController as c } from '../controllers/staff-deductions.controller.js';
 import { authenticate, requirePageAccess, requireRolePageAccess } from '../middleware/auth.js';
 import { noStore } from '../middleware/noStore.js';
+import { acceptSupplementFiles } from '../middleware/payrollSupplementFilesUpload.js';
 
 const router = Router();
 
@@ -34,11 +35,14 @@ router.get('/objects', deductionsView, c.violationObjects);
 router.get('/planned', deductionsView, c.plannedList);
 router.get('/planned/by-month', deductionsView, c.plannedListByMonth);
 router.post('/planned/export', deductionsView, c.plannedExport);
-router.post('/planned', deductionsEdit, c.plannedAdd);
-router.patch('/planned/:id', deductionsEdit, c.plannedUpdate);
+// Комментарий и файлы (миграция 403): multipart, как у разовой доплаты; файлы читаются в память только после гарда.
+router.post('/planned', deductionsEdit, acceptSupplementFiles, c.plannedAdd);
+router.patch('/planned/:id', deductionsEdit, acceptSupplementFiles, c.plannedUpdate);
+router.get('/planned/:id/files/:fileId/url', deductionsView, c.plannedFileUrl);
 router.delete('/planned/:id', deductionsEdit, c.plannedRemove);
-router.post('/', deductionsEdit, c.add);
-router.patch('/:id', deductionsEdit, c.update);
+router.post('/', deductionsEdit, acceptSupplementFiles, c.add);
+router.patch('/:id', deductionsEdit, acceptSupplementFiles, c.update);
+router.get('/:id/files/:fileId/url', deductionsView, c.fileUrl);
 router.delete('/:id', deductionsEdit, c.remove);
 
 export default router;

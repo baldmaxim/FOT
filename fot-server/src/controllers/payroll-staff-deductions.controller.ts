@@ -11,16 +11,11 @@ import type { AuthenticatedRequest } from '../types/index.js';
 import { auditService } from '../services/audit.service.js';
 import {
   canWritePayrollRegistryEmployee,
+  isPayrollStaffEmployee,
   resolvePayrollStaffScope,
 } from '../services/payroll/payroll-registry-scope.service.js';
 import { resolvePayrollEditPredicate } from '../services/payroll/payroll-scope.service.js';
-import {
-  addDeduction,
-  deleteDeduction,
-  getDeduction,
-  listPayrollDeductions,
-  updateDeduction,
-} from '../services/staff-deductions.service.js';
+import { deleteDeduction, getDeduction, listPayrollDeductions } from '../services/staff-deductions.service.js';
 import { moscowTodayIso } from '../utils/date.utils.js';
 import {
   handlePayrollZodError,
@@ -28,17 +23,10 @@ import {
   payrollRegistryTermsPeriod,
   withCanEdit,
 } from './payroll-dictionary.helpers.js';
+import { deductionFileUrlHandler } from './payroll-deduction-files.handlers.js';
 import { includeDeletedQuery, resolveDeleter } from './payroll-document-deletion.js';
-import {
-  listViolationObjectsHandler,
-  sendStaffDeductionWriteRefusal,
-  staffDeductionAddRefusal,
-  staffDeductionAddSchema,
-  staffDeductionAuditDetails,
-  staffDeductionChanged,
-  staffDeductionFieldsSchema,
-  staffDeductionUpdateRefusal,
-} from './staff-deduction-input.js';
+import { listViolationObjectsHandler, staffDeductionAuditDetails } from './staff-deduction-input.js';
+import { createStaffDeductionWriteHandlers } from './staff-deduction-write.handlers.js';
 
 const NO_ACCESS = { success: false, error: 'Нет доступа к сотруднику' };
 const NOT_FOUND = { success: false, error: 'Удержание не найдено' };
@@ -76,76 +64,26 @@ const list = async (req: AuthenticatedRequest, res: Response): Promise<void> => 
   }
 };
 
-/** POST /api/payroll/staff-deductions { employee_id, kind_id, subkind_id?, month, amount } — добавить удержание. */
-const add = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
-  try {
-    const { employee_id: employeeId, ...input } = staffDeductionAddSchema.parse(req.body);
-    const refusal = await staffDeductionAddRefusal(employeeId, input.month);
-    if (refusal) {
-      res.status(refusal.status).json(refusal.body);
-      return;
-    }
-    if (!(await canWritePayrollRegistryEmployee(req, employeeId))) {
-      res.status(403).json(NO_ACCESS);
-      return;
-    }
-    const deduction = await addDeduction(employeeId, input);
-    if (typeof deduction === 'string') {
-      sendStaffDeductionWriteRefusal(res, deduction);
-      return;
-    }
-    await auditService.logFromRequest(req, req.user.id, 'STAFF_DEDUCTION_ADDED', {
-      entityType: 'staff_deductions',
-      entityId: String(deduction.id),
-      details: { source: AUDIT_SOURCE, ...staffDeductionAuditDetails(deduction) },
-    });
-    res.json({ success: true, data: deduction });
-  } catch (err) {
-    if (handlePayrollZodError(err, res)) return;
-    console.error('payrollStaffDeductions.add error:', err);
-    res.status(500).json({ success: false, error: 'Ошибка добавления удержания' });
-  }
-};
+/**
+ * POST /api/payroll/staff-deductions и PATCH /api/payroll/staff-deductions/:id — добавить и править удержание с
+ * комментарием и файлами (403); право — штат зарплаты (canWritePayrollRegistryEmployee).
+ */
+const { add, update } = createStaffDeductionWriteHandlers({
+  canWrite: canWritePayrollRegistryEmployee,
+  auditSource: AUDIT_SOURCE,
+  logPrefix: 'payrollStaffDeductions',
+  addError: 'Ошибка добавления удержания',
+  updateError: 'Ошибка сохранения удержания',
+});
 
-/** PATCH /api/payroll/staff-deductions/:id { kind_id, subkind_id?, month, amount } — сотрудник не меняется. */
-const update = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
-  try {
-    const input = staffDeductionFieldsSchema.parse(req.body);
-    const target = await writableDeduction(req, res);
-    if (!target) return;
-    if (target.current.deleted_at) {
-      sendStaffDeductionWriteRefusal(res, 'deleted');
-      return;
-    }
-    const refusal = await staffDeductionUpdateRefusal(target.current.employee_id, input.month, target.current.month);
-    if (refusal) {
-      res.status(refusal.status).json(refusal.body);
-      return;
-    }
-    const updated = await updateDeduction(target.id, input);
-    if (updated === null) {
-      res.status(404).json(NOT_FOUND);
-      return;
-    }
-    if (typeof updated === 'string') {
-      sendStaffDeductionWriteRefusal(res, updated);
-      return;
-    }
-    const { before, after } = updated;
-    if (staffDeductionChanged(before, after)) {
-      await auditService.logFromRequest(req, req.user.id, 'STAFF_DEDUCTION_UPDATED', {
-        entityType: 'staff_deductions',
-        entityId: String(target.id),
-        details: { source: AUDIT_SOURCE, from: staffDeductionAuditDetails(before), to: staffDeductionAuditDetails(after) },
-      });
-    }
-    res.json({ success: true, data: after });
-  } catch (err) {
-    if (handlePayrollZodError(err, res)) return;
-    console.error('payrollStaffDeductions.update error:', err);
-    res.status(500).json({ success: false, error: 'Ошибка сохранения удержания' });
-  }
-};
+/**
+ * GET /api/payroll/staff-deductions/:id/files/:fileId/url — ссылка на файл удержания (403): сотрудник в «штате
+ * зарплаты» охвата, как строки таблицы (правка не нужна).
+ */
+const fileUrl = deductionFileUrlHandler(
+  'staff',
+  async (req, employeeId) => isPayrollStaffEmployee(employeeId, await resolvePayrollStaffScope(req)),
+);
 
 /** DELETE /api/payroll/staff-deductions/:id — удалить удержание пометкой (миграция 402); повтор — 200 без изменений. */
 const remove = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
@@ -175,5 +113,6 @@ export const payrollStaffDeductionsController = {
   add,
   update,
   remove,
+  fileUrl,
   violationObjects: listViolationObjectsHandler,
 };

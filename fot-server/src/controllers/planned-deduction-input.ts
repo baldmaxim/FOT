@@ -11,8 +11,10 @@ import {
   payrollEmployeeIdSchema,
   payrollMonthSchema,
   payrollMonthStarts,
+  payrollPlannedCommentSchema,
   payrollPositiveMoneySchema,
 } from './payroll-dictionary.helpers.js';
+import { removeFileIdsSchema } from './payroll-deduction-files.handlers.js';
 
 const KIND_MESSAGE = 'Выберите вид удержания';
 const SUBKIND_MESSAGE = 'Неверный подвид удержания';
@@ -36,6 +38,8 @@ const plannedDeductionObject = z.object({
     .nullable()
     .optional()
     .transform(value => value ?? null),
+  // Комментарий (403): ключа нет (прежний клиент) — undefined: при правке прежний, при добавлении — без комментария.
+  comment: payrollPlannedCommentSchema,
 });
 
 interface IPlannedDeductionPeriod {
@@ -80,7 +84,8 @@ export const plannedDeductionAddSchema = plannedDeductionObject
   .refine(lastMonthDiffers, LAST_MONTH_SAME_MESSAGE);
 
 export const plannedDeductionUpdateSchema = plannedDeductionObject
-  .extend({ expected_updated_at: expectedUpdatedAtSchema })
+  // remove_file_ids (403): прежний клиент их не шлёт — ничего не снимается.
+  .extend({ expected_updated_at: expectedUpdatedAtSchema, remove_file_ids: removeFileIdsSchema })
   .refine(periodOrdered, PERIOD_MESSAGE)
   .refine(lastMonthHasPeriod, LAST_MONTH_PERIOD_MESSAGE)
   .refine(lastMonthDiffers, LAST_MONTH_SAME_MESSAGE);
@@ -155,4 +160,5 @@ export const plannedDeductionAuditDetails = (row: IPlannedDeduction) => ({
   month_from: row.month_from,
   month_to: row.month_to,
   last_month_amount: row.last_month_amount,
+  comment: row.comment,
 });

@@ -70,8 +70,23 @@ const ROW = {
   id: 5, employee_id: 7, full_name: 'Каримов Акмал', department: null, position: null,
   kind_id: 3, kind_name: 'Займ', subkind_id: null, subkind_name: null, amount: '5000.00',
   month_from: '2026-11', month_to: '2027-01', last_month_amount: null, updated_at: '2026-11-10T09:00:00.000001Z',
+  comment: null, files: [],
 };
 const BODY = { kind_id: 3, amount: 5000, month_from: '2026-11', month_to: '2027-01' };
+
+type AuditOptions = { audit?: (...args: unknown[]) => Promise<void> };
+/** Добавление (403): аудит — в транзакции сервиса. */
+const addVia = (row: unknown) => async (_employeeId: number, _input: unknown, _actorId: string, options?: AuditOptions) => {
+  await options?.audit?.({}, row);
+  return row;
+};
+/** Правка (403): аудит в транзакции, если что-то изменилось. */
+const updateVia = (before: unknown, after: unknown, changed: boolean) => async (
+  _id: number, _input: unknown, _expected: string, _actorId: string, options?: AuditOptions,
+) => {
+  if (changed) await options?.audit?.({}, before, after, { added: [], removed: [] });
+  return { before, after, changed, removedKeys: [] };
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -169,15 +184,16 @@ describe('добавление', () => {
     expect(missing.statusCode).toBe(409);
     expect(missing.body.code).toBe('KIND_MISSING');
 
-    service.addPlannedDeduction.mockResolvedValueOnce(ROW);
+    service.addPlannedDeduction.mockImplementationOnce(addVia(ROW));
     const ok = makeRes();
     await handlers.add(makeReq({ body: { employee_id: 7, ...BODY, month_to: null } }), ok);
     expect(ok.body.data).toEqual(ROW);
     expect(service.addPlannedDeduction).toHaveBeenLastCalledWith(
       7, { kind_id: 3, subkind_id: null, amount: 5000, month_from: '2026-11', month_to: null, last_month_amount: null }, 'user-1',
+      expect.anything(),
     );
-    expect(audit.logFromRequest).toHaveBeenCalledTimes(1);
-    expect(audit.logFromRequest).toHaveBeenCalledWith(expect.anything(), 'user-1', 'PAYROLL_PLANNED_DEDUCTION_ADDED',
+    expect(audit.logFromRequestWithClient).toHaveBeenCalledTimes(1);
+    expect(audit.logFromRequestWithClient).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'user-1', 'PAYROLL_PLANNED_DEDUCTION_ADDED',
       expect.objectContaining({ entityId: '5', details: expect.objectContaining({ source: 'test' }) }));
   });
 });
@@ -213,28 +229,30 @@ describe('правка и «Убрать»', () => {
     expect(stale.statusCode).toBe(409);
     expect(stale.body.code).toBe('PLANNED_DEDUCTION_STALE');
 
-    service.updatePlannedDeduction.mockResolvedValueOnce({ before: ROW, after: ROW, changed: false });
+    service.updatePlannedDeduction.mockImplementationOnce(updateVia(ROW, ROW, false));
     await handlers.update(makeReq({ params: { id: '5' }, body: { ...BODY, ...expected } }), makeRes());
-    expect(audit.logFromRequest).not.toHaveBeenCalled();
+    expect(audit.logFromRequestWithClient).not.toHaveBeenCalled();
 
-    service.updatePlannedDeduction.mockResolvedValueOnce({ before: ROW, after: { ...ROW, amount: '6000.00' }, changed: true });
+    service.updatePlannedDeduction.mockImplementationOnce(updateVia(ROW, { ...ROW, amount: '6000.00' }, true));
     const ok = makeRes();
     await handlers.update(makeReq({ params: { id: '5' }, body: { ...BODY, amount: 6000, ...expected } }), ok);
     expect(ok.body.data.amount).toBe('6000.00');
     expect(service.updatePlannedDeduction).toHaveBeenLastCalledWith(
-      5, expect.objectContaining({ amount: 6000 }), ROW.updated_at, 'user-1',
+      5, expect.objectContaining({ amount: 6000 }), ROW.updated_at, 'user-1', expect.anything(),
     );
-    expect(audit.logFromRequest).toHaveBeenCalledWith(expect.anything(), 'user-1', 'PAYROLL_PLANNED_DEDUCTION_UPDATED', expect.anything());
+    expect(audit.logFromRequestWithClient).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(), 'user-1', 'PAYROLL_PLANNED_DEDUCTION_UPDATED', expect.anything(),
+    );
   });
 
   it('сумма последнего месяца: доходит до сервиса и в аудит; при «Бессрочно» — 400 без записи', async () => {
     const after = { ...ROW, last_month_amount: '1000.00' };
-    service.updatePlannedDeduction.mockResolvedValueOnce({ before: ROW, after, changed: true });
+    service.updatePlannedDeduction.mockImplementationOnce(updateVia(ROW, after, true));
     await handlers.update(makeReq({ params: { id: '5' }, body: { ...BODY, last_month_amount: 1000, ...expected } }), makeRes());
     expect(service.updatePlannedDeduction).toHaveBeenLastCalledWith(
-      5, expect.objectContaining({ month_to: '2027-01', last_month_amount: 1000 }), ROW.updated_at, 'user-1',
+      5, expect.objectContaining({ month_to: '2027-01', last_month_amount: 1000 }), ROW.updated_at, 'user-1', expect.anything(),
     );
-    expect(audit.logFromRequest).toHaveBeenLastCalledWith(expect.anything(), 'user-1', 'PAYROLL_PLANNED_DEDUCTION_UPDATED',
+    expect(audit.logFromRequestWithClient).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), 'user-1', 'PAYROLL_PLANNED_DEDUCTION_UPDATED',
       expect.objectContaining({ details: expect.objectContaining({ to: expect.objectContaining({ last_month_amount: '1000.00' }) }) }));
 
     const endless = makeRes();

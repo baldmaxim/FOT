@@ -56,11 +56,12 @@ import {
 } from './payroll-planned-deductions.service.js';
 import { loadSummaryExtras } from './payroll-summary-calc.service.js';
 import { deductionKindItem, mergeSummaryMonth } from './payroll-summary-calc.rules.js';
-import { addDeduction, deleteDeduction } from '../staff-deductions.service.js';
+import { addDeduction, deleteDeduction, getDeduction, updateDeduction } from '../staff-deductions.service.js';
+import { getDeductionFile } from './payroll-deduction-files.js';
 import { monthDeductionsDatedSql, monthDeductionsSql } from './payroll-month-deductions.sql.js';
 import { deleteDeductionKind } from './payroll-deduction-kinds.service.js';
 import { addSubkind, deleteSubkind } from './payroll-deduction-subkinds.service.js';
-import { applyMigration402 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
+import { applyMigration402, applyMigration403 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../../../docs/migrations/', import.meta.url));
 const migration = (name: string): string => readFileSync(`${MIGRATIONS_DIR}${name}`, 'utf8');
@@ -100,7 +101,8 @@ describe.skipIf(!PG_URL)('плановые удержания на PostgreSQL', 
 
   beforeAll(async () => {
     await run(`
-      DROP TABLE IF EXISTS payroll_planned_deduction_changes, payroll_planned_deductions, staff_deductions,
+      DROP TABLE IF EXISTS staff_deduction_files, payroll_planned_deduction_files,
+        payroll_planned_deduction_changes, payroll_planned_deductions, staff_deductions,
         payroll_employee_deductions, payroll_deduction_subkinds, payroll_deduction_kinds, payroll_compensation_terms,
         employee_dormitory_stays, role_page_access, access_pages, user_profiles, payroll_one_time_supplements,
         employees, positions,
@@ -180,9 +182,11 @@ describe.skipIf(!PG_URL)('плановые удержания на PostgreSQL', 
     await run(migration('357_payroll_planned_deductions.sql'));
     await run(migration('362_payroll_planned_deduction_last_month.sql'));
     await run(migration('362_payroll_planned_deduction_last_month.sql'));
-    // 402: удалённые доплаты и удержания — колонки deleted_* (дважды — повтор безопасен).
+    // 402: удалённые доплаты и удержания — колонки deleted_*; 403 — комментарий и файлы (дважды — повтор безопасен).
     await applyMigration402((sql, params) => pg.pool!.query(sql, params));
     await applyMigration402((sql, params) => pg.pool!.query(sql, params));
+    await applyMigration403((sql, params) => pg.pool!.query(sql, params));
+    await applyMigration403((sql, params) => pg.pool!.query(sql, params));
     const bad = [
       `(1, ${loan}, 0, '2026-11-01', NULL, NULL)`,
       `(1, ${loan}, 100, '2026-11-02', NULL, NULL)`,
@@ -501,5 +505,108 @@ describe.skipIf(!PG_URL)('плановые удержания на PostgreSQL', 
       action: 'closed', month_to: '2026-11', last_month_amount: null,
       prev_month_to: '2027-02', prev_last_month_amount: '10000.50',
     });
+  });
+
+  it('403: комментарий и файлы — прежний клиент не стирает комментарий, правка одних файлов, лимит; общий ключ R2', async () => {
+    await run(`INSERT INTO payroll_deduction_kinds (name) VALUES ('Возмещение ущерба') ON CONFLICT DO NOTHING`);
+    const damage = await kindId('Возмещение ущерба');
+    const pdf = (r2Key: string, fileName = 'акт.pdf') => ({ r2Key, fileName, fileSize: 1024, mimeType: 'application/pdf' });
+    const SHARED = 'payroll-deductions/shared.pdf';
+    const fileRows = async (table: string) => Number((await run(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n);
+    const audits: string[] = [];
+
+    // Разовое: комментарий и файл; аудит в той же транзакции уже видит строку файла.
+    const one = await addDeduction(SECOND, {
+      kind_id: damage, subkind_id: null, month: '2026-11', amount: 700, comment: 'Акт №5',
+    }, {
+      files: [pdf(SHARED)],
+      audit: async (client, created) => {
+        const n = (await client.query(`SELECT count(*)::int AS n FROM staff_deduction_files WHERE deduction_id = $1`, [created.id]))
+          .rows[0].n;
+        audits.push(`added ${n}`);
+      },
+    });
+    if (typeof one === 'string') throw new Error(one);
+    expect(one).toMatchObject({ comment: 'Акт №5', files: [{ id: expect.any(Number), file_name: 'акт.pdf', file_size: 1024 }] });
+    expect(audits).toEqual(['added 1']);
+    const base = { kind_id: damage, subkind_id: null, month: '2026-11', amount: 700 };
+
+    // Прежний клиент (без comment) — комментарий остаётся; null — снимает; на сумму не влияет.
+    const kept = await updateDeduction(one.id, base);
+    expect(kept).toMatchObject({ changed: false, after: { comment: 'Акт №5', amount: '700.00' } });
+    // Правка одних файлов: сохраняется, аудит со списком добавленных.
+    const withSecond = await updateDeduction(one.id, base, {
+      addFiles: [pdf('payroll-deductions/own.pdf', 'служебка.pdf')],
+      audit: async (_client, _before, _after, files) => { audits.push(`files +${files.added.length} -${files.removed.length}`); },
+    });
+    if (withSecond === null || typeof withSecond === 'string') throw new Error(String(withSecond));
+    expect(withSecond.changed).toBe(true);
+    expect(withSecond.after.files.map(file => file.file_name)).toEqual(['акт.pdf', 'служебка.pdf']);
+    expect(audits.at(-1)).toBe('files +1 -0');
+    // Лимит — вместе с прежними (2 + 9 > 10); снимаемый файл чужого документа — files_stale; ничего не записано.
+    const nine = Array.from({ length: 9 }, (_, i) => pdf(`payroll-deductions/n${i}.pdf`));
+    expect(await updateDeduction(one.id, base, { addFiles: nine })).toBe('files_limit');
+    expect(await updateDeduction(one.id, base, { removeFileIds: [999999] })).toBe('files_stale');
+    expect((await getDeduction(one.id))?.files).toHaveLength(2);
+    // Снять 1 и добавить 9 — ровно 10, можно.
+    const [sharedFile, ownFile] = withSecond.after.files;
+    const ten = await updateDeduction(one.id, { ...base, comment: null }, { addFiles: nine, removeFileIds: [ownFile.id] });
+    if (ten === null || typeof ten === 'string') throw new Error(String(ten));
+    expect([ten.after.files.length, ten.after.comment, ten.removedKeys]).toEqual([10, null, ['payroll-deductions/own.pdf']]);
+
+    // Плановое с тем же ключом R2 (пакет, «Копировать»): комментарий — и в истории «было → стало».
+    const planned = added(await addPlannedDeduction(SECOND, input({
+      kind_id: damage, amount: 300, month_from: '2027-06', month_to: '2027-07', comment: 'Рассрочка по акту',
+    }), AUTHOR, { files: [pdf(SHARED)] }));
+    expect(planned).toMatchObject({ comment: 'Рассрочка по акту', files: [{ file_name: 'акт.pdf' }] });
+    const plannedInput = input({ kind_id: damage, amount: 300, month_from: '2027-06', month_to: '2027-07' });
+    expect(await updatePlannedDeduction(planned.id, plannedInput, planned.updated_at, AUTHOR)).toMatchObject({ changed: false });
+    const recommented = await updatePlannedDeduction(
+      planned.id, { ...plannedInput, comment: 'По акту №5' }, planned.updated_at, AUTHOR,
+    );
+    if (recommented === null || typeof recommented === 'string' || 'conflict' in recommented) throw new Error('не сохранено');
+    expect(recommented.after.comment).toBe('По акту №5');
+    const [lastChange] = await listPlannedDeductionChanges(SECOND);
+    expect(lastChange).toMatchObject({ action: 'changed', comment: 'По акту №5', prev_comment: 'Рассрочка по акту' });
+    // Одни файлы у планового — сохраняется без строки истории; лимит — как у разового.
+    const historyBefore = (await listPlannedDeductionChanges(SECOND)).length;
+    expect(await updatePlannedDeduction(planned.id, plannedInput, recommented.after.updated_at, AUTHOR, {
+      addFiles: Array.from({ length: 10 }, (_, i) => pdf(`payroll-deductions/p${i}.pdf`)),
+    })).toEqual({ conflict: 'files_limit' });
+    const plannedFiles = await updatePlannedDeduction(planned.id, plannedInput, recommented.after.updated_at, AUTHOR, {
+      addFiles: [pdf('payroll-deductions/plan.pdf', 'график.pdf')],
+    });
+    if (plannedFiles === null || typeof plannedFiles === 'string' || 'conflict' in plannedFiles) throw new Error('не сохранено');
+    expect([plannedFiles.changed, plannedFiles.after.comment, plannedFiles.after.files.length]).toEqual([true, 'По акту №5', 2]);
+    expect(plannedFiles.after.updated_at).not.toBe(recommented.after.updated_at);
+    expect(await listPlannedDeductionChanges(SECOND)).toHaveLength(historyBefore);
+
+    // Общий ключ: снят у разового — объект держит плановое (удалять нельзя); снят и у планового — удалить.
+    const dropShared = await updateDeduction(one.id, base, { removeFileIds: [sharedFile.id] });
+    if (dropShared === null || typeof dropShared === 'string') throw new Error(String(dropShared));
+    expect(dropShared.removedKeys).toEqual([]);
+    const plannedShared = plannedFiles.after.files.find(file => file.file_name === 'акт.pdf')!;
+    const dropPlanned = await updatePlannedDeduction(planned.id, plannedInput, plannedFiles.after.updated_at, AUTHOR, {
+      removeFileIds: [plannedShared.id],
+    });
+    if (dropPlanned === null || typeof dropPlanned === 'string' || 'conflict' in dropPlanned) throw new Error('не сохранено');
+    expect(dropPlanned.removedKeys).toEqual([SHARED]);
+
+    // Ссылка: файл — только своего документа; у удалённого (402) файлы остаются и открываются, правка — deleted.
+    const ownPlanFile = dropPlanned.after.files[0];
+    expect(await getDeductionFile('planned', planned.id, ownPlanFile.id))
+      .toEqual({ r2_key: 'payroll-deductions/plan.pdf', file_name: 'график.pdf', employee_id: SECOND });
+    expect(await getDeductionFile('staff', planned.id, ownPlanFile.id)).toBeNull();
+    expect(await getDeductionFile('planned', one.id, ownPlanFile.id)).toBeNull();
+    const staffFile = dropShared.after.files[0];
+    await deleteDeduction(one.id, DELETER);
+    expect(await getDeductionFile('staff', one.id, staffFile.id)).toMatchObject({ employee_id: SECOND });
+    expect(await updateDeduction(one.id, base, { addFiles: [pdf('payroll-deductions/late.pdf')] })).toBe('deleted');
+    expect(await fileRows('staff_deduction_files')).toBe(9);
+
+    // Комментарий: пробелы по краям и длиннее 500 — CHECK базы (вход режет схема, это — последний рубеж).
+    await expect(run(`UPDATE staff_deductions SET comment = ' x' WHERE id = $1`, [one.id])).rejects.toThrow(/comment_ck/);
+    await expect(run(`UPDATE payroll_planned_deductions SET comment = repeat('я', 501) WHERE id = $1`, [planned.id]))
+      .rejects.toThrow(/comment_ck/);
   });
 });

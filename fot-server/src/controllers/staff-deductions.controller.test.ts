@@ -82,6 +82,8 @@ const DEDUCTION = {
   subkind_name: null,
   month: '2026-10',
   amount: '5000.00',
+  comment: null,
+  files: [],
 };
 
 const ACTIVE = { id: 42, employment_status: 'active', is_archived: false, is_contractor: false, dismissal_date: null };
@@ -95,6 +97,24 @@ const DELETED = { ...DEDUCTION, deleted_at: '2026-12-10T08:00:00.000000Z', delet
 const deleteVia = async (_id: number, _deleter: unknown, onDeleted?: (client: unknown, row: unknown) => Promise<void>) => {
   await onDeleted?.({}, DELETED);
   return { deduction: DELETED, already: false };
+};
+
+/** Добавление (403): аудит — в транзакции сервиса. */
+const addVia = (row: unknown) => async (
+  _employeeId: number, _input: unknown, ...rest: unknown[]
+) => {
+  const options = rest.find(arg => typeof arg === 'object' && arg !== null && 'audit' in arg) as
+    { audit?: (client: unknown, row: unknown) => Promise<void> } | undefined;
+  await options?.audit?.({}, row);
+  return row;
+};
+/** Правка (403): аудит в транзакции, если что-то изменилось (поля сравниваются целиком). */
+const updateVia = (before: unknown, after: unknown) => async (_id: number, _input: unknown, ...rest: unknown[]) => {
+  const options = rest.find(arg => typeof arg === 'object' && arg !== null && 'audit' in arg) as
+    { audit?: (...args: unknown[]) => Promise<void> } | undefined;
+  const changed = JSON.stringify(before) !== JSON.stringify(after);
+  if (changed) await options?.audit?.({}, before, after, { added: [], removed: [] });
+  return { before, after, changed, removedKeys: [] };
 };
 
 beforeEach(() => {
@@ -138,15 +158,15 @@ describe('добавление', () => {
   it('работающий в охвате — добавлен, запись в аудит', async () => {
     employees.getEmployeeState.mockResolvedValue(ACTIVE);
     scope.canWriteEmployeeInScope.mockResolvedValue(true);
-    svc.addDeduction.mockResolvedValue(DEDUCTION);
+    svc.addDeduction.mockImplementation(addVia(DEDUCTION));
     const res = makeRes();
 
     await c.add(makeReq({ body }), res);
 
     expect(res.statusCode).toBe(200);
-    expect(svc.addDeduction).toHaveBeenCalledWith(42, { kind_id: 3, subkind_id: null, month: '2026-10', amount: 5000, ...NO_VIOLATION });
-    expect(audit.logFromRequest).toHaveBeenCalledWith(
-      expect.anything(), 'user-1', 'STAFF_DEDUCTION_ADDED',
+    expect(svc.addDeduction).toHaveBeenCalledWith(42, { kind_id: 3, subkind_id: null, month: '2026-10', amount: 5000, ...NO_VIOLATION }, expect.anything());
+    expect(audit.logFromRequestWithClient).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(), 'user-1', 'STAFF_DEDUCTION_ADDED',
       expect.objectContaining({
         entityType: 'staff_deductions',
         entityId: '7',
@@ -200,19 +220,19 @@ describe('добавление', () => {
       expect(res.statusCode, JSON.stringify(state)).toBe(status);
     }
     expect(svc.addDeduction).not.toHaveBeenCalled();
-    expect(audit.logFromRequest).not.toHaveBeenCalled();
+    expect(audit.logFromRequestWithClient).not.toHaveBeenCalled();
   });
 
   it('уволенный 23.10: октябрь — можно (виден в списке кадров), ноябрь — 400 с датой; не виден — 403', async () => {
     employees.getEmployeeState.mockResolvedValue(DISMISSED);
     scope.canWriteEmployeeInScope.mockResolvedValue(false);
     scope.canSeeEmployeeInStaffList.mockResolvedValue(true);
-    svc.addDeduction.mockResolvedValue(DEDUCTION);
+    svc.addDeduction.mockImplementation(addVia(DEDUCTION));
 
     const october = makeRes();
     await c.add(makeReq({ body }), october);
     expect(october.statusCode).toBe(200);
-    expect(svc.addDeduction).toHaveBeenCalledWith(42, { kind_id: 3, subkind_id: null, month: '2026-10', amount: 5000, ...NO_VIOLATION });
+    expect(svc.addDeduction).toHaveBeenCalledWith(42, { kind_id: 3, subkind_id: null, month: '2026-10', amount: 5000, ...NO_VIOLATION }, expect.anything());
 
     const november = makeRes();
     await c.add(makeReq({ body: { ...body, month: '2026-11' } }), november);
@@ -236,8 +256,8 @@ describe('добавление', () => {
       expect(res.statusCode).toBe(409);
       expect(res.body.code).toBe(code);
     }
-    expect(svc.addDeduction).toHaveBeenLastCalledWith(42, { kind_id: 3, subkind_id: 4, month: '2026-10', amount: 5000, ...NO_VIOLATION });
-    expect(audit.logFromRequest).not.toHaveBeenCalled();
+    expect(svc.addDeduction).toHaveBeenLastCalledWith(42, { kind_id: 3, subkind_id: 4, month: '2026-10', amount: 5000, ...NO_VIOLATION }, expect.anything());
+    expect(audit.logFromRequestWithClient).not.toHaveBeenCalled();
   });
 
   it('место и дата нарушения (миграция 383): доходят до сервиса; без них — 400; объект удалён — 409', async () => {
@@ -246,13 +266,13 @@ describe('добавление', () => {
     const violation = {
       violation_object_id: '0b8e6c1e-4f53-4f0b-9a3c-2a1f7b9d8e10', violation_place: 'корпус 2', violation_date: '2026-10-20',
     };
-    svc.addDeduction.mockResolvedValueOnce({ ...DEDUCTION, ...violation, violation_object_name: 'ЖК Сад 69' });
+    svc.addDeduction.mockImplementationOnce(addVia({ ...DEDUCTION, ...violation, violation_object_name: 'ЖК Сад 69' }));
     const added = makeRes();
     await c.add(makeReq({ body: { ...body, ...violation } }), added);
     expect(added.statusCode).toBe(200);
-    expect(svc.addDeduction).toHaveBeenLastCalledWith(42, { kind_id: 3, subkind_id: null, month: '2026-10', amount: 5000, ...violation });
-    expect(audit.logFromRequest).toHaveBeenLastCalledWith(
-      expect.anything(), 'user-1', 'STAFF_DEDUCTION_ADDED',
+    expect(svc.addDeduction).toHaveBeenLastCalledWith(42, { kind_id: 3, subkind_id: null, month: '2026-10', amount: 5000, ...violation }, expect.anything());
+    expect(audit.logFromRequestWithClient).toHaveBeenLastCalledWith(
+      expect.anything(), expect.anything(), 'user-1', 'STAFF_DEDUCTION_ADDED',
       expect.objectContaining({ details: expect.objectContaining({ ...violation, violation_object_name: 'ЖК Сад 69' }) }),
     );
 
@@ -267,7 +287,7 @@ describe('добавление', () => {
     await c.add(makeReq({ body: { ...body, ...violation } }), noObject);
     expect(noObject.statusCode).toBe(409);
     expect(noObject.body.code).toBe('OBJECT_MISSING');
-    expect(audit.logFromRequest).toHaveBeenCalledTimes(1);
+    expect(audit.logFromRequestWithClient).toHaveBeenCalledTimes(1);
   });
 
   it('месяц, зарплата за который загружена из 1С, — 400 без записи; до приёма — 400 без записи', async () => {
@@ -295,31 +315,31 @@ describe('правка', () => {
   it('было и стало в аудите; без изменений — аудита нет', async () => {
     svc.getDeduction.mockResolvedValue(DEDUCTION);
     scope.canWriteEmployeeInScope.mockResolvedValue(true);
-    svc.updateDeduction.mockResolvedValueOnce({ before: DEDUCTION, after });
+    svc.updateDeduction.mockImplementationOnce(updateVia(DEDUCTION, after));
     const res = makeRes();
     await c.update(makeReq({ params: { id: '7' }, body }), res);
     expect(res.statusCode).toBe(200);
     expect(res.body.data).toEqual(after);
-    expect(svc.updateDeduction).toHaveBeenCalledWith(7, { ...body, ...NO_VIOLATION });
-    expect(audit.logFromRequest).toHaveBeenCalledWith(
-      expect.anything(), 'user-1', 'STAFF_DEDUCTION_UPDATED',
+    expect(svc.updateDeduction).toHaveBeenCalledWith(7, { ...body, ...NO_VIOLATION }, expect.anything());
+    expect(audit.logFromRequestWithClient).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(), 'user-1', 'STAFF_DEDUCTION_UPDATED',
       expect.objectContaining({
         details: { from: expect.objectContaining({ month: '2026-10' }), to: expect.objectContaining({ month: '2026-11', amount: '3000.00' }) },
       }),
     );
 
-    svc.updateDeduction.mockResolvedValueOnce({ before: after, after });
+    svc.updateDeduction.mockImplementationOnce(updateVia(after, after));
     await c.update(makeReq({ params: { id: '7' }, body }), makeRes());
-    expect(audit.logFromRequest).toHaveBeenCalledTimes(1);
+    expect(audit.logFromRequestWithClient).toHaveBeenCalledTimes(1);
 
     // Сменился только подвид — тоже правка.
     const withSubkind = { ...after, subkind_id: 4, subkind_name: 'Курение' };
-    svc.updateDeduction.mockResolvedValueOnce({ before: after, after: withSubkind });
+    svc.updateDeduction.mockImplementationOnce(updateVia(after, withSubkind));
     await c.update(makeReq({ params: { id: '7' }, body: { ...body, subkind_id: 4 } }), makeRes());
-    expect(svc.updateDeduction).toHaveBeenLastCalledWith(7, { ...body, subkind_id: 4, ...NO_VIOLATION });
-    expect(audit.logFromRequest).toHaveBeenCalledTimes(2);
-    expect(audit.logFromRequest).toHaveBeenLastCalledWith(
-      expect.anything(), 'user-1', 'STAFF_DEDUCTION_UPDATED',
+    expect(svc.updateDeduction).toHaveBeenLastCalledWith(7, { ...body, subkind_id: 4, ...NO_VIOLATION }, expect.anything());
+    expect(audit.logFromRequestWithClient).toHaveBeenCalledTimes(2);
+    expect(audit.logFromRequestWithClient).toHaveBeenLastCalledWith(
+      expect.anything(), expect.anything(), 'user-1', 'STAFF_DEDUCTION_UPDATED',
       expect.objectContaining({ details: expect.objectContaining({ to: expect.objectContaining({ subkind_name: 'Курение' }) }) }),
     );
   });
@@ -327,7 +347,7 @@ describe('правка', () => {
   it('уволенный: виден в списке кадров — можно; не виден — 403; работающий вне охвата — 403', async () => {
     svc.getDeduction.mockResolvedValue(DEDUCTION);
     scope.canWriteEmployeeInScope.mockResolvedValue(false);
-    svc.updateDeduction.mockResolvedValue({ before: DEDUCTION, after });
+    svc.updateDeduction.mockImplementation(updateVia(DEDUCTION, after));
 
     employees.getEmployeeState.mockResolvedValue({ ...DISMISSED, dismissal_date: '2026-11-05' });
     scope.canSeeEmployeeInStaffList.mockResolvedValueOnce(true);
@@ -355,7 +375,7 @@ describe('правка', () => {
     scope.canWriteEmployeeInScope.mockResolvedValue(false);
     scope.canSeeEmployeeInStaffList.mockResolvedValue(true);
     employees.getEmployeeState.mockResolvedValue({ ...DISMISSED, dismissal_date: '2026-06-15' });
-    svc.updateDeduction.mockResolvedValue({ before: historic, after: historic });
+    svc.updateDeduction.mockImplementation(updateVia(historic, historic));
 
     const sameMonth = makeRes();
     await c.update(makeReq({ params: { id: '7' }, body: { kind_id: 3, month: '2026-09', amount: 1000 } }), sameMonth);
@@ -392,7 +412,7 @@ describe('правка', () => {
     const zero = makeRes();
     await c.update(makeReq({ params: { id: '7' }, body: { ...body, amount: 0 } }), zero);
     expect(zero.statusCode).toBe(400);
-    expect(audit.logFromRequest).not.toHaveBeenCalled();
+    expect(audit.logFromRequestWithClient).not.toHaveBeenCalled();
   });
 });
 
@@ -560,13 +580,13 @@ describe('галочка «Удержания» в назначениях (ми�
     grant.getRequestStaffTabGrant.mockImplementation(onlyTab('deductions'));
     scope.canWriteEmployeeInScope.mockResolvedValue(false);
     employees.getEmployeeState.mockResolvedValue(ACTIVE);
-    svc.addDeduction.mockResolvedValue(DEDUCTION);
+    svc.addDeduction.mockImplementation(addVia(DEDUCTION));
     const added = makeRes();
     await c.add(makeReq({ body }), added);
     expect(added.statusCode).toBe(200);
 
     svc.getDeduction.mockResolvedValue(DEDUCTION);
-    svc.updateDeduction.mockResolvedValue({ before: DEDUCTION, after: { ...DEDUCTION, amount: '6000.00' } });
+    svc.updateDeduction.mockImplementation(updateVia(DEDUCTION, { ...DEDUCTION, amount: '6000.00' }));
     const updated = makeRes();
     await c.update(makeReq({ params: { id: '7' }, body: { kind_id: 3, month: '2026-10', amount: 6000 } }), updated);
     expect(updated.statusCode).toBe(200);

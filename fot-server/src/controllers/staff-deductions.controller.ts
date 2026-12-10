@@ -25,29 +25,19 @@ import {
   updateDeductionKind,
   type IDeductionKindWithDefault,
 } from '../services/payroll/payroll-deduction-kinds.service.js';
-import {
-  addDeduction,
-  deleteDeduction,
-  getDeduction,
-  listDeductions,
-  updateDeduction,
-} from '../services/staff-deductions.service.js';
+import { deleteDeduction, getDeduction, listDeductions } from '../services/staff-deductions.service.js';
 import { moscowTodayIso } from '../utils/date.utils.js';
 import { handlePayrollZodError, parsePayrollDictionaryId } from './payroll-dictionary.helpers.js';
+import { deductionFileUrlHandler } from './payroll-deduction-files.handlers.js';
 import { includeDeletedQuery, resolveDeleter } from './payroll-document-deletion.js';
 import { createPlannedDeductionHandlers } from './planned-deduction-handlers.js';
 import {
   deductionDictionaryEntrySchema,
   dismissedSearchFrom,
   listViolationObjectsHandler,
-  sendStaffDeductionWriteRefusal,
-  staffDeductionAddRefusal,
-  staffDeductionAddSchema,
   staffDeductionAuditDetails,
-  staffDeductionChanged,
-  staffDeductionFieldsSchema,
-  staffDeductionUpdateRefusal,
 } from './staff-deduction-input.js';
+import { createStaffDeductionWriteHandlers } from './staff-deduction-write.handlers.js';
 import { sendTableSnapshotXlsx } from './table-snapshot-export.js';
 
 const DEDUCTIONS_SHEET = { sheetName: 'Удержания', tableName: 'Deductions' } as const;
@@ -118,89 +108,25 @@ const searchEmployees = async (req: AuthenticatedRequest, res: Response): Promis
   }
 };
 
-/** POST /api/staff-deductions { employee_id, kind_id, subkind_id?, month, amount } — добавить удержание. */
-const add = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
-  try {
-    const { employee_id: employeeId, ...input } = staffDeductionAddSchema.parse(req.body);
-    const refusal = await staffDeductionAddRefusal(employeeId, input.month);
-    if (refusal) {
-      res.status(refusal.status).json(refusal.body);
-      return;
-    }
-    // Уволенного добавляют тоже: право — как на правку его строк (охват роли или «виден в списке кадров»).
-    if (!(await canWriteDeduction(req, employeeId))) {
-      res.status(403).json(NO_ACCESS);
-      return;
-    }
-    const deduction = await addDeduction(employeeId, input);
-    if (typeof deduction === 'string') {
-      sendStaffDeductionWriteRefusal(res, deduction);
-      return;
-    }
-    await auditService.logFromRequest(req, req.user.id, 'STAFF_DEDUCTION_ADDED', {
-      entityType: 'staff_deductions',
-      entityId: String(deduction.id),
-      details: staffDeductionAuditDetails(deduction),
-    });
-    res.json({ success: true, data: deduction });
-  } catch (err) {
-    if (handlePayrollZodError(err, res)) return;
-    console.error('staffDeductions.add error:', err);
-    res.status(500).json({ success: false, error: 'Ошибка добавления' });
-  }
+/**
+ * POST /api/staff-deductions и PATCH /api/staff-deductions/:id — добавить и править удержание с комментарием и файлами
+ * (403). Уволенного добавляют тоже: право — как на правку его строк (охват роли или «виден в списке кадров»).
+ */
+const { add, update } = createStaffDeductionWriteHandlers({
+  canWrite: canWriteDeduction,
+  logPrefix: 'staffDeductions',
+  addError: 'Ошибка добавления',
+  updateError: 'Ошибка сохранения',
+});
+
+/** Виден ли сотрудник в списке вкладки (охват списка кадров или галочка «Удержания») — для ссылки на файл. */
+const canSeeDeductionEmployee = async (req: AuthenticatedRequest, employeeId: number): Promise<boolean> => {
+  const employeeIds = await rosterEmployeeIds(req);
+  return employeeIds === null || employeeIds.includes(employeeId);
 };
 
-/** PATCH /api/staff-deductions/:id { kind_id, subkind_id?, month, amount } — сотрудник не меняется. */
-const update = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
-  try {
-    const id = parsePayrollDictionaryId(req);
-    if (id === null) {
-      res.status(404).json(NOT_FOUND);
-      return;
-    }
-    const input = staffDeductionFieldsSchema.parse(req.body);
-    const current = await getDeduction(id);
-    if (!current) {
-      res.status(404).json(NOT_FOUND);
-      return;
-    }
-    if (!(await canWriteDeduction(req, current.employee_id))) {
-      res.status(403).json(NO_ACCESS);
-      return;
-    }
-    if (current.deleted_at) {
-      sendStaffDeductionWriteRefusal(res, 'deleted');
-      return;
-    }
-    const refusal = await staffDeductionUpdateRefusal(current.employee_id, input.month, current.month);
-    if (refusal) {
-      res.status(refusal.status).json(refusal.body);
-      return;
-    }
-    const updated = await updateDeduction(id, input);
-    if (updated === null) {
-      res.status(404).json(NOT_FOUND);
-      return;
-    }
-    if (typeof updated === 'string') {
-      sendStaffDeductionWriteRefusal(res, updated);
-      return;
-    }
-    const { before, after } = updated;
-    if (staffDeductionChanged(before, after)) {
-      await auditService.logFromRequest(req, req.user.id, 'STAFF_DEDUCTION_UPDATED', {
-        entityType: 'staff_deductions',
-        entityId: String(id),
-        details: { from: staffDeductionAuditDetails(before), to: staffDeductionAuditDetails(after) },
-      });
-    }
-    res.json({ success: true, data: after });
-  } catch (err) {
-    if (handlePayrollZodError(err, res)) return;
-    console.error('staffDeductions.update error:', err);
-    res.status(500).json({ success: false, error: 'Ошибка сохранения' });
-  }
-};
+/** GET /api/staff-deductions/:id/files/:fileId/url — ссылка на файл удержания (403), по праву видеть удержание. */
+const fileUrl = deductionFileUrlHandler('staff', canSeeDeductionEmployee);
 
 /**
  * DELETE /api/staff-deductions/:id — удалить удержание (миграция 402): строка остаётся зачёркнутой, расчёты её не
@@ -365,6 +291,7 @@ export const staffDeductionsController = {
   add,
   update,
   remove,
+  fileUrl,
   exportTable,
   addKind,
   updateKind,
@@ -374,6 +301,7 @@ export const staffDeductionsController = {
   plannedAdd: planned.add,
   plannedUpdate: planned.update,
   plannedRemove: planned.remove,
+  plannedFileUrl: planned.fileUrl,
   plannedExport: exportPlannedTable,
   violationObjects: listViolationObjectsHandler,
 };

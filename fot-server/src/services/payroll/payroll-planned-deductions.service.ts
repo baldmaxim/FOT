@@ -27,6 +27,16 @@ import { plannedDeductionMonthsSql } from './payroll-month-deductions.sql.js';
 import { payrollContractorDeptsCte, payrollStaffWhereSql } from './payroll-registry-scope.service.js';
 import { lockPayrollEmployee } from './payroll-terms.service.js';
 import type { IDocumentDeleter } from '../staff-deductions.service.js';
+import {
+  DEDUCTION_FILES_MAX,
+  deductionFilesAfter,
+  deductionFilesJsonSql,
+  detachDeductionFiles,
+  insertDeductionFiles,
+  type IDeductionFile,
+  type IRemovedDeductionFile,
+} from './payroll-deduction-files.js';
+import type { INewOneTimeSupplementFile } from './payroll-supplements.service.js';
 
 export interface IPlannedDeduction {
   id: number;
@@ -52,6 +62,10 @@ export interface IPlannedDeduction {
   deleted_at: string | null;
   /** Кто удалил — имя на момент удаления; действует — null. */
   deleted_by_name: string | null;
+  /** Комментарий (миграция 403); нет — null. */
+  comment: string | null;
+  /** Файлы (миграция 403) по порядку прикрепления. */
+  files: IDeductionFile[];
 }
 
 /** Плановое удержание в одном месяце — строка таблицы «Удержания за месяц». */
@@ -72,6 +86,8 @@ export interface IPlannedDeductionInput {
   month_to: string | null;
   /** Сумма в последнем месяце; null — как в остальных. */
   last_month_amount: number | null;
+  /** Комментарий (403): null — без; undefined (прежний клиент) — при правке прежний, при добавлении нет. */
+  comment?: string | null;
 }
 
 /** Запись истории для карточки. Суммы — текстом NUMERIC, месяцы — YYYY-MM. */
@@ -91,6 +107,9 @@ export interface IPlannedDeductionChange {
   prev_month_from: string | null;
   prev_month_to: string | null;
   prev_last_month_amount: string | null;
+  /** Комментарий «стало» и «было» (403); у записей до 403 — null. */
+  comment: string | null;
+  prev_comment: string | null;
   changed_by_name: string | null;
   changed_at: string;
 }
@@ -109,7 +128,11 @@ export type PlannedDeductionRefMissing = 'kind_missing' | 'subkind_missing';
 export type PlannedDeductionConflict =
   | { conflict: 'exists'; existing: IPlannedDeduction }
   | { conflict: 'stale' }
-  | { conflict: 'deleted' };
+  | { conflict: 'deleted' }
+  /** Снимаемого файла у удержания уже нет (сняли в другом окне) — 403. */
+  | { conflict: 'files_stale' }
+  /** Файлов стало бы больше DEDUCTION_FILES_MAX — 403. */
+  | { conflict: 'files_limit' };
 
 const SUBKIND_FK = 'payroll_planned_deductions_subkind_fk';
 
@@ -127,7 +150,8 @@ const SELECT_COLUMNS = `
   p.last_month_amount::text AS last_month_amount,
   to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
   to_char(p.deleted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS deleted_at,
-  p.deleted_by_name`;
+  p.deleted_by_name,
+  p.comment, ${deductionFilesJsonSql('planned', 'p')} AS files`;
 
 const SELECT_JOINS = `
     JOIN employees e ON e.id = p.employee_id
@@ -229,6 +253,7 @@ export const listPlannedDeductionChanges = async (employeeId: number): Promise<I
             c.prev_kind_name, c.prev_subkind_name, c.prev_amount::text AS prev_amount,
             to_char(c.prev_month_from, 'YYYY-MM') AS prev_month_from, to_char(c.prev_month_to, 'YYYY-MM') AS prev_month_to,
             c.prev_last_month_amount::text AS prev_last_month_amount,
+            c.comment, c.prev_comment,
             up.full_name AS changed_by_name,
             to_char(c.changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS changed_at
        FROM payroll_planned_deduction_changes c
@@ -290,15 +315,15 @@ const insertChange = async (
        planned_id, employee_id, action,
        kind_name, subkind_name, amount, month_from, month_to, last_month_amount,
        prev_kind_name, prev_subkind_name, prev_amount, prev_month_from, prev_month_to, prev_last_month_amount,
-       changed_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7::date, $8::date, $9, $10, $11, $12, $13::date, $14::date, $15, $16)`,
+       changed_by, comment, prev_comment)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::date, $8::date, $9, $10, $11, $12, $13::date, $14::date, $15, $16, $17, $18)`,
     [
       change.plannedId, change.employeeId, change.action,
       after?.kind_name ?? null, after?.subkind_name ?? null, after?.amount ?? null,
       monthStart(after?.month_from ?? null), monthStart(after?.month_to ?? null), after?.last_month_amount ?? null,
       before?.kind_name ?? null, before?.subkind_name ?? null, before?.amount ?? null,
       monthStart(before?.month_from ?? null), monthStart(before?.month_to ?? null), before?.last_month_amount ?? null,
-      change.actorId,
+      change.actorId, after?.comment ?? null, before?.comment ?? null,
     ],
   );
 };
@@ -314,36 +339,52 @@ const withRefMissing = async <T>(fn: () => Promise<T>): Promise<T | PlannedDeduc
   }
 };
 
-/** Добавить плановое; пересечение — { conflict: 'exists' }; вида или подвида нет — 'kind_missing' / 'subkind_missing'. */
+/** Запись аудита в транзакции операции: не записалась — откатывается и сама операция. */
+export type PlannedDeductionAuditFn<Args extends unknown[]> = (client: PoolClient, ...args: Args) => Promise<void>;
+
+/**
+ * Добавить плановое с файлами (уже в R2, 403) и аудитом — одной транзакцией; пересечение — { conflict: 'exists' };
+ * вида или подвида нет — 'kind_missing' / 'subkind_missing'.
+ */
 export const addPlannedDeduction = async (
   employeeId: number,
   input: IPlannedDeductionInput,
   actorId: string | null,
-): Promise<IPlannedDeduction | PlannedDeductionConflict | PlannedDeductionRefMissing> =>
-  withRefMissing(() => withTransaction(async client => {
+  options: { files?: readonly INewOneTimeSupplementFile[]; audit?: PlannedDeductionAuditFn<[IPlannedDeduction]> } = {},
+): Promise<IPlannedDeduction | PlannedDeductionConflict | PlannedDeductionRefMissing> => {
+  if ((options.files?.length ?? 0) > DEDUCTION_FILES_MAX) return { conflict: 'files_limit' };
+  return withRefMissing(() => withTransaction(async client => {
     await lockPayrollEmployee(client, employeeId);
     const existing = await findOverlap(client, employeeId, input, null);
     if (existing) return { conflict: 'exists' as const, existing };
     const inserted = await client.query<{ id: number }>(
-      `INSERT INTO payroll_planned_deductions (employee_id, kind_id, subkind_id, amount, month_from, month_to, last_month_amount)
-       VALUES ($1, $2, $3, $4, $5::date, $6::date, $7) RETURNING id`,
+      `INSERT INTO payroll_planned_deductions
+         (employee_id, kind_id, subkind_id, amount, month_from, month_to, last_month_amount, comment)
+       VALUES ($1, $2, $3, $4, $5::date, $6::date, $7, $8) RETURNING id`,
       [
         employeeId, input.kind_id, input.subkind_id, input.amount,
-        monthStart(input.month_from), monthStart(input.month_to), input.last_month_amount,
+        monthStart(input.month_from), monthStart(input.month_to), input.last_month_amount, input.comment ?? null,
       ],
     );
-    const row = await readRow(client, inserted.rows[0].id, false);
+    const plannedId = inserted.rows[0].id;
+    await insertDeductionFiles(client, 'planned', plannedId, options.files ?? []);
+    const row = await readRow(client, plannedId, false);
     if (!row) throw new Error('Плановое удержание не найдено после добавления');
     await insertChange(client, { action: 'assigned', plannedId: row.id, employeeId, after: row, before: null, actorId });
+    await options.audit?.(client, row);
     return row;
   }));
+};
 
 /** Сумма в копейках; null — нет суммы. */
 const kopecks = (amount: string | number | null): number | null => (
   amount === null ? null : Math.round(Number(amount) * 100)
 );
 
-/** Совпадает ли ввод с записью: тогда сохранять нечего. Суммы сравниваются в копейках. */
+/**
+ * Совпадают ли поля ввода с записью (без файлов): тогда полей сохранять нечего. Суммы сравниваются в копейках;
+ * комментарий не прислан (прежний клиент) — совпадает.
+ */
 const sameAsInput = (row: IPlannedDeduction, input: IPlannedDeductionInput): boolean => (
   row.kind_id === input.kind_id
   && row.subkind_id === input.subkind_id
@@ -351,6 +392,7 @@ const sameAsInput = (row: IPlannedDeduction, input: IPlannedDeductionInput): boo
   && row.month_from === input.month_from
   && row.month_to === input.month_to
   && kopecks(row.last_month_amount) === kopecks(input.last_month_amount)
+  && (input.comment === undefined || row.comment === input.comment)
 );
 
 /**
@@ -375,45 +417,83 @@ const lockRow = async (
   return same.rows[0]?.same === true ? row : 'stale';
 };
 
+/** Что изменилось в файлах при правке — для аудита. */
+export interface IPlannedDeductionFilesChange {
+  added: ReadonlyArray<{ file_name: string; file_size: number }>;
+  removed: readonly IRemovedDeductionFile[];
+}
+
+export interface IPlannedDeductionUpdated {
+  before: IPlannedDeduction;
+  after: IPlannedDeduction;
+  /** Изменилось ли хоть что-то (поля, комментарий, файлы) — тогда записаны аудит и updated_at. */
+  changed: boolean;
+  /** Ключи R2 снятых файлов, на которые больше никто не ссылается, — удалить после коммита. */
+  removedKeys: string[];
+}
+
 /**
- * Изменить вид, подвид, сумму, период и сумму последнего месяца (сотрудник не меняется). Нет строки — null; уже изменили — { conflict: 'stale' };
- * пересечение — { conflict: 'exists' }; вида или подвида нет — 'kind_missing' / 'subkind_missing'. Без изменений —
- * changed: false, ничего не записано.
+ * Изменить вид, подвид, сумму, период, сумму последнего месяца и комментарий (undefined — прежний), снять файлы
+ * removeFileIds и добавить addFiles (уже в R2) — одной транзакцией (сотрудник не меняется). Нет строки — null; уже
+ * изменили — { conflict: 'stale' }; пересечение — { conflict: 'exists' }; файлы — 'files_stale' / 'files_limit' (до
+ * любой записи); вида или подвида нет — 'kind_missing' / 'subkind_missing'. Без изменений — changed: false, ничего не
+ * записано. Правка одних файлов двигает updated_at и пишет аудит, но не историю (в ней — поля и комментарий).
  */
 export const updatePlannedDeduction = async (
   id: number,
   input: IPlannedDeductionInput,
   expectedUpdatedAt: string,
   actorId: string | null,
-): Promise<
-  { before: IPlannedDeduction; after: IPlannedDeduction; changed: boolean }
-  | PlannedDeductionConflict | PlannedDeductionRefMissing | null
-> =>
-  withRefMissing(() => withTransaction(async client => {
+  options: {
+    addFiles?: readonly INewOneTimeSupplementFile[];
+    removeFileIds?: readonly number[];
+    audit?: PlannedDeductionAuditFn<[IPlannedDeduction, IPlannedDeduction, IPlannedDeductionFilesChange]>;
+  } = {},
+): Promise<IPlannedDeductionUpdated | PlannedDeductionConflict | PlannedDeductionRefMissing | null> => {
+  const addFiles = options.addFiles ?? [];
+  const removeIds = options.removeFileIds ?? [];
+  return withRefMissing(() => withTransaction(async client => {
     const before = await lockRow(client, id, expectedUpdatedAt);
     if (before === null) return null;
     if (before === 'stale') return { conflict: 'stale' as const };
     if (before.deleted_at) return { conflict: 'deleted' as const };
-    if (sameAsInput(before, input)) return { before, after: before, changed: false };
-    const existing = await findOverlap(client, before.employee_id, input, id);
-    if (existing) return { conflict: 'exists' as const, existing };
+    const filesAfter = deductionFilesAfter(before.files, removeIds, addFiles.length);
+    if (filesAfter === 'stale') return { conflict: 'files_stale' as const };
+    if (filesAfter > DEDUCTION_FILES_MAX) return { conflict: 'files_limit' as const };
+    const fieldsSame = sameAsInput(before, input);
+    if (fieldsSame && removeIds.length === 0 && addFiles.length === 0) {
+      return { before, after: before, changed: false, removedKeys: [] };
+    }
+    if (!fieldsSame) {
+      const existing = await findOverlap(client, before.employee_id, input, id);
+      if (existing) return { conflict: 'exists' as const, existing };
+    }
     await client.query(
       `UPDATE payroll_planned_deductions
           SET kind_id = $2, subkind_id = $3, amount = $4, month_from = $5::date, month_to = $6::date,
-              last_month_amount = $7, updated_at = clock_timestamp()
+              last_month_amount = $7, comment = $8, updated_at = clock_timestamp()
         WHERE id = $1`,
       [
         id, input.kind_id, input.subkind_id, input.amount,
         monthStart(input.month_from), monthStart(input.month_to), input.last_month_amount,
+        // before прочитан под блокировкой строки: прежний комментарий не перезапишет чужую правку.
+        input.comment === undefined ? before.comment : input.comment,
       ],
     );
+    const { removed, orphanKeys } = await detachDeductionFiles(client, 'planned', id, removeIds);
+    await insertDeductionFiles(client, 'planned', id, addFiles);
     const after = await readRow(client, id, false);
     if (!after) throw new Error('Плановое удержание не найдено после правки');
-    await insertChange(client, {
-      action: 'changed', plannedId: id, employeeId: before.employee_id, after, before, actorId,
-    });
-    return { before, after, changed: true };
+    if (!fieldsSame) {
+      await insertChange(client, {
+        action: 'changed', plannedId: id, employeeId: before.employee_id, after, before, actorId,
+      });
+    }
+    const added = addFiles.map(file => ({ file_name: file.fileName, file_size: file.fileSize }));
+    await options.audit?.(client, before, after, { added, removed });
+    return { before, after, changed: true, removedKeys: orphanKeys };
   }));
+};
 
 /** Что делает «Убрать» с периодом в текущем месяце currentMonth (YYYY-MM): удалить или закрыть месяцем раньше. */
 export const plannedDeductionRemovalAction = (

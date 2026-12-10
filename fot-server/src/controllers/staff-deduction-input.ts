@@ -20,8 +20,10 @@ import {
   payrollDictionaryNameSchema,
   payrollEmployeeIdSchema,
   payrollMonthSchema,
+  payrollPlannedCommentSchema,
   payrollPositiveMoneySchema,
 } from './payroll-dictionary.helpers.js';
+import { removeFileIdsSchema } from './payroll-deduction-files.handlers.js';
 
 /** Вид или подвид справочника: название и сумма по умолчанию (не задана или не прислана — null). */
 export const deductionDictionaryEntrySchema = (emptyNameMessage: string) => z.object({
@@ -77,9 +79,14 @@ export const staffDeductionFieldsSchema = z.object({
   violation_object_id: optionalNullable(z.string({ invalid_type_error: OBJECT_MESSAGE }).uuid(OBJECT_MESSAGE)),
   violation_place: optionalNullable(violationPlaceSchema),
   violation_date: optionalNullable(violationDateSchema),
+  // Комментарий (403): ключа нет (прежний клиент) — undefined: при правке прежний, при добавлении — без комментария.
+  comment: payrollPlannedCommentSchema,
 });
 
 export const staffDeductionAddSchema = staffDeductionFieldsSchema.extend({ employee_id: payrollEmployeeIdSchema });
+
+/** Правка: те же поля и необязательные id снимаемых файлов (403; прежний клиент их не шлёт — ничего не снимается). */
+export const staffDeductionUpdateSchema = staffDeductionFieldsSchema.extend({ remove_file_ids: removeFileIdsSchema });
 
 type StaffDeductionWriteAnswer = { status: number; body: { success: false; error: string; code: string } };
 
@@ -107,6 +114,14 @@ export const STAFF_DEDUCTION_WRITE_REFUSALS: Record<StaffDeductionWriteRefusal, 
   deleted: {
     status: 409,
     body: { success: false, error: 'Удержание уже удалено — обновите таблицу', code: 'DOCUMENT_DELETED' },
+  },
+  files_stale: {
+    status: 409,
+    body: { success: false, error: 'Файл уже снят в другом окне — обновите таблицу', code: 'FILES_STALE' },
+  },
+  files_limit: {
+    status: 400,
+    body: { success: false, error: 'Не больше 10 файлов', code: 'SUPPLEMENT_FILES_LIMIT' },
   },
 };
 
@@ -268,12 +283,5 @@ export const staffDeductionAuditDetails = (deduction: IStaffDeduction) => ({
   violation_object_name: deduction.violation_object_name,
   violation_place: deduction.violation_place,
   violation_date: deduction.violation_date,
+  comment: deduction.comment,
 });
-
-/** Изменилось ли что-то в удержании — без изменений аудита нет. */
-export const staffDeductionChanged = (before: IStaffDeduction, after: IStaffDeduction): boolean => (
-  before.kind_id !== after.kind_id || before.subkind_id !== after.subkind_id
-  || before.month !== after.month || before.amount !== after.amount
-  || before.violation_object_id !== after.violation_object_id || before.violation_place !== after.violation_place
-  || before.violation_date !== after.violation_date
-);

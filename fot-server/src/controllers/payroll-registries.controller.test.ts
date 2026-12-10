@@ -267,8 +267,24 @@ describe('«Удержания»: те же записи, что во вклад
   const DEDUCTION = {
     id: 7, employee_id: 42, full_name: 'Каримов Акмал', department: null, position: null,
     kind_id: 4, kind_name: 'Спецодежда', subkind_id: 9, subkind_name: 'Каска', month: '2026-10', amount: '800.00',
+    comment: null, files: [],
   };
   const body = { employee_id: 42, kind_id: 4, subkind_id: 9, month: '2026-10', amount: 800 };
+  /** Добавление (403): аудит — в транзакции сервиса. */
+  const addVia = (row: unknown) => async (_employeeId: number, _input: unknown, options?: {
+    audit?: (client: unknown, row: unknown) => Promise<void>;
+  }) => {
+    await options?.audit?.({}, row);
+    return row;
+  };
+  /** Правка (403): аудит в транзакции, если что-то изменилось. */
+  const updateVia = (before: unknown, after: unknown) => async (_id: number, _input: unknown, options?: {
+    audit?: (...args: unknown[]) => Promise<void>;
+  }) => {
+    const changed = JSON.stringify(before) !== JSON.stringify(after);
+    if (changed) await options?.audit?.({}, before, after, { added: [], removed: [] });
+    return { before, after, changed, removedKeys: [] };
+  };
   const add = async (over: Record<string, unknown> = {}) => {
     const res = makeRes();
     await deductionsC.add(makeReq({ body: { ...body, ...over } }), res);
@@ -278,12 +294,12 @@ describe('«Удержания»: те же записи, что во вклад
   it('добавить: работающему из «штата зарплаты»; аудит удержания с source', async () => {
     stays.getEmployeeState.mockResolvedValue(ACTIVE);
     registryScope.canWritePayrollRegistryEmployee.mockResolvedValue(true);
-    deductions.addDeduction.mockResolvedValue(DEDUCTION);
+    deductions.addDeduction.mockImplementation(addVia(DEDUCTION));
     const res = await add();
     expect(res.statusCode).toBe(200);
-    expect(deductions.addDeduction).toHaveBeenCalledWith(42, { kind_id: 4, subkind_id: 9, month: '2026-10', amount: 800, ...NO_VIOLATION });
-    expect(audit.logFromRequest).toHaveBeenCalledWith(
-      expect.anything(), 'user-1', 'STAFF_DEDUCTION_ADDED',
+    expect(deductions.addDeduction).toHaveBeenCalledWith(42, { kind_id: 4, subkind_id: 9, month: '2026-10', amount: 800, ...NO_VIOLATION }, expect.anything());
+    expect(audit.logFromRequestWithClient).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(), 'user-1', 'STAFF_DEDUCTION_ADDED',
       expect.objectContaining({
         entityId: '7',
         details: expect.objectContaining({ source: 'deduction_registry', subkind_id: 9, subkind_name: 'Каска' }),
@@ -294,12 +310,12 @@ describe('«Удержания»: те же записи, что во вклад
   it('добавить без подвида — subkind_id null', async () => {
     stays.getEmployeeState.mockResolvedValue(ACTIVE);
     registryScope.canWritePayrollRegistryEmployee.mockResolvedValue(true);
-    deductions.addDeduction.mockResolvedValue({ ...DEDUCTION, subkind_id: null, subkind_name: null });
+    deductions.addDeduction.mockImplementation(addVia({ ...DEDUCTION, subkind_id: null, subkind_name: null }));
     const { subkind_id: _omitted, ...withoutSubkind } = body;
     const res = makeRes();
     await deductionsC.add(makeReq({ body: withoutSubkind }), res);
     expect(res.statusCode).toBe(200);
-    expect(deductions.addDeduction).toHaveBeenCalledWith(42, { kind_id: 4, subkind_id: null, month: '2026-10', amount: 800, ...NO_VIOLATION });
+    expect(deductions.addDeduction).toHaveBeenCalledWith(42, { kind_id: 4, subkind_id: null, month: '2026-10', amount: 800, ...NO_VIOLATION }, expect.anything());
   });
 
   it('добавить: уволенному после месяца увольнения или без даты — 400, не «штат зарплаты» — 403, подвид чужого вида — 409', async () => {
@@ -320,7 +336,7 @@ describe('«Удержания»: те же записи, что во вклад
     const missing = await add();
     expect(missing.statusCode).toBe(409);
     expect(missing.body.code).toBe('SUBKIND_MISSING');
-    expect(audit.logFromRequest).not.toHaveBeenCalled();
+    expect(audit.logFromRequestWithClient).not.toHaveBeenCalled();
   });
 
   it('добавить: сумма 0 или строкой, без вида, месяц 13, подвид строкой — 400', async () => {
@@ -344,13 +360,13 @@ describe('«Удержания»: те же записи, что во вклад
 
     registryScope.canWritePayrollRegistryEmployee.mockResolvedValue(true);
     const after = { ...DEDUCTION, subkind_id: null, subkind_name: null };
-    deductions.updateDeduction.mockResolvedValueOnce({ before: DEDUCTION, after });
+    deductions.updateDeduction.mockImplementationOnce(updateVia(DEDUCTION, after));
     const res = makeRes();
     await deductionsC.update(makeReq({ params: { id: '7' }, body: patch }), res);
     expect(res.body.data).toEqual(after);
-    expect(deductions.updateDeduction).toHaveBeenCalledWith(7, { ...patch, ...NO_VIOLATION });
-    expect(audit.logFromRequest).toHaveBeenCalledWith(
-      expect.anything(), 'user-1', 'STAFF_DEDUCTION_UPDATED',
+    expect(deductions.updateDeduction).toHaveBeenCalledWith(7, { ...patch, ...NO_VIOLATION }, expect.anything());
+    expect(audit.logFromRequestWithClient).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(), 'user-1', 'STAFF_DEDUCTION_UPDATED',
       expect.objectContaining({
         details: expect.objectContaining({
           source: 'deduction_registry',
@@ -360,10 +376,10 @@ describe('«Удержания»: те же записи, что во вклад
       }),
     );
 
-    audit.logFromRequest.mockClear();
-    deductions.updateDeduction.mockResolvedValueOnce({ before: DEDUCTION, after: DEDUCTION });
+    audit.logFromRequestWithClient.mockClear();
+    deductions.updateDeduction.mockImplementationOnce(updateVia(DEDUCTION, DEDUCTION));
     await deductionsC.update(makeReq({ params: { id: '7' }, body: { ...patch, subkind_id: 9 } }), makeRes());
-    expect(audit.logFromRequest).not.toHaveBeenCalled();
+    expect(audit.logFromRequestWithClient).not.toHaveBeenCalled();
 
     deductions.getDeduction.mockResolvedValueOnce(null);
     const missing = makeRes();
@@ -375,7 +391,7 @@ describe('«Удержания»: те же записи, что во вклад
     deductions.getDeduction.mockResolvedValue(DEDUCTION);
     registryScope.canWritePayrollRegistryEmployee.mockResolvedValue(true);
     stays.getEmployeeState.mockResolvedValue({ ...ACTIVE, employment_status: 'fired', dismissal_date: '2026-09-30' });
-    deductions.updateDeduction.mockResolvedValue({ before: DEDUCTION, after: DEDUCTION });
+    deductions.updateDeduction.mockImplementation(updateVia(DEDUCTION, DEDUCTION));
     const patch = { kind_id: 4, subkind_id: 9, amount: 900 };
 
     const sameMonth = makeRes();

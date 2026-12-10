@@ -15,10 +15,22 @@ import {
   removePlannedDeduction,
   updatePlannedDeduction,
   type IPlannedDeduction,
+  type PlannedDeductionConflict,
   type PlannedDeductionScope,
 } from '../services/payroll/payroll-planned-deductions.service.js';
+import { isPayrollStaffEmployee } from '../services/payroll/payroll-registry-scope.service.js';
+import { deleteSupplementObjects } from '../services/payroll/payroll-supplement-files.js';
 import { moscowTodayIso } from '../utils/date.utils.js';
 import { handlePayrollZodError, parsePayrollDictionaryId } from './payroll-dictionary.helpers.js';
+import {
+  deductionFilesAudit,
+  deductionFileUrlHandler,
+  handleUploadError,
+  readDeductionBody,
+  uploadDeductionRequestFiles,
+  withUploadedDeductionFiles,
+  type IDeductionFilesRequest,
+} from './payroll-deduction-files.handlers.js';
 import { documentDeletedBody, includeDeletedQuery, resolveDeleter } from './payroll-document-deletion.js';
 import {
   PLANNED_DEDUCTION_NOT_FOUND,
@@ -33,6 +45,7 @@ import {
 } from './planned-deduction-input.js';
 import {
   STAFF_DEDUCTION_REF_MISSING,
+  STAFF_DEDUCTION_WRITE_REFUSALS,
   staffDeductionAddRefusal,
   staffDeductionUpdateRefusal,
 } from './staff-deduction-input.js';
@@ -53,17 +66,29 @@ const PLANNED_DEDUCTION_DELETED = documentDeletedBody('Плановое удер
 
 const currentMonth = (): string => moscowTodayIso().slice(0, 7);
 
+/** 409/400 на отказ записи планового: пересечение, изменили, удалено, файлы (403). */
+const sendPlannedConflict = (res: Response, result: PlannedDeductionConflict): void => {
+  if (result.conflict === 'exists') {
+    res.status(409).json(plannedDeductionExistsBody(result.existing));
+  } else if (result.conflict === 'deleted') {
+    res.status(409).json(PLANNED_DEDUCTION_DELETED);
+  } else if (result.conflict === 'files_stale' || result.conflict === 'files_limit') {
+    const answer = STAFF_DEDUCTION_WRITE_REFUSALS[result.conflict];
+    res.status(answer.status).json(answer.body);
+  } else {
+    res.status(409).json(PLANNED_DEDUCTION_STALE);
+  }
+};
+
+/** Сохранено ли (не отказ): иначе загруженные файлы удаляются. */
+const plannedSaved = (result: object | string | null): boolean => (
+  result !== null && typeof result !== 'string' && !('conflict' in result)
+);
+
 const withRowCanEdit = <Row extends { employee_id: number }>(rows: Row[], canEdit: (employeeId: number) => boolean) =>
   rows.map(row => ({ ...row, can_edit: canEdit(row.employee_id) }));
 
 export const createPlannedDeductionHandlers = (access: IPlannedDeductionAccess) => {
-  const audit = (req: AuthenticatedRequest, action: Parameters<typeof auditService.logFromRequest>[2],
-    id: number, details: Record<string, unknown>) => auditService.logFromRequest(req, req.user.id, action, {
-    entityType: 'payroll_planned_deductions',
-    entityId: String(id),
-    details: { source: access.source, ...details },
-  });
-
   /** Строка по :id, которую можно править; иначе ответ отправлен и null. */
   const writable = async (req: AuthenticatedRequest, res: Response): Promise<{ id: number; current: IPlannedDeduction } | null> => {
     const id = parsePayrollDictionaryId(req);
@@ -107,10 +132,15 @@ export const createPlannedDeductionHandlers = (access: IPlannedDeductionAccess) 
     }
   };
 
-  /** POST { employee_id, kind_id, subkind_id?, amount, month_from, month_to?, last_month_amount? } — назначить плановое. */
-  const add = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  /**
+   * POST { employee_id, kind_id, subkind_id?, amount, month_from, month_to?, last_month_amount?, comment? } или
+   * multipart (data + files до 10) — назначить плановое. Удержание, файлы, история и аудит — одной транзакцией.
+   */
+  const add = async (req: IDeductionFilesRequest, res: Response): Promise<void> => {
     try {
-      const { employee_id: employeeId, ...input } = plannedDeductionAddSchema.parse(req.body);
+      const body = readDeductionBody(req, res);
+      if (body === null) return;
+      const { employee_id: employeeId, ...input } = plannedDeductionAddSchema.parse(body);
       // Как разовое: работающему или уволенному с началом не позже месяца увольнения, не подрядчику, не из архива.
       const refusal = await staffDeductionAddRefusal(employeeId, input.month_from);
       if (refusal) {
@@ -121,28 +151,53 @@ export const createPlannedDeductionHandlers = (access: IPlannedDeductionAccess) 
         res.status(403).json(NO_ACCESS);
         return;
       }
-      const result = await addPlannedDeduction(employeeId, input, req.user.id);
+      const uploaded = await uploadDeductionRequestFiles(req, res);
+      if (!uploaded) return;
+      const result = await withUploadedDeductionFiles(
+        uploaded,
+        () => addPlannedDeduction(employeeId, input, req.user.id, {
+          files: uploaded,
+          audit: (client, created) => auditService.logFromRequestWithClient(
+            client, req, req.user.id, 'PAYROLL_PLANNED_DEDUCTION_ADDED', {
+              entityType: 'payroll_planned_deductions',
+              entityId: String(created.id),
+              details: {
+                source: access.source,
+                ...plannedDeductionAuditDetails(created),
+                ...(created.files.length > 0 ? { files: deductionFilesAudit(created.files) } : {}),
+              },
+            },
+          ),
+        }),
+        plannedSaved,
+      );
       if (typeof result === 'string') {
         res.status(409).json(STAFF_DEDUCTION_REF_MISSING[result]);
         return;
       }
       if ('conflict' in result) {
-        res.status(409).json(result.conflict === 'exists' ? plannedDeductionExistsBody(result.existing) : PLANNED_DEDUCTION_STALE);
+        sendPlannedConflict(res, result);
         return;
       }
-      await audit(req, 'PAYROLL_PLANNED_DEDUCTION_ADDED', result.id, plannedDeductionAuditDetails(result));
       res.json({ success: true, data: result });
     } catch (err) {
-      if (handlePayrollZodError(err, res)) return;
+      if (handlePayrollZodError(err, res) || handleUploadError(err, res)) return;
       console.error('plannedDeductions.add error:', err);
       res.status(500).json({ success: false, error: 'Ошибка добавления планового удержания' });
     }
   };
 
-  /** PATCH /:id { kind_id, subkind_id?, amount, month_from, month_to?, last_month_amount?, expected_updated_at } — сотрудник не меняется. */
-  const update = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  /**
+   * PATCH /:id { kind_id, subkind_id?, amount, month_from, month_to?, last_month_amount?, comment?, remove_file_ids?,
+   * expected_updated_at } или multipart — сотрудник не меняется; comment не прислан — прежний.
+   */
+  const update = async (req: IDeductionFilesRequest, res: Response): Promise<void> => {
     try {
-      const { expected_updated_at: expected, ...input } = plannedDeductionUpdateSchema.parse(req.body);
+      const body = readDeductionBody(req, res);
+      if (body === null) return;
+      const {
+        expected_updated_at: expected, remove_file_ids: removeFileIds, ...input
+      } = plannedDeductionUpdateSchema.parse(body);
       const target = await writable(req, res);
       if (!target) return;
       if (target.current.deleted_at) {
@@ -154,7 +209,29 @@ export const createPlannedDeductionHandlers = (access: IPlannedDeductionAccess) 
         res.status(refusal.status).json(refusal.body);
         return;
       }
-      const result = await updatePlannedDeduction(target.id, input, expected, req.user.id);
+      const uploaded = await uploadDeductionRequestFiles(req, res, target.current.files.length - removeFileIds.length);
+      if (!uploaded) return;
+      const result = await withUploadedDeductionFiles(
+        uploaded,
+        () => updatePlannedDeduction(target.id, input, expected, req.user.id, {
+          addFiles: uploaded,
+          removeFileIds,
+          audit: (client, before, after, files) => auditService.logFromRequestWithClient(
+            client, req, req.user.id, 'PAYROLL_PLANNED_DEDUCTION_UPDATED', {
+              entityType: 'payroll_planned_deductions',
+              entityId: String(target.id),
+              details: {
+                source: access.source,
+                from: plannedDeductionAuditDetails(before),
+                to: plannedDeductionAuditDetails(after),
+                ...(files.added.length > 0 ? { files_added: deductionFilesAudit(files.added) } : {}),
+                ...(files.removed.length > 0 ? { files_removed: deductionFilesAudit(files.removed) } : {}),
+              },
+            },
+          ),
+        }),
+        plannedSaved,
+      );
       if (result === null) {
         res.status(404).json(PLANNED_DEDUCTION_NOT_FOUND);
         return;
@@ -164,25 +241,27 @@ export const createPlannedDeductionHandlers = (access: IPlannedDeductionAccess) 
         return;
       }
       if ('conflict' in result) {
-        res.status(409).json(
-          result.conflict === 'exists' ? plannedDeductionExistsBody(result.existing)
-            : result.conflict === 'deleted' ? PLANNED_DEDUCTION_DELETED : PLANNED_DEDUCTION_STALE,
-        );
+        sendPlannedConflict(res, result);
         return;
       }
-      if (result.changed) {
-        await audit(req, 'PAYROLL_PLANNED_DEDUCTION_UPDATED', target.id, {
-          from: plannedDeductionAuditDetails(result.before),
-          to: plannedDeductionAuditDetails(result.after),
-        });
-      }
+      await deleteSupplementObjects(result.removedKeys);
       res.json({ success: true, data: result.after });
     } catch (err) {
-      if (handlePayrollZodError(err, res)) return;
+      if (handlePayrollZodError(err, res) || handleUploadError(err, res)) return;
       console.error('plannedDeductions.update error:', err);
       res.status(500).json({ success: false, error: 'Ошибка сохранения планового удержания' });
     }
   };
+
+  /**
+   * GET …/:id/files/:fileId/url — ссылка на файл планового удержания (403): сотрудник в охвате списка раздела (кадры —
+   * список кадров, «Зарплата» — штат зарплаты), правка не нужна.
+   */
+  const fileUrl = deductionFileUrlHandler('planned', async (req, employeeId) => {
+    const scope = await access.scope(req);
+    if (scope.kind === 'employees') return scope.employeeIds === null || scope.employeeIds.includes(employeeId);
+    return isPayrollStaffEmployee(employeeId, scope);
+  });
 
   /**
    * DELETE /:id { expected_updated_at } — «Убрать»: идущее закрывается месяцем перед текущим (прошлые месяцы
@@ -228,5 +307,5 @@ export const createPlannedDeductionHandlers = (access: IPlannedDeductionAccess) 
     }
   };
 
-  return { list, listByMonth, add, update, remove };
+  return { list, listByMonth, add, update, remove, fileUrl };
 };

@@ -10,8 +10,18 @@
 import type { PoolClient } from 'pg';
 
 import { query, queryOne, withTransaction } from '../config/postgres.js';
+import {
+  DEDUCTION_FILES_MAX,
+  deductionFilesAfter,
+  deductionFilesJsonSql,
+  detachDeductionFiles,
+  insertDeductionFiles,
+  type IDeductionFile,
+  type IRemovedDeductionFile,
+} from './payroll/payroll-deduction-files.js';
 import { hasPgCode, PG_FOREIGN_KEY_VIOLATION, pgConstraintName } from './payroll/payroll-pg-errors.js';
 import { payrollContractorDeptsCte, payrollStaffWhereSql } from './payroll/payroll-registry-scope.service.js';
+import type { INewOneTimeSupplementFile } from './payroll/payroll-supplements.service.js';
 import { termsPeriodParams, type PayrollTermsPeriod } from './payroll/payroll-terms-amount.service.js';
 import { resolveViolationFields, type IStaffDeductionViolation } from './staff-deduction-violation.js';
 
@@ -36,6 +46,10 @@ export interface IStaffDeduction extends IStaffDeductionViolation {
   deleted_at: string | null;
   /** Кто удалил — имя на момент удаления; действует — null. */
   deleted_by_name: string | null;
+  /** Комментарий (миграция 403); нет — null. */
+  comment: string | null;
+  /** Файлы (миграция 403) по порядку прикрепления. */
+  files: IDeductionFile[];
 }
 
 /** Кто удаляет: id учётки и имя-снимок (останется, даже если учётку удалят). */
@@ -51,6 +65,8 @@ export interface IStaffDeductionInput extends IStaffDeductionViolation {
   /** YYYY-MM. */
   month: string;
   amount: number;
+  /** Комментарий (403): null — без; undefined (не прислан, прежний клиент) — при правке прежний, при добавлении нет. */
+  comment?: string | null;
 }
 
 /**
@@ -63,7 +79,11 @@ export type StaffDeductionRefMissing = 'kind_missing' | 'subkind_missing' | 'obj
  * Почему удержание не записано: ссылки нет, у вида с признаком не указаны объект и дата нарушения, либо удержание
  * уже удалено (миграция 402: удалённое не правится — только «Копировать»).
  */
-export type StaffDeductionWriteRefusal = StaffDeductionRefMissing | 'place_required' | 'deleted';
+export type StaffDeductionWriteRefusal = StaffDeductionRefMissing | 'place_required' | 'deleted'
+  /** Снимаемого файла у удержания уже нет (сняли в другом окне) — 403. */
+  | 'files_stale'
+  /** Файлов стало бы больше DEDUCTION_FILES_MAX — 403. */
+  | 'files_limit';
 
 const SUBKIND_FK = 'staff_deductions_subkind_fk';
 const OBJECT_FK = 'staff_deductions_violation_object_fk';
@@ -93,7 +113,8 @@ const DEDUCTION_SELECT = `
          s.amount::text AS amount,
          s.violation_object_id::text AS violation_object_id, vo.name AS violation_object_name,
          s.violation_place, to_char(s.violation_date, 'YYYY-MM-DD') AS violation_date,
-         to_char(s.deleted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS deleted_at, s.deleted_by_name
+         to_char(s.deleted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS deleted_at, s.deleted_by_name,
+         s.comment, ${deductionFilesJsonSql('staff', 's')} AS files
     FROM staff_deductions s
     JOIN employees e ON e.id = s.employee_id
     JOIN payroll_deduction_kinds k ON k.id = s.kind_id
@@ -153,14 +174,20 @@ const readDeduction = async (client: PoolClient, id: number, lock: boolean): Pro
   (await client.query<IStaffDeduction>(`${DEDUCTION_SELECT} WHERE s.id = $1${lock ? ' FOR UPDATE OF s' : ''}`, [id]))
     .rows[0] ?? null;
 
+/** Запись аудита в транзакции операции: не записалась — откатывается и сама операция. */
+export type StaffDeductionAuditFn<Args extends unknown[]> = (client: PoolClient, ...args: Args) => Promise<void>;
+
 /**
- * Добавить удержание. Вида, подвида (не этого вида) или объекта нет — 'kind_missing' / 'subkind_missing' /
- * 'object_missing'; у вида с признаком нет объекта или даты нарушения — 'place_required'.
+ * Добавить удержание с файлами (уже в R2, 403) и аудитом — одной транзакцией. Вида, подвида (не этого вида) или
+ * объекта нет — 'kind_missing' / 'subkind_missing' / 'object_missing'; у вида с признаком нет объекта или даты
+ * нарушения — 'place_required'.
  */
 export const addDeduction = async (
   employeeId: number,
   input: IStaffDeductionInput,
+  options: { files?: readonly INewOneTimeSupplementFile[]; audit?: StaffDeductionAuditFn<[IStaffDeduction]> } = {},
 ): Promise<IStaffDeduction | StaffDeductionWriteRefusal> => {
+  if ((options.files?.length ?? 0) > DEDUCTION_FILES_MAX) return 'files_limit';
   try {
     return await withTransaction(async client => {
       const requiresPlaceDate = await readKindRequiresPlaceDate(client, input.kind_id);
@@ -169,15 +196,18 @@ export const addDeduction = async (
       if (violation === 'place_required') return violation;
       const row = (await client.query<{ id: number }>(
         `INSERT INTO staff_deductions
-           (employee_id, kind_id, subkind_id, month, amount, violation_object_id, violation_place, violation_date)
-         VALUES ($1, $2, $3, $4::date, $5, $6::uuid, $7, $8::date) RETURNING id`,
+           (employee_id, kind_id, subkind_id, month, amount, violation_object_id, violation_place, violation_date, comment)
+         VALUES ($1, $2, $3, $4::date, $5, $6::uuid, $7, $8::date, $9) RETURNING id`,
         [
           employeeId, input.kind_id, input.subkind_id, `${input.month}-01`, input.amount,
-          violation.violation_object_id, violation.violation_place, violation.violation_date,
+          violation.violation_object_id, violation.violation_place, violation.violation_date, input.comment ?? null,
         ],
       )).rows[0];
-      const deduction = row ? await readDeduction(client, row.id, false) : null;
+      if (!row) throw new Error('Удержание не добавлено');
+      await insertDeductionFiles(client, 'staff', row.id, options.files ?? []);
+      const deduction = await readDeduction(client, row.id, false);
       if (!deduction) throw new Error('Удержание не найдено после добавления');
+      await options.audit?.(client, deduction);
       return deduction;
     });
   } catch (err) {
@@ -187,19 +217,54 @@ export const addDeduction = async (
   }
 };
 
+/** Что изменилось в файлах при правке — для аудита. */
+export interface IStaffDeductionFilesChange {
+  added: ReadonlyArray<{ file_name: string; file_size: number }>;
+  removed: readonly IRemovedDeductionFile[];
+}
+
+export interface IStaffDeductionUpdated {
+  before: IStaffDeduction;
+  after: IStaffDeduction;
+  /** Изменилось ли хоть что-то (поля, комментарий, файлы) — тогда записан аудит. */
+  changed: boolean;
+  /** Ключи R2 снятых файлов, на которые больше никто не ссылается, — удалить после коммита. */
+  removedKeys: string[];
+}
+
+/** Изменилось ли что-то в полях удержания (без файлов). */
+export const staffDeductionFieldsChanged = (before: IStaffDeduction, after: IStaffDeduction): boolean => (
+  before.kind_id !== after.kind_id || before.subkind_id !== after.subkind_id
+  || before.month !== after.month || before.amount !== after.amount
+  || before.violation_object_id !== after.violation_object_id || before.violation_place !== after.violation_place
+  || before.violation_date !== after.violation_date || before.comment !== after.comment
+);
+
 /**
- * Изменить вид, подвид, месяц, сумму и место нарушения. Удержания нет — null; отказ — как у addDeduction (прежняя
- * строка вида без места и даты правится, не заполняя их). Возвращает прежнюю и новую строки: аудит пишет «было → стало».
+ * Изменить вид, подвид, месяц, сумму, место нарушения и комментарий (undefined — прежний), снять файлы removeFileIds
+ * и добавить addFiles (уже в R2) — одной транзакцией под блокировкой строки; аудит (если изменилось хоть что-то) — в
+ * ней же. Удержания нет — null; отказ — как у addDeduction (прежняя строка вида без места и даты правится, не заполняя
+ * их), а также 'deleted', 'files_stale', 'files_limit' — до любой записи.
  */
 export const updateDeduction = async (
   id: number,
   input: IStaffDeductionInput,
-): Promise<{ before: IStaffDeduction; after: IStaffDeduction } | StaffDeductionWriteRefusal | null> => {
+  options: {
+    addFiles?: readonly INewOneTimeSupplementFile[];
+    removeFileIds?: readonly number[];
+    audit?: StaffDeductionAuditFn<[IStaffDeduction, IStaffDeduction, IStaffDeductionFilesChange]>;
+  } = {},
+): Promise<IStaffDeductionUpdated | StaffDeductionWriteRefusal | null> => {
+  const addFiles = options.addFiles ?? [];
+  const removeIds = options.removeFileIds ?? [];
   try {
     return await withTransaction(async client => {
       const before = await readDeduction(client, id, true);
       if (!before) return null;
       if (before.deleted_at) return 'deleted';
+      const filesAfter = deductionFilesAfter(before.files, removeIds, addFiles.length);
+      if (filesAfter === 'stale') return 'files_stale';
+      if (filesAfter > DEDUCTION_FILES_MAX) return 'files_limit';
       const requiresPlaceDate = await readKindRequiresPlaceDate(client, input.kind_id);
       if (requiresPlaceDate === null) return 'kind_missing';
       const violation = resolveViolationFields(requiresPlaceDate, input.kind_id, input, before);
@@ -207,15 +272,24 @@ export const updateDeduction = async (
       await client.query(
         `UPDATE staff_deductions
             SET kind_id = $2, subkind_id = $3, month = $4::date, amount = $5,
-                violation_object_id = $6::uuid, violation_place = $7, violation_date = $8::date, updated_at = now()
+                violation_object_id = $6::uuid, violation_place = $7, violation_date = $8::date, comment = $9,
+                updated_at = now()
           WHERE id = $1`,
         [
           id, input.kind_id, input.subkind_id, `${input.month}-01`, input.amount,
           violation.violation_object_id, violation.violation_place, violation.violation_date,
+          // before прочитан под блокировкой строки: прежний комментарий не перезапишет чужую правку.
+          input.comment === undefined ? before.comment : input.comment,
         ],
       );
+      const { removed, orphanKeys } = await detachDeductionFiles(client, 'staff', id, removeIds);
+      await insertDeductionFiles(client, 'staff', id, addFiles);
       const after = await readDeduction(client, id, false);
-      return after ? { before, after } : null;
+      if (!after) throw new Error('Удержание не найдено после правки');
+      const changed = staffDeductionFieldsChanged(before, after) || removed.length > 0 || addFiles.length > 0;
+      const added = addFiles.map(file => ({ file_name: file.fileName, file_size: file.fileSize }));
+      if (changed) await options.audit?.(client, before, after, { added, removed });
+      return { before, after, changed, removedKeys: orphanKeys };
     });
   } catch (err) {
     const missing = refMissing(err);
