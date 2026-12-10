@@ -4,6 +4,7 @@ import type {
   IPlannedDeductionMonth,
   IStaffDeduction,
 } from '../services/staffDeductionService';
+import { distributionExportColumns } from './deductionDistribution';
 import { deletedExportColumn } from './deletedDocument';
 import { moscowTodayIso, shiftMonth } from './moscowDate';
 import { formatPayrollMoney } from './payrollFormat';
@@ -207,13 +208,15 @@ const filesExportColumn = <Row extends { files?: readonly unknown[] }>(): IRegis
 });
 
 /**
- * xlsx — как экран, плюс «Комментарий» и «Файлы» (миграция 403; на экране — в ячейке вида) и «Удалено» (миграция
- * 402): у удалённых сумма остаётся числом.
+ * xlsx — как экран, плюс «Комментарий» и «Файлы» (миграция 403; на экране — в ячейке вида), «Участок», «Дни»,
+ * «Σ дней участка», «Расчёт от» (миграция 404, строки «Питания на участок») и «Удалено» (миграция 402): у удалённых
+ * сумма остаётся числом.
  */
 export const buildDeductionMonthExport = snapshot('Удержания', [
   ...DEDUCTION_MONTH_COLUMNS,
   commentExportColumn<IDeductionMonthRow>(),
   filesExportColumn<IDeductionMonthRow>(),
+  ...distributionExportColumns<IDeductionMonthRow>(),
   deletedExportColumn<IDeductionMonthRow>(),
 ]);
 export const buildPlannedDeductionExport = snapshot('Плановые удержания', [

@@ -61,7 +61,7 @@ describe('«Удержания за месяц»: помесячные и пла
     expect(rows.map(row => amount.text(row))).toEqual([formatPayrollMoney('5000.00'), formatPayrollMoney('1500.00')]);
   });
 
-  it('комментарий и файлы (403) — документа строки; в xlsx — «Комментарий» и «Файлы» (числом, нет — «—») перед «Удалено»', () => {
+  it('комментарий и файлы (403) — документа строки; в xlsx — «Комментарий» и «Файлы» (числом, нет — «—»)', () => {
     const file = { id: 11, file_name: 'акт.pdf', file_size: 10, mime_type: 'application/pdf' };
     const rows = buildDeductionMonthRows(
       [{ ...staff(1, 7, 'Каримов Акмал', '2026-11'), comment: 'Акт №5', files: [file, { ...file, id: 12 }] }],
@@ -71,8 +71,9 @@ describe('«Удержания за месяц»: помесячные и пла
     expect(rows.map(row => [row.source, row.comment, row.files.length])).toEqual([['planned', null, 0], ['staff', 'Акт №5', 2]]);
     const table = buildDeductionMonthExport(rows);
     const headers = table.columns.map(column => column.label);
-    expect(headers.slice(-3)).toEqual(['Комментарий', 'Файлы', 'Удалено']);
-    expect(table.rows.map(row => row.cells.slice(-3, -1))).toEqual([['—', '—'], ['Акт №5', 2]]);
+    // 404: столбцы участка — между «Файлами» и «Удалено».
+    expect(headers.slice(-7)).toEqual(['Комментарий', 'Файлы', 'Участок', 'Дни', 'Σ дней участка', 'Расчёт от', 'Удалено']);
+    expect(table.rows.map(row => row.cells.slice(-7, -5))).toEqual([['—', '—'], ['Акт №5', 2]]);
 
     const plannedTable = buildPlannedDeductionExport([{ ...planned(5, 7, 'Каримов Акмал', '2026-11'), comment: 'Рассрочка' }]);
     expect(plannedTable.columns.map(column => column.label).slice(-3)).toEqual(['Комментарий', 'Файлы', 'Удалено']);

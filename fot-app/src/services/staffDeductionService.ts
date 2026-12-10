@@ -50,6 +50,18 @@ export interface IStaffDeduction {
   /** Комментарий и файлы (миграция 403); старый сервер полей не присылает. */
   comment?: string | null;
   files?: IDeductionFile[];
+  /**
+   * «Питание на участок» (миграция 404): документ участка — строку правят и удаляют только им целиком; обычное
+   * удержание и старый сервер — null / нет поля. Ниже — снимок расчёта этой строки (у удалённой — её прежний).
+   */
+  distribution_id?: number | null;
+  worked_days?: number | null;
+  distribution_total_days?: number | null;
+  distribution_total_amount?: string | null;
+  distribution_supervisor_name?: string | null;
+  distribution_brigade_names?: string[] | null;
+  /** ISO-момент снимка табеля. */
+  distribution_calculated_at?: string | null;
 }
 
 export interface IStaffDeductionPayload {

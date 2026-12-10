@@ -3,6 +3,7 @@ import { ListChecks } from 'lucide-react';
 
 import { useAuth } from '../../../contexts/AuthContext';
 import { useStaffDeductionKinds } from '../../../hooks/useStaffDeductionKinds';
+import { deductionDistributionService } from '../../../services/deductionDistributionService';
 import {
   STAFF_DEDUCTIONS_KEY,
   staffDeductionService,
@@ -39,6 +40,8 @@ const STAFF_DEDUCTIONS_API: IDeductionRegistryApi<IStaffDeduction> = {
   },
   exportMonth: staffDeductionService.exportTable,
   exportPlanned: staffDeductionService.exportPlannedTable,
+  // «Питание на участок» (миграция 404): сумма участка по дням табеля — только у кадров.
+  distribution: deductionDistributionService,
 };
 
 /**

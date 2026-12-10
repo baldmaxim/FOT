@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useId, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Paperclip } from 'lucide-react';
+import { Paperclip, Utensils } from 'lucide-react';
 
 import { ApiError } from '../../../api/client';
 import { useToast } from '../../../contexts/ToastContext';
 import { useRegistryMonths } from '../../../hooks/useRegistryMonths';
+import {
+  DISTRIBUTION_KEY,
+  type IDeductionDistributionApi,
+  type IDistributionDocument,
+} from '../../../services/deductionDistributionService';
 import type { DocumentFileUrl } from '../../../services/documentFilesRequest';
 import type {
   IDeductionFile,
@@ -13,9 +18,14 @@ import type {
   IStaffDeduction,
   IStaffDeductionKind,
 } from '../../../services/staffDeductionService';
+import {
+  distributionCaption,
+  distributionRemovalQuestion,
+  isDistributionRow,
+} from '../../../utils/deductionDistribution';
 import { invalidateDeductionQueries } from '../../../utils/deductionQueries';
 import { isDeletedDocument } from '../../../utils/deletedDocument';
-import { formatMonthLabel } from '../../../utils/formatMoney';
+import { formatMoney, formatMonthLabel } from '../../../utils/formatMoney';
 import { moscowTodayIso } from '../../../utils/moscowDate';
 import { EMPLOYEE_ROW_GROUP } from '../../../utils/payrollRegistries';
 import {
@@ -38,6 +48,7 @@ import { RegistryPanel, type IRegistryToolbarAction } from '../../ui/registry/Re
 import { deletedRowTone } from '../../ui/registry/registryDeletedTone';
 import { RegistryTabs, type IRegistryTab } from '../../ui/registry/RegistryTabs';
 import tabStyles from '../../ui/registry/RegistryTabs.module.css';
+import { DeductionDistributionModal } from './DeductionDistributionModal';
 import { PlannedDeductionForm, type IPlannedDeductionEditorApi } from './PlannedDeductionForm';
 import { StaffDeductionModal, type IStaffDeductionEditorApi } from './StaffDeductionModal';
 
@@ -66,6 +77,11 @@ export interface IDeductionRegistryApi<Staff extends IStaffDeduction> {
   plannedEditor: IPlannedDeductionEditorApi;
   exportMonth: ExportSender;
   exportPlanned: ExportSender;
+  /**
+   * «Питание на участок» (миграция 404) — только у кадров: кнопка и документ участка. Нет («Зарплата») — строки участка
+   * только для чтения.
+   */
+  distribution?: IDeductionDistributionApi;
 }
 
 interface IDeductionRegistryTabsProps<Staff extends IStaffDeduction> {
@@ -86,6 +102,8 @@ type EditorState =
   | { mode: 'add-planned' }
   | { mode: 'staff'; row: IStaffDeduction }
   | { mode: 'planned'; row: IPlannedDeduction }
+  /** document — ✎ строки участка (пересчёт документа); нет — новый. */
+  | { mode: 'distribution'; document?: IDistributionDocument }
   | null;
 
 const rowName = (row: { full_name: string }): string => row.full_name;
@@ -135,7 +153,7 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
   const { open: openFile } = fileOpen;
   const staffFileUrl = api.staffEditor.fileUrl;
   const plannedFileUrl = api.plannedEditor.fileUrl;
-  const kindCell = useCallback((row: KindCellRow, target: IFilesTarget | null): ReactNode => {
+  const kindCell = useCallback((row: KindCellRow, target: IFilesTarget | null, caption: string | null = null): ReactNode => {
     const button = target && target.files.length > 0 ? (
       <button
         type="button"
@@ -153,11 +171,13 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
     ) : null;
     const comment = row.comment ?? null;
     const deleted = isDeletedDocument(row);
-    if (!deleted && !comment && !button) return undefined;
-    // Под видом — комментарий (миграция 403), у удалённого ещё «Удалено дата · кто» (402); 📎N не зачёркнут.
+    if (!deleted && !comment && !button && !caption) return undefined;
+    // Под видом — участок (миграция 404) и комментарий (403), у удалённого ещё «Удалено дата · кто» (402); 📎N не
+    // зачёркнут.
     const body = (
       <span className={fileStyles.reasonBody}>
         <span className={fileStyles.reasonText}>{staffDeductionKindLabel(row)}</span>
+        {caption && <span className={fileStyles.reasonComment} title={caption}>{caption}</span>}
         {comment && <span className={fileStyles.reasonComment} title={comment}>{comment}</span>}
       </span>
     );
@@ -168,7 +188,11 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
     kind_name: (row: IDeductionMonthRow) => {
       const doc = row.planned ?? row.staff;
       const getUrl = row.planned ? plannedFileUrl : staffFileUrl;
-      return kindCell(row, doc ? { fullName: row.full_name, docId: doc.id, files: row.files, getUrl } : null);
+      return kindCell(
+        row,
+        doc ? { fullName: row.full_name, docId: doc.id, files: row.files, getUrl } : null,
+        row.staff ? distributionCaption(row.staff) : null,
+      );
     },
   }), [kindCell, plannedFileUrl, staffFileUrl]);
   const plannedCellRenderers = useMemo(() => ({
@@ -192,10 +216,25 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
     queryFn: ({ signal }) => api.planned.list(months.param, signal),
     staleTime: 0,
   });
-  const monthRows = useMemo(
-    () => buildDeductionMonthRows(staff.data, plannedByMonth.data, api.canEditStaff),
-    [staff.data, plannedByMonth.data, api.canEditStaff],
+  // Строку участка (миграция 404) правят только документом — там, где есть его окно (у кадров).
+  const distributionApi = api.distribution;
+  const apiCanEditStaff = api.canEditStaff;
+  const canEditStaff = useCallback(
+    (row: Staff) => apiCanEditStaff(row) && (!isDistributionRow(row) || distributionApi !== undefined),
+    [apiCanEditStaff, distributionApi],
   );
+  const monthRows = useMemo(
+    () => buildDeductionMonthRows(staff.data, plannedByMonth.data, canEditStaff),
+    [staff.data, plannedByMonth.data, canEditStaff],
+  );
+  // Кнопка — пока у вида «Питание» есть признак деления по дням участка (сервер: kind null — выключено).
+  const sites = useQuery({
+    queryKey: [...DISTRIBUTION_KEY, 'sites'],
+    queryFn: ({ signal }) => distributionApi!.sites(signal),
+    enabled: canEdit && distributionApi !== undefined,
+    staleTime: 60_000,
+  });
+  const splitKind = sites.data?.kind ?? null;
 
   // Записи общие с другим разделом и входят во все расчёты: перечитать всё, где видны удержания.
   const refresh = () => invalidateDeductionQueries(queryClient);
@@ -223,12 +262,37 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
     () => api.planned.remove(row),
   );
 
+  /** Документ участка строки — свежий (revision и строки), не из таблицы. */
+  const loadDistribution = async (id: number, key: string): Promise<IDistributionDocument | null> => {
+    if (busyKey !== null || !distributionApi) return null;
+    setBusyKey(key);
+    try {
+      return await distributionApi.get(id);
+    } catch (err) {
+      toast.error(err instanceof ApiError && err.message ? err.message : 'Не удалось открыть документ участка');
+      return null;
+    } finally {
+      setBusyKey(null);
+    }
+  };
+  const editDistribution = async (id: number, key: string) => {
+    const document = await loadDistribution(id, key);
+    if (document) setEditor({ mode: 'distribution', document });
+  };
+  const removeDistribution = async (id: number, key: string) => {
+    const document = await loadDistribution(id, key);
+    if (!document || !distributionApi) return;
+    await runRemoval(key, distributionRemovalQuestion(document, formatMoney), () => distributionApi.remove(document.id));
+  };
+
   const editMonthRow = (row: IDeductionMonthRow) => {
     if (row.planned) setEditor({ mode: 'planned', row: row.planned });
+    else if (row.staff?.distribution_id != null) void editDistribution(row.staff.distribution_id, row.key);
     else if (row.staff) setEditor({ mode: 'staff', row: row.staff });
   };
   const deleteMonthRow = (row: IDeductionMonthRow) => {
     if (row.planned) void removePlanned(row.planned, row.key);
+    else if (row.staff?.distribution_id != null) void removeDistribution(row.staff.distribution_id, row.key);
     else if (row.staff) void removeStaff(row.staff, row.key);
   };
 
@@ -269,6 +333,9 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
           sendExport={api.exportMonth}
           months={months}
           toolbarAction={toolbarAction}
+          addAction={canEdit && splitKind ? {
+            label: `${splitKind.name} на участок`, icon: Utensils, onClick: () => setEditor({ mode: 'distribution' }),
+          } : undefined}
           onAdd={canEdit ? () => setEditor({ mode: 'add-staff' }) : undefined}
           onEdit={canEdit ? editMonthRow : undefined}
           onDelete={canEdit ? deleteMonthRow : undefined}
@@ -337,6 +404,15 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
           deduction={editor.mode === 'staff' ? editor.row : undefined}
           kinds={kinds}
           api={api.staffEditor}
+          raised={raised}
+          onClose={() => setEditor(null)}
+          onSaved={() => { void refresh(); }}
+        />
+      )}
+      {editor?.mode === 'distribution' && distributionApi && (
+        <DeductionDistributionModal
+          api={distributionApi}
+          document={editor.document}
           raised={raised}
           onClose={() => setEditor(null)}
           onSaved={() => { void refresh(); }}

@@ -102,6 +102,8 @@ interface IRegistryPanelProps<Row, Snapshot = ITableExportSnapshot>
   totals?: (rows: ReadonlyArray<Row>) => IRegistryTotals | null;
   /** Передана — своя кнопка перед выбором месяцев и «Экспортом». */
   toolbarAction?: IRegistryToolbarAction;
+  /** Передана — второе добавление рядом с «Добавить сотрудника» («Питание на участок» в «Удержаниях»). */
+  addAction?: IRegistryToolbarAction;
   /** Передан — блок справа от поиска: итоги вкладок «Свода» по текущим поиску и фильтрам. */
   searchAside?: (visibleOf: RegistryVisibleOf<Row>) => ReactNode;
   /**
@@ -134,7 +136,7 @@ interface IRegistryPanelProps<Row, Snapshot = ITableExportSnapshot>
 export const RegistryPanel = <Row, Snapshot = ITableExportSnapshot>({
   rows, isLoading, isError, onRetry, searchText, fioSearch = false, searchPlaceholder = 'Поиск по ФИО...', buildExport, sendExport, onAdd,
   addLabel = 'Добавить сотрудника',
-  initialView = DEFAULT_VIEW, months, totals, toolbarAction, searchAside, columnWidthsKey, isDismissed, isDeleted, viewKey,
+  initialView = DEFAULT_VIEW, months, totals, toolbarAction, addAction, searchAside, columnWidthsKey, isDismissed, isDeleted, viewKey,
   ...tableProps
 }: IRegistryPanelProps<Row, Snapshot>): ReactElement => {
   const { columns } = tableProps;
@@ -220,6 +222,12 @@ export const RegistryPanel = <Row, Snapshot = ITableExportSnapshot>({
             <Download size={14} aria-hidden="true" />
             <span>{exporting ? 'Готовим…' : 'Экспорт'}</span>
           </button>
+          {addAction && (
+            <button type="button" className={`${styles.button} ${styles.buttonSecondary}`} onClick={addAction.onClick}>
+              <addAction.icon size={14} aria-hidden="true" />
+              <span>{addAction.label}</span>
+            </button>
+          )}
           {onAdd && (
             <button type="button" className={`${styles.button} ${styles.buttonPrimary}`} onClick={onAdd}>
               <UserPlus size={14} aria-hidden="true" />
