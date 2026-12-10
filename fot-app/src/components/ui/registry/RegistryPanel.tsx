@@ -5,7 +5,8 @@ import { useColumnWidths } from '../../../hooks/useColumnWidths';
 import { useSessionState } from '../../../hooks/useSessionState';
 import { useSnapshotExport } from '../../../hooks/useSnapshotExport';
 import {
-  DELETED_FILTER_DEFAULT, DISMISSED_FILTER_DEFAULT, filterRegistryRows, type IDismissedFilter,
+  DELETED_FILTER_DEFAULT, DELETED_VIEW_OPTIONS, DISMISSED_FILTER_DEFAULT, deletedFilterOf, deletedViewOf, filterRegistryRows,
+  type DeletedView, type IDismissedFilter,
 } from '../../../utils/dismissedFilter';
 import { searchRowsByFio } from '../../../utils/fioSearch';
 import {
@@ -20,7 +21,7 @@ const DEFAULT_VIEW: ITableView = { sort: 'full_name', dir: 'asc', filters: {} };
 
 /**
  * Что переживает уход в карточку сотрудника (viewKey): сортировка, фильтры столбцов, поиск, галочки «Уволенные» и
- * «Только уволенные», «Удалённые» и «Только удалённые».
+ * «Только уволенные», селект удалённых (хранится парой showDeleted/onlyDeleted — как прежние галочки).
  */
 interface IRegistryPanelState {
   view: ITableView;
@@ -75,7 +76,7 @@ interface IRegistryPanelProps<Row, Snapshot = ITableExportSnapshot>
   extends Omit<
     IRegistryTableProps<Row>,
     | 'rows' | 'visibleRows' | 'view' | 'onViewChange' | 'loading' | 'footer' | 'columnWidths' | 'onColumnWidth'
-    | 'dismissedFilter' | 'deletedFilter'
+    | 'dismissedFilter'
   > {
   /** undefined — ещё не загружены. */
   rows: Row[] | undefined;
@@ -117,8 +118,9 @@ interface IRegistryPanelProps<Row, Snapshot = ITableExportSnapshot>
    */
   isDismissed?: (row: Row) => boolean;
   /**
-   * Передан — там же «Удалённые» (по умолчанию показаны, зачёркнутыми) и «Только удалённые»: удалена ли доплата или
-   * удержание строки (миграция 402). От «Уволенных» не зависит.
+   * Передан — перед выбором месяцев селект «Все документы» (по умолчанию: удалённые показаны зачёркнутыми) /
+   * «Действующие» / «Удалённые»: удалена ли доплата или удержание строки (миграция 402). Признак документа, а не
+   * сотрудника — поэтому не в фильтре «Сотрудник»; от «Уволенных» не зависит.
    */
   isDeleted?: (row: Row) => boolean;
   /**
@@ -156,16 +158,17 @@ export const RegistryPanel = <Row, Snapshot = ITableExportSnapshot>({
     (next: IDismissedFilter) => setPanelState(prev => ({ ...prev, showDismissed: next.show, onlyDismissed: next.only })),
     [setPanelState],
   );
-  const setDeletedFilter = useCallback(
-    (next: IDismissedFilter) => setPanelState(prev => ({ ...prev, showDeleted: next.show, onlyDeleted: next.only })),
-    [setPanelState],
-  );
+  const setDeletedView = useCallback((next: DeletedView) => {
+    const filter = deletedFilterOf(next);
+    setPanelState(prev => ({ ...prev, showDeleted: filter.show, onlyDeleted: filter.only }));
+  }, [setPanelState]);
+  const deletedView = deletedViewOf({ show: showDeleted, only: onlyDeleted });
   // Итог считается из тех же строк, что уходят в снимок, — экран и xlsx не расходятся.
   const buildSnapshot = (exported: ReadonlyArray<Row>) => buildExport(exported, totals?.(exported)?.export);
   const { exporting, exportRows } = useSnapshotExport(buildSnapshot, sendExport);
 
-  // Все строки — для ширин столбцов (не прыгают); по галочкам «Уволенные» и «Удалённые» — для поиска, фильтров,
-  // итога и «Экспорта».
+  // Все строки — для ширин столбцов (не прыгают); по галочкам «Уволенные» и селекту удалённых — для поиска,
+  // фильтров, итога и «Экспорта».
   const sizeRows = useMemo(() => rows ?? [], [rows]);
   const allRows = useMemo(
     () => filterRegistryRows(
@@ -201,6 +204,18 @@ export const RegistryPanel = <Row, Snapshot = ITableExportSnapshot>({
               <toolbarAction.icon size={14} aria-hidden="true" />
               <span>{toolbarAction.label}</span>
             </button>
+          )}
+          {isDeleted && (
+            <select
+              className={`${styles.select}${deletedView === 'all' ? '' : ` ${styles.selectActive}`}`}
+              value={deletedView}
+              onChange={event => setDeletedView(event.target.value as DeletedView)}
+              aria-label="Удалённые документы"
+            >
+              {DELETED_VIEW_OPTIONS.map(option => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
           )}
           {months && (
             <MonthsPicker
@@ -249,9 +264,6 @@ export const RegistryPanel = <Row, Snapshot = ITableExportSnapshot>({
           onColumnWidth={setColumnWidth}
           dismissedFilter={isDismissed
             ? { show: showDismissed, only: onlyDismissed, onApply: setDismissedFilter }
-            : undefined}
-          deletedFilter={isDeleted
-            ? { show: showDeleted, only: onlyDeleted, onApply: setDeletedFilter }
             : undefined}
           rows={searchedRows}
           sizeRows={sizeRows}

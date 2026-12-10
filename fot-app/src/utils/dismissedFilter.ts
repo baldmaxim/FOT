@@ -1,7 +1,7 @@
 /**
  * Галочки «Уволенные» и «Только уволенные» в фильтре столбца «Сотрудник» таблиц-реестров («Проживание», 08.12.2026):
- * show — показывать уволенных (снята — только работающие), only — только уволенные (важнее show). Та же пара —
- * «Удалённые» и «Только удалённые» у доплат и удержаний (миграция 402); две пары друг от друга не зависят.
+ * show — показывать уволенных (снята — только работающие), only — только уволенные (важнее show). Той же парой
+ * хранится селект удалённых доплат и удержаний (миграция 402, DeletedView ниже); друг от друга не зависят.
  */
 export interface IDismissedFilter {
   show: boolean;
@@ -26,8 +26,30 @@ export const filterByDismissed = <Row,>(
 /** Фильтр не «все» — воронка столбца «Сотрудник» подсвечена. */
 export const isDismissedFilterActive = (filter: IDismissedFilter): boolean => !filter.show || filter.only;
 
-/** По умолчанию удалённые доплаты и удержания показаны (зачёркнутыми): снять галочку — скрыть. */
+/** По умолчанию удалённые доплаты и удержания показаны (зачёркнутыми): «Действующие» в селекте — скрыть. */
 export const DELETED_FILTER_DEFAULT: IDismissedFilter = { show: true, only: false };
+
+/**
+ * Селект над таблицей доплат и удержаний (удалённость — признак документа, не сотрудника, поэтому не в фильтре «ФИО»):
+ * «Все документы», «Действующие», «Удалённые». Хранится прежней парой { show, only } — сохранённый выбор читается.
+ */
+export type DeletedView = 'all' | 'active' | 'deleted';
+
+export const DELETED_VIEW_OPTIONS: ReadonlyArray<{ value: DeletedView; label: string }> = [
+  { value: 'all', label: 'Все документы' },
+  { value: 'active', label: 'Действующие' },
+  { value: 'deleted', label: 'Удалённые' },
+];
+
+export const deletedViewOf = (filter: IDismissedFilter): DeletedView => {
+  if (filter.only) return 'deleted';
+  return filter.show ? 'all' : 'active';
+};
+
+export const deletedFilterOf = (view: DeletedView): IDismissedFilter => {
+  if (view === 'deleted') return { show: true, only: true };
+  return { show: view === 'all', only: false };
+};
 
 /** Строки реестра по обеим парам галочек: «Уволенные» и «Удалённые» — независимо друг от друга. */
 export const filterRegistryRows = <Row,>(

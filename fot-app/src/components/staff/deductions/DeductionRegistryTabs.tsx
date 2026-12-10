@@ -135,7 +135,7 @@ type KindCellRow = IDeductionMonthRow | IPlannedDeduction;
  * разворачивает тем же SQL, что и расчёт), столбец «Тип»; «Добавить сотрудника» — помесячное нескольким сразу (миграция
  * 405, StaffDeductionBatchForm; плановое — PlannedDeductionBatchForm), ✎ — по одному. «Плановые удержания» —
  * периоды; «Убрать» идущее закрывает месяцем перед текущим (прошлые месяцы остаются), остальное удаляет.
- * Удалённые (миграция 402) остаются зачёркнутыми, под видом — когда и кто удалил; «Удалённые» в фильтре ФИО — скрыть.
+ * Удалённые (миграция 402) остаются зачёркнутыми, под видом — когда и кто удалил; скрыть — «Действующие» в селекте.
  */
 export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
   api, canEdit, kinds, raised = false, toolbarAction, onOverlayChange,

@@ -97,6 +97,31 @@
 .actions .monthsButton:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .actions .monthsButton:disabled { opacity: 0.5; cursor: not-allowed; }
 
+/*
+ * «Все документы / Действующие / Удалённые» — той же высоты и рамки, что «Экспорт». На телефоне 16px — Safari не
+ * зумит при выборе; не «Все документы» — рамка и текст цветом активной воронки фильтра.
+ */
+.select {
+  flex: 1 1 auto;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 500;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color 150ms ease-out, color 150ms ease-out;
+}
+.select:hover { color: var(--text-primary); }
+.select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.selectActive { border-color: var(--primary); color: var(--primary); }
+.selectActive:hover { color: var(--primary); }
+
 .buttonPrimary {
   border-color: var(--primary);
   background: var(--primary);
@@ -135,9 +160,11 @@
   .actions { flex: 0 0 auto; margin-left: auto; }
   .button { flex: 0 0 auto; min-height: 36px; }
   .actions .monthsButton { flex: 0 0 auto; min-height: 36px; }
+  .select { flex: 0 0 auto; min-height: 36px; font-size: 13px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .button,
+  .select,
   .actions .monthsButton { transition: none; }
 }

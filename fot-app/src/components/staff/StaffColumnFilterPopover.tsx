@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { employeeService, type IStaffViewParams } from '../../services/employeeService';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { useOverlayDismiss } from '../../hooks/useOverlayDismiss';
+import { clampPopoverLeft, popoverBounds } from '../../utils/popoverPosition';
 import {
   columnFilterKind,
   getColumnFilter,
@@ -69,7 +70,8 @@ export const StaffColumnFilterPopover: FC<IStaffColumnFilterPopoverProps> = ({
   const style = useMemo<CSSProperties | undefined>(() => {
     if (!anchor) return undefined;
     const rect = anchor.getBoundingClientRect();
-    const left = Math.max(8, Math.min(rect.left - POPOVER_WIDTH / 2, window.innerWidth - POPOVER_WIDTH - 8));
+    // Не под боковое меню: у первого столбца окно прижимается к рабочей области, а не к краю экрана.
+    const left = clampPopoverLeft(rect.left - POPOVER_WIDTH / 2, POPOVER_WIDTH, popoverBounds(anchor));
     return { top: rect.bottom + 6, left, width: POPOVER_WIDTH };
   }, [anchor]);
 

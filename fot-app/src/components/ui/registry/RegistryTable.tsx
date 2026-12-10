@@ -120,8 +120,6 @@ export interface IRegistryTableProps<Row> {
    * Передан — галочки «Уволенные» и «Только уволенные» в фильтре столбца «Сотрудник» (не «все» — воронка подсвечена).
    */
   dismissedFilter?: IDismissedFilter & { onApply: (next: IDismissedFilter) => void };
-  /** Передан — там же галочки «Удалённые» и «Только удалённые» (доплаты и удержания, миграция 402). */
-  deletedFilter?: IDismissedFilter & { onApply: (next: IDismissedFilter) => void };
   /** «—» и пустые — первыми в списке фильтра столбца («Проживание»: сначала «—», затем даты). */
   emptyFilterFirst?: boolean;
 }
@@ -137,7 +135,7 @@ export const RegistryTable = <Row,>({
   onEdit, onDelete, deleteLabel = 'Удалить', canEditRow, canDeleteRow, onCopy, canCopyRow, busyKey = null,
   raisedFilters = false, onFilterOpenChange,
   onRowClick, footer = null, groupRows, cellRenderers, rowTone, headerLeads, columnWidths = NO_WIDTHS, onColumnWidth, dismissedFilter,
-  deletedFilter, emptyFilterFirst = false,
+  emptyFilterFirst = false,
 }: IRegistryTableProps<Row>): ReactElement => {
   const [filterFor, setFilterFor] = useState<{ key: string; anchor: HTMLElement } | null>(null);
   const [finePointer] = useState(() => typeof window !== 'undefined' && window.matchMedia(FINE_POINTER_QUERY).matches);
@@ -308,9 +306,7 @@ export const RegistryTable = <Row,>({
                 onOpenFilter={(key, anchor) => setFilterFor({ key, anchor })}
                 filterActive={isColumnFiltered(view, column.key)
                   || (column.key === EMPLOYEE_COLUMN_KEY && dismissedFilter !== undefined
-                    && isDismissedFilterActive(dismissedFilter))
-                  || (column.key === EMPLOYEE_COLUMN_KEY && deletedFilter !== undefined
-                    && isDismissedFilterActive(deletedFilter))}
+                    && isDismissedFilterActive(dismissedFilter))}
               />
             ))}
             {withActions && <th aria-label="Действия" />}
@@ -470,7 +466,6 @@ export const RegistryTable = <Row,>({
           onClose={() => setFilterFor(null)}
           raised={raisedFilters}
           {...(filterColumn.key === EMPLOYEE_COLUMN_KEY && dismissedFilter ? { dismissed: dismissedFilter } : {})}
-          {...(filterColumn.key === EMPLOYEE_COLUMN_KEY && deletedFilter ? { deleted: deletedFilter } : {})}
         />
       )}
     </div>

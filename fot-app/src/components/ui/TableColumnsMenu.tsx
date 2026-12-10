@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 
 import { useOverlayDismiss } from '../../hooks/useOverlayDismiss';
+import { clampPopoverLeft, popoverBounds } from '../../utils/popoverPosition';
 import styles from './TableColumnsMenu.module.css';
 
 interface ITableColumnsMenuProps<K extends string> {
@@ -43,7 +44,8 @@ export const TableColumnsMenu = <K extends string>({
   const style = useMemo<CSSProperties | undefined>(() => {
     if (isSheet) return undefined;
     const rect = anchor.getBoundingClientRect();
-    const left = Math.max(8, Math.min(rect.right - MENU_WIDTH, window.innerWidth - MENU_WIDTH - 8));
+    // Не под боковое меню: прижимается к рабочей области, а не к краю экрана.
+    const left = clampPopoverLeft(rect.right - MENU_WIDTH, MENU_WIDTH, popoverBounds(anchor));
     return { top: rect.bottom + 6, left, width: MENU_WIDTH };
   }, [anchor, isSheet]);
 

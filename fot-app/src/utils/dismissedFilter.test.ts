@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 
 import {
   DELETED_FILTER_DEFAULT,
+  DELETED_VIEW_OPTIONS,
   DISMISSED_FILTER_DEFAULT,
+  deletedFilterOf,
+  deletedViewOf,
   filterByDismissed,
   filterRegistryRows,
   isDismissedFilterActive,
@@ -80,5 +83,16 @@ describe('«Удалённые» и «Уволенные» — независи�
 
   it('без признака удаления (таблица без удалённых) — галочки удалённых ничего не скрывают', () => {
     expect(filterRegistryRows(docs, { filter: DISMISSED_FILTER_DEFAULT }, { filter: { show: false, only: true } })).toEqual(docs);
+  });
+
+  it('селект «Все документы / Действующие / Удалённые» — та же пара { show, only }', () => {
+    expect(deletedViewOf(DELETED_FILTER_DEFAULT)).toBe('all');
+    for (const view of ['all', 'active', 'deleted'] as const) expect(deletedViewOf(deletedFilterOf(view))).toBe(view);
+    expect(run(DISMISSED_FILTER_DEFAULT, deletedFilterOf('all'))).toEqual(docs.map(row => row.name));
+    expect(run(DISMISSED_FILTER_DEFAULT, deletedFilterOf('active'))).toEqual(['работает', 'уволен']);
+    expect(run(DISMISSED_FILTER_DEFAULT, deletedFilterOf('deleted'))).toEqual(['работает, удалено', 'уволен, удалено']);
+    // Сохранённое галочками до селекта: «Только удалённые» при снятой «Удалённые» — «Удалённые».
+    expect(deletedViewOf({ show: false, only: true })).toBe('deleted');
+    expect(DELETED_VIEW_OPTIONS.map(option => option.label)).toEqual(['Все документы', 'Действующие', 'Удалённые']);
   });
 });
