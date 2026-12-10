@@ -84,6 +84,13 @@ export interface IPayrollSupplementRow {
   dismissal_date: string | null;
   /** Отдел охвата (у уволенного — из которого уволен) — для признака правки; клиенту не отдаётся. */
   department_id: string | null;
+  /**
+   * Когда удалено (миграция 402, ISO): разовая — пометка строки, плановая — время строки «снята». Действует — null.
+   * Удалённое — только для истории, в расчёты не входит; приходит лишь с includeDeleted.
+   */
+  deleted_at: string | null;
+  /** Кто удалил — имя-снимок (у плановых до 402 — имя профиля автора «снята»); действует — null. */
+  deleted_by_name: string | null;
 }
 
 export interface IOneTimeSupplement {
@@ -96,7 +103,13 @@ export interface IOneTimeSupplement {
   reason: string;
   comment: string | null;
   files: IOneTimeSupplementFile[];
+  /** Когда удалено (миграция 402, ISO); действует — null. */
+  deleted_at: string | null;
+  deleted_by_name: string | null;
 }
+
+/** Время удаления timestamptz → ISO UTC с микросекундами (как updated_at плановых удержаний). */
+const isoSql = (column: string): string => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
 export interface IOneTimeSupplementInput {
   /** YYYY-MM. */
@@ -118,10 +131,15 @@ const oneTimeFilesSql = (alias: string): string => `COALESCE((
 /**
  * Плановые (PLANNED_SUPPLEMENT_PERIODS_SQL) доплаты «штата зарплаты» (работающие) и разовые — работающих и уволенных
  * (payroll-one-time-scope.service: штат «Расчётов», отдел уволенного — из которого уволен).
+ *
+ * includeDeleted (миграция 402) — и удалённые, для истории: разовые с пометкой deleted_at; плановые — версия, которую
+ * сняли строкой «снята» (replaces_id, не legacy_journal): дата и автор — у «снята». Версия, заменённая правкой, не
+ * удалённая — её не показываем. Без флага — только действующие (прежний клиент удалённых не видит).
  */
 export const listSupplements = async (scope: {
   contractorRootId: string | null;
   departmentIds: string[] | null;
+  includeDeleted?: boolean;
 }): Promise<IPayrollSupplementRow[]> => {
   if (scope.departmentIds?.length === 0) return [];
   return query<IPayrollSupplementRow>(
@@ -140,7 +158,8 @@ export const listSupplements = async (scope: {
         CROSS JOIN LATERAL (SELECT ${effectiveDepartmentSql('e')} AS id) work_dept
          LEFT JOIN org_departments d ON d.id = work_dept.id
          LEFT JOIN positions p ON p.id = e.position_id
-        WHERE EXISTS (SELECT 1 FROM payroll_one_time_supplements x WHERE x.employee_id = e.id)
+        WHERE EXISTS (SELECT 1 FROM payroll_one_time_supplements x
+                       WHERE x.employee_id = e.id AND ($3::boolean OR x.deleted_at IS NULL))
           AND ${payrollCalcStaffWhereSql('e', 'work_dept.id', '$2')}
      )
      SELECT * FROM (
@@ -149,21 +168,36 @@ export const listSupplements = async (scope: {
               to_char(v.date_from, 'YYYY-MM-DD') AS date_from,
               to_char(v.date_to, 'YYYY-MM-DD') AS date_to,
               NULL::text AS month, NULL::text AS reason, c.comment, '[]'::json AS files,
-              'active'::text AS employment_status, NULL::text AS dismissal_date, s.department_id
+              'active'::text AS employment_status, NULL::text AS dismissal_date, s.department_id,
+              NULL::text AS deleted_at, NULL::text AS deleted_by_name
          FROM staff s
          JOIN (${PLANNED_SUPPLEMENT_PERIODS_SQL}) v ON v.employee_id = s.id
          -- Комментарий — из строки журнала: PLANNED_SUPPLEMENT_PERIODS_SQL читает и расчёт ФОТ, его не расширяем.
          JOIN payroll_planned_supplements c ON c.id = v.id
        UNION ALL
+       SELECT 'planned'::text, x.id::int, s.id, s.full_name, s.department, s.position,
+              x.amount::text, to_char(x.date_from, 'YYYY-MM-DD'), to_char(x.date_to, 'YYYY-MM-DD'),
+              NULL::text, NULL::text, x.comment, '[]'::json,
+              'active'::text, NULL::text, s.department_id,
+              ${isoSql('r.created_at')}, COALESCE(r.created_by_name, up.full_name)
+         FROM staff s
+         JOIN payroll_planned_supplements x
+           ON x.employee_id = s.id AND x.archived_at IS NOT NULL AND x.amount IS NOT NULL
+         JOIN payroll_planned_supplements r
+           ON r.replaces_id = x.id AND r.amount IS NULL AND r.legacy_journal = false
+         LEFT JOIN user_profiles up ON up.id = r.created_by
+        WHERE $3::boolean
+       UNION ALL
        SELECT 'one_time'::text, o.id, s.id, s.full_name, s.department, s.position,
               o.amount::text, NULL, NULL, to_char(o.month, 'YYYY-MM'), o.reason, o.comment, ${oneTimeFilesSql('o')},
-              s.employment_status, s.dismissal_date, s.department_id
+              s.employment_status, s.dismissal_date, s.department_id,
+              ${isoSql('o.deleted_at')}, o.deleted_by_name
          FROM one_time_staff s
-         JOIN payroll_one_time_supplements o ON o.employee_id = s.id
+         JOIN payroll_one_time_supplements o ON o.employee_id = s.id AND ($3::boolean OR o.deleted_at IS NULL)
      ) rows
      -- Плановые сотрудника — по дате начала (правка строки меняет её id, порядок по id «прыгал» бы).
      ORDER BY full_name, employee_id, kind DESC, month DESC NULLS FIRST, date_from, id`,
-    [scope.contractorRootId, scope.departmentIds],
+    [scope.contractorRootId, scope.departmentIds, scope.includeDeleted === true],
   );
 };
 
@@ -203,6 +237,15 @@ export const getPlannedPeriodEmployeeId = async (periodId: number): Promise<numb
   ))?.employee_id ?? null
 );
 
+/** Доплата снята: у неё есть замена «снята» (amount NULL) — журнал 369. */
+const isPlannedPeriodRemoved = async (client: PoolClient, periodId: number): Promise<boolean> => (
+  (await client.query(
+    `SELECT 1 FROM payroll_planned_supplements r
+      WHERE r.replaces_id = $1 AND r.amount IS NULL AND r.legacy_journal = false`,
+    [periodId],
+  )).rowCount !== 0
+);
+
 export type PlannedPeriodRewriteResult =
   | { status: 'stale' }
   | { status: 'exists' }
@@ -227,7 +270,8 @@ export const rewritePlannedPeriod = async (input: {
   await lockPayrollEmployee(client, input.employeeId);
   const periods = await readPlannedPeriods(client, input.employeeId);
   const target = periods.find(period => period.id === input.periodId);
-  if (!target) return { status: 'stale' };
+  // Повтор снятия (двойной клик, обрыв связи): цель уже снята — ничего не меняем. Заменённая правкой — STALE.
+  if (!target) return { status: input.value === null && (await isPlannedPeriodRemoved(client, input.periodId)) ? 'unchanged' : 'stale' };
   const value = input.value && resolvePlannedValue(input.value, target.comment);
   if (value !== null) {
     if (samePlannedValue(target, value)) return { status: 'unchanged' };
@@ -264,7 +308,8 @@ export const listEmployeePlannedSupplements = async (employeeId: number): Promis
 /** Чтение разовой доплаты (с ФИО и файлами); дальше — WHERE/ORDER. */
 export const ONE_TIME_SELECT = `
   SELECT o.id, o.employee_id, e.full_name, to_char(o.month, 'YYYY-MM') AS month, o.amount::text AS amount, o.reason,
-         o.comment, ${oneTimeFilesSql('o')} AS files
+         o.comment, ${oneTimeFilesSql('o')} AS files,
+         ${isoSql('o.deleted_at')} AS deleted_at, o.deleted_by_name
     FROM payroll_one_time_supplements o
     JOIN employees e ON e.id = o.employee_id`;
 
@@ -322,6 +367,8 @@ export const addOneTimeSupplement = async (
 
 export type OneTimeUpdateResult =
   | { status: 'not_found' }
+  /** Доплата удалена (миграция 402): удалённое не правится. */
+  | { status: 'deleted' }
   /** Снимаемого файла у доплаты уже нет (сняли в другом окне). */
   | { status: 'stale' }
   /** Файлов стало бы больше ONE_TIME_SUPPLEMENT_FILES_MAX. */
@@ -353,6 +400,7 @@ export const updateOneTimeSupplement = async (
   const removeIds = options.removeFileIds ?? [];
   const before = await readOneTime(client, id, true);
   if (!before) return { status: 'not_found' };
+  if (before.deleted_at) return { status: 'deleted' };
   const own = new Set(before.files.map(file => file.id));
   if (removeIds.some(fileId => !own.has(fileId))) return { status: 'stale' };
   if (before.files.length - removeIds.length + addFiles.length > ONE_TIME_SUPPLEMENT_FILES_MAX) {
@@ -378,20 +426,28 @@ export const updateOneTimeSupplement = async (
   return { status: 'saved', before, after, changed, removedKeys };
 });
 
-/** Удалить разовую доплату (файлы — каскадом) и записать аудит; её нет — null. Ключи R2 — удалить после коммита. */
+/**
+ * Удалить разовую доплату (миграция 402): пометка — строка и её файлы (и объекты R2) остаются для истории, расчёты её
+ * не видят. Аудит — в той же транзакции. Её нет — null; уже удалена — прежняя строка без записи (already: true).
+ */
 export const deleteOneTimeSupplement = async (
   id: number,
+  deleter: { userId: string; name: string },
   options: { audit?: OneTimeAuditFn<[IOneTimeSupplement]> } = {},
-): Promise<{ deleted: IOneTimeSupplement; r2Keys: string[] } | null> => withTransaction(async client => {
+): Promise<{ deleted: IOneTimeSupplement; already: boolean } | null> => withTransaction(async client => {
   const before = await readOneTime(client, id, true);
   if (!before) return null;
-  const r2Keys = (await client.query<{ r2_key: string }>(
-    'SELECT r2_key FROM payroll_one_time_supplement_files WHERE supplement_id = $1 ORDER BY id',
-    [id],
-  )).rows.map(row => row.r2_key);
-  await client.query(`DELETE FROM payroll_one_time_supplements WHERE id = $1`, [id]);
+  if (before.deleted_at) return { deleted: before, already: true };
+  await client.query(
+    `UPDATE payroll_one_time_supplements
+        SET deleted_at = now(), deleted_by = $2::uuid, deleted_by_name = $3, updated_at = now()
+      WHERE id = $1 AND deleted_at IS NULL`,
+    [id, deleter.userId, deleter.name],
+  );
+  const deleted = await readOneTime(client, id, false);
+  if (!deleted) throw new Error('Разовая доплата не найдена после удаления');
   await options.audit?.(client, before);
-  return { deleted: before, r2Keys };
+  return { deleted, already: false };
 });
 
 /** Файл разовой доплаты для ссылки: только если он этой доплаты. */

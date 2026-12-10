@@ -31,6 +31,7 @@ import {
   payrollPlannedCommentSchema,
   payrollPositiveMoneySchema,
 } from './payroll-dictionary.helpers.js';
+import { includeDeletedQuery } from './payroll-document-deletion.js';
 import { oneTimeBatchHandlers } from './payroll-one-time-batch.controller.js';
 import { oneTimeSupplementHandlers } from './payroll-one-time-supplements.controller.js';
 
@@ -83,7 +84,7 @@ const plannedAudit = (value: IPlannedSupplementValue | null) => (value && {
 const list = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const [scope, canEdit] = await Promise.all([resolvePayrollStaffScope(req), resolveOneTimeEditPredicate(req)]);
-    const rows = await listSupplements(scope);
+    const rows = await listSupplements({ ...scope, includeDeleted: includeDeletedQuery(req) });
     // Отдел охвата нужен только признаку правки (у уволенного — из которого уволен), клиенту — нет.
     res.json({
       success: true,

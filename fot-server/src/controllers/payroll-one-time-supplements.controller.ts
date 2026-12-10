@@ -41,6 +41,7 @@ import {
   payrollPlannedCommentSchema,
   payrollPositiveMoneySchema,
 } from './payroll-dictionary.helpers.js';
+import { documentDeletedBody, resolveDeleter } from './payroll-document-deletion.js';
 
 /** Основание разовой доплаты: пробелы схлопнуты, 1–200 символов (CHECK миграции 315). */
 export const oneTimeReasonSchema = z.string({ required_error: 'Укажите основание', invalid_type_error: 'Укажите основание' })
@@ -75,6 +76,7 @@ const FILE_URL_TTL_SECONDS = 300;
 
 const NO_ACCESS = { success: false, error: 'Нет доступа к сотруднику' };
 const NOT_FOUND = { success: false, error: 'Доплата не найдена' };
+const ONE_TIME_DELETED = documentDeletedBody('Доплата уже удалена — обновите таблицу');
 const STALE = {
   success: false,
   error: 'Доплата уже изменилась — обновите таблицу',
@@ -223,6 +225,10 @@ const updateOneTime = async (req: ISupplementFilesRequest, res: Response): Promi
       res.status(403).json(NO_ACCESS);
       return;
     }
+    if (current.deleted_at) {
+      res.status(409).json(ONE_TIME_DELETED);
+      return;
+    }
     // Месяц уволенного проверяется, только если его меняют: прежняя доплата правится и без этого.
     if (input.month !== current.month && (await findFiredMonthViolations(access.allowed, input.month)).length > 0) {
       res.status(400).json({ success: false, error: MONTH_OUTSIDE_EMPLOYMENT_MESSAGE, code: MONTH_OUTSIDE_EMPLOYMENT_CODE });
@@ -272,6 +278,7 @@ const updateOneTime = async (req: ISupplementFilesRequest, res: Response): Promi
     if (result.status !== 'saved') {
       await deleteSupplementObjects(uploadedKeys);
       if (result.status === 'not_found') res.status(404).json(NOT_FOUND);
+      else if (result.status === 'deleted') res.status(409).json(ONE_TIME_DELETED);
       else if (result.status === 'stale') res.status(409).json(STALE);
       else res.status(400).json(FILES_LIMIT);
       return;
@@ -285,7 +292,10 @@ const updateOneTime = async (req: ISupplementFilesRequest, res: Response): Promi
   }
 };
 
-/** DELETE /api/payroll/supplements/one-time/:id — удалить разовую доплату с файлами. */
+/**
+ * DELETE /api/payroll/supplements/one-time/:id — удалить разовую доплату пометкой (миграция 402): строка и файлы остаются
+ * зачёркнутыми для истории, расчёты её не видят. Повтор — 200 с прежней строкой, без записи.
+ */
 const removeOneTime = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const id = parsePayrollDictionaryId(req);
@@ -298,7 +308,7 @@ const removeOneTime = async (req: AuthenticatedRequest, res: Response): Promise<
       res.status(403).json(NO_ACCESS);
       return;
     }
-    const result = await deleteOneTimeSupplement(id, {
+    const result = await deleteOneTimeSupplement(id, await resolveDeleter(req), {
       audit: (client, row) => auditService.logFromRequestWithClient(
         client, req, req.user.id, 'PAYROLL_ONE_TIME_SUPPLEMENT_DELETED', {
           entityType: 'payroll_one_time_supplements',
@@ -311,7 +321,6 @@ const removeOneTime = async (req: AuthenticatedRequest, res: Response): Promise<
       res.status(404).json(NOT_FOUND);
       return;
     }
-    await deleteSupplementObjects(result.r2Keys);
     res.json({ success: true, data: result.deleted });
   } catch (err) {
     console.error('payrollSupplements.removeOneTime error:', err);

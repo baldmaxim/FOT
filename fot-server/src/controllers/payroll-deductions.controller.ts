@@ -111,7 +111,7 @@ const deleteKind = async (req: AuthenticatedRequest, res: Response): Promise<voi
     if ('inUse' in deleted) {
       res.status(409).json({
         success: false,
-        error: `Вид назначен сотрудникам: ${deleted.inUse}`,
+        error: `Вид назначен сотрудникам: ${deleted.inUse} (в т.ч. в удалённых удержаниях)`,
         code: 'KIND_IN_USE',
         employees: deleted.inUse,
       });

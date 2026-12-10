@@ -95,6 +95,7 @@ import { listSupplements } from './payroll-supplements.service.js';
 import { loadFiredAllowedMonths, searchOneTimeCandidates } from './payroll-one-time-scope.service.js';
 import { payrollContractorDeptsCte, payrollDismissedInMonthsSql } from './payroll-registry-scope.service.js';
 import { payrollSupplementsController as c } from '../../controllers/payroll-supplements.controller.js';
+import { applyMigration402 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../../../docs/migrations/', import.meta.url));
 const migration = (name: string): string => readFileSync(`${MIGRATIONS_DIR}${name}`, 'utf8');
@@ -148,10 +149,12 @@ describe.skipIf(!PG_URL)('разовая доплата нескольким и 
       CREATE TABLE skud_daily_summary (employee_id integer, date date, total_minutes integer);
       CREATE TABLE attendance_adjustments (employee_id integer, work_date date);
       CREATE TABLE audit_probe (id serial PRIMARY KEY, action text, entity_id text);
-      -- Плановая (293…369): только столбцы, которые читает «Доплата за месяц».
+      -- Плановая (293…369): только столбцы, которые читает «Доплата за месяц» (с 402 — и снятые: replaces_id, автор).
       CREATE TABLE payroll_planned_supplements (
         id serial PRIMARY KEY, employee_id integer NOT NULL REFERENCES employees(id), amount numeric(12,2),
-        date_from date NOT NULL, date_to date, archived_at timestamptz, comment text
+        date_from date, date_to date, archived_at timestamptz, comment text,
+        replaces_id integer REFERENCES payroll_planned_supplements(id), legacy_journal boolean NOT NULL DEFAULT false,
+        created_by uuid, created_at timestamptz NOT NULL DEFAULT now()
       );
       -- Разовая — как в 315; дальше 354, 385 и 396 — настоящими миграциями.
       CREATE TABLE payroll_one_time_supplements (
@@ -195,6 +198,11 @@ describe.skipIf(!PG_URL)('разовая доплата нескольким и 
     ]) {
       await run(migration(name));
     }
+    // 402: deleted_by ссылается на профиль; удаляет AUTHOR.
+    await run('CREATE TABLE IF NOT EXISTS user_profiles (id uuid PRIMARY KEY, full_name text)');
+    await run(`INSERT INTO user_profiles (id, full_name) VALUES ('${AUTHOR}', 'Петрова А.А.')`);
+    // 402: удалённые доплаты и удержания — колонки deleted_* и created_by_name.
+    await applyMigration402((sql, params) => pg.pool!.query(sql, params));
   });
 
   afterAll(async () => {

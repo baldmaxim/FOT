@@ -156,7 +156,7 @@ describe('удалить подвид', () => {
     const res = makeRes();
     await c.remove(makeReq({ params: { id: '9' } }), res);
     expect(res.statusCode).toBe(409);
-    expect(res.body).toMatchObject({ code: 'SUBKIND_IN_USE', employees: 2, error: 'Подвид назначен сотрудникам: 2' });
+    expect(res.body).toMatchObject({ code: 'SUBKIND_IN_USE', employees: 2, error: 'Подвид назначен сотрудникам: 2 (в т.ч. в удалённых удержаниях)' });
     expect(String(pgQueryOne.mock.calls[1][0])).toMatch(/FROM staff_deductions WHERE subkind_id/);
     expect(audit.logFromRequest).not.toHaveBeenCalled();
   });

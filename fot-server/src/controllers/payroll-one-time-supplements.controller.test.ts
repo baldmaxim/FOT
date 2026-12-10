@@ -35,6 +35,10 @@ vi.mock('../services/r2.service.js', () => ({ r2Service: r2 }));
 const audit = vi.hoisted(() => ({ logFromRequestWithClient: vi.fn() }));
 vi.mock('../services/audit.service.js', () => ({ auditService: audit }));
 
+// Кто удаляет (миграция 402): имя-снимок из профиля.
+const auditContext = vi.hoisted(() => ({ loadUserFullName: vi.fn(async () => 'Иванова А.П.') }));
+vi.mock('../services/audit-context.helpers.js', () => auditContext);
+
 import { oneTimeSupplementHandlers as c } from './payroll-one-time-supplements.controller.js';
 
 const makeRes = () => {
@@ -363,16 +367,20 @@ describe('комментарий (миграция 385)', () => {
 });
 
 describe('удаление доплаты', () => {
-  it('файлы из R2 — после коммита; аудит — в транзакции со списком файлов', async () => {
-    supplements.deleteOneTimeSupplement.mockImplementation(async (_id, options) => {
+  it('пометка «удалено»: файлы и объекты R2 остаются; аудит — в транзакции со списком файлов', async () => {
+    const deleted = { ...ROW, deleted_at: '2026-12-10T08:00:00.000000Z', deleted_by_name: 'Иванова А.П.' };
+    supplements.deleteOneTimeSupplement.mockImplementation(async (_id, _deleter, options) => {
       await options.audit('tx', ROW);
-      expect(r2.deleteObject).not.toHaveBeenCalled();
-      return { deleted: ROW, r2Keys: ['payroll-supplements/42/a.pdf'] };
+      return { deleted, already: false };
     });
     const res = makeRes();
     await c.removeOneTime(makeReq({ params: { id: '5' } }), res);
     expect(res.statusCode).toBe(200);
-    expect(r2.deleteObject.mock.calls).toEqual([['payroll-supplements/42/a.pdf']]);
+    expect(res.body.data).toMatchObject({ deleted_by_name: 'Иванова А.П.' });
+    expect(supplements.deleteOneTimeSupplement).toHaveBeenCalledWith(
+      5, { userId: 'user-1', name: 'Иванова А.П.' }, expect.objectContaining({ audit: expect.any(Function) }),
+    );
+    expect(r2.deleteObject).not.toHaveBeenCalled();
     expect(audit.logFromRequestWithClient).toHaveBeenCalledWith(
       'tx', expect.anything(), 'user-1', 'PAYROLL_ONE_TIME_SUPPLEMENT_DELETED',
       expect.objectContaining({ details: expect.objectContaining({ files: [{ file_name: 'Файл 7.pdf', file_size: 100 }] }) }),

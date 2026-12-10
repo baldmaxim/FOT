@@ -36,7 +36,7 @@ describe('deleteTravelObject и удержания', () => {
       __save: {
         http: 409,
         code: 'object_in_deductions',
-        message: 'Объект указан местом нарушения в удержаниях — удаление запрещено, архивируйте его',
+        message: 'Объект указан местом нарушения в удержаниях (в т.ч. удалённых) — удаление запрещено, архивируйте его',
       },
     });
     expect(pg.execute).not.toHaveBeenCalled();

@@ -105,6 +105,10 @@ const audit = vi.hoisted(() => ({
 }));
 vi.mock('../services/audit.service.js', () => ({ auditService: audit }));
 
+// Кто удаляет (миграция 402): имя-снимок из профиля.
+const auditContext = vi.hoisted(() => ({ loadUserFullName: vi.fn(async () => 'Иванова А.П.') }));
+vi.mock('../services/audit-context.helpers.js', () => auditContext);
+
 import { DormitoryAllowanceConflictError } from '../services/payroll/payroll-dormitory-allowances.service.js';
 import { payrollHousingController as housingC } from './payroll-housing.controller.js';
 import { payrollSupplementsController as supplementsC } from './payroll-supplements.controller.js';
@@ -397,12 +401,16 @@ describe('«Удержания»: те же записи, что во вклад
     expect(deductions.deleteDeduction).not.toHaveBeenCalled();
 
     registryScope.canWritePayrollRegistryEmployee.mockResolvedValue(true);
-    deductions.deleteDeduction.mockResolvedValue(DEDUCTION);
+    deductions.deleteDeduction.mockImplementation(async (_id, _deleter, onDeleted) => {
+      await onDeleted?.('tx', DEDUCTION);
+      return { deduction: { ...DEDUCTION, deleted_at: '2026-12-10T08:00:00.000000Z' }, already: false };
+    });
     const res = makeRes();
     await deductionsC.remove(makeReq({ params: { id: '7' } }), res);
     expect(res.statusCode).toBe(200);
-    expect(audit.logFromRequest).toHaveBeenCalledWith(
-      expect.anything(), 'user-1', 'STAFF_DEDUCTION_DELETED',
+    expect(deductions.deleteDeduction).toHaveBeenCalledWith(7, { userId: 'user-1', name: 'Иванова А.П.' }, expect.any(Function));
+    expect(audit.logFromRequestWithClient).toHaveBeenCalledWith(
+      'tx', expect.anything(), 'user-1', 'STAFF_DEDUCTION_DELETED',
       expect.objectContaining({ entityId: '7', details: expect.objectContaining({ source: 'deduction_registry' }) }),
     );
   });
@@ -656,7 +664,7 @@ describe('«Доплата»: разовая', () => {
     oneTimeScope.resolveOneTimeEditPredicate.mockResolvedValue(canEdit);
     const res = makeRes();
     await supplementsC.list(makeReq(), res);
-    expect(supplements.listSupplements).toHaveBeenCalledWith(SCOPE);
+    expect(supplements.listSupplements).toHaveBeenCalledWith({ ...SCOPE, includeDeleted: false });
     expect(canEdit).toHaveBeenCalledWith({ id: 42, employment_status: 'fired', department_id: 'd-7' });
     expect(res.body.data.map((row: Record<string, unknown>) => [row.employee_id, row.can_edit, 'department_id' in row]))
       .toEqual([[42, true, false], [43, false, false]]);

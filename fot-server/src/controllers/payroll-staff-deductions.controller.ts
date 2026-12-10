@@ -28,6 +28,7 @@ import {
   payrollRegistryTermsPeriod,
   withCanEdit,
 } from './payroll-dictionary.helpers.js';
+import { includeDeletedQuery, resolveDeleter } from './payroll-document-deletion.js';
 import {
   listViolationObjectsHandler,
   sendStaffDeductionWriteRefusal,
@@ -59,14 +60,14 @@ const writableDeduction = async (req: AuthenticatedRequest, res: Response) => {
 };
 
 /**
- * GET /api/payroll/staff-deductions[?months=…] — удержания «штата зарплаты»: без months — текущего месяца,
- * months=all — все, список — этих месяцев.
+ * GET /api/payroll/staff-deductions[?months=…][&include_deleted=1] — удержания «штата зарплаты»: без months — текущего
+ * месяца, months=all — все, список — этих месяцев; с include_deleted — и удалённые (миграция 402).
  */
 const list = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const period = payrollRegistryTermsPeriod(req.query.months, moscowTodayIso());
     const [scope, canEdit] = await Promise.all([resolvePayrollStaffScope(req), resolvePayrollEditPredicate(req)]);
-    const rows = await listPayrollDeductions({ ...scope, period });
+    const rows = await listPayrollDeductions({ ...scope, period, includeDeleted: includeDeletedQuery(req) });
     res.json({ success: true, data: withCanEdit(rows, canEdit) });
   } catch (err) {
     if (handlePayrollZodError(err, res)) return;
@@ -112,6 +113,10 @@ const update = async (req: AuthenticatedRequest, res: Response): Promise<void> =
     const input = staffDeductionFieldsSchema.parse(req.body);
     const target = await writableDeduction(req, res);
     if (!target) return;
+    if (target.current.deleted_at) {
+      sendStaffDeductionWriteRefusal(res, 'deleted');
+      return;
+    }
     const refusal = await staffDeductionUpdateRefusal(target.current.employee_id, input.month, target.current.month);
     if (refusal) {
       res.status(refusal.status).json(refusal.body);
@@ -142,22 +147,23 @@ const update = async (req: AuthenticatedRequest, res: Response): Promise<void> =
   }
 };
 
-/** DELETE /api/payroll/staff-deductions/:id — удалить удержание. */
+/** DELETE /api/payroll/staff-deductions/:id — удалить удержание пометкой (миграция 402); повтор — 200 без изменений. */
 const remove = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const target = await writableDeduction(req, res);
     if (!target) return;
-    const deleted = await deleteDeduction(target.id);
+    const deleted = await deleteDeduction(target.id, await resolveDeleter(req), (client, deduction) => (
+      auditService.logFromRequestWithClient(client, req, req.user.id, 'STAFF_DEDUCTION_DELETED', {
+        entityType: 'staff_deductions',
+        entityId: String(target.id),
+        details: { source: AUDIT_SOURCE, ...staffDeductionAuditDetails(deduction) },
+      })
+    ));
     if (!deleted) {
       res.status(404).json(NOT_FOUND);
       return;
     }
-    await auditService.logFromRequest(req, req.user.id, 'STAFF_DEDUCTION_DELETED', {
-      entityType: 'staff_deductions',
-      entityId: String(target.id),
-      details: { source: AUDIT_SOURCE, ...staffDeductionAuditDetails(deleted) },
-    });
-    res.json({ success: true, data: deleted });
+    res.json({ success: true, data: deleted.deduction });
   } catch (err) {
     console.error('payrollStaffDeductions.remove error:', err);
     res.status(500).json({ success: false, error: 'Ошибка удаления удержания' });

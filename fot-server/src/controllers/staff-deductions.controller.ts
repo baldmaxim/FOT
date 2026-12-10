@@ -34,6 +34,7 @@ import {
 } from '../services/staff-deductions.service.js';
 import { moscowTodayIso } from '../utils/date.utils.js';
 import { handlePayrollZodError, parsePayrollDictionaryId } from './payroll-dictionary.helpers.js';
+import { includeDeletedQuery, resolveDeleter } from './payroll-document-deletion.js';
 import { createPlannedDeductionHandlers } from './planned-deduction-handlers.js';
 import {
   deductionDictionaryEntrySchema,
@@ -87,10 +88,11 @@ const canWriteDeduction = async (req: AuthenticatedRequest, employeeId: number):
 
 const kindAudit = (kind: IDeductionKindWithDefault) => ({ name: kind.name, default_amount: kind.default_amount });
 
-/** GET /api/staff-deductions — все удержания в охвате списка кадров. */
+/** GET /api/staff-deductions[?include_deleted=1] — все удержания в охвате списка кадров; с флагом — и удалённые. */
 const list = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
-    res.json({ success: true, data: await listDeductions({ employeeIds: await rosterEmployeeIds(req) }) });
+    const employeeIds = await rosterEmployeeIds(req);
+    res.json({ success: true, data: await listDeductions({ employeeIds, includeDeleted: includeDeletedQuery(req) }) });
   } catch (err) {
     console.error('staffDeductions.list error:', err);
     res.status(500).json({ success: false, error: 'Ошибка получения списка' });
@@ -166,6 +168,10 @@ const update = async (req: AuthenticatedRequest, res: Response): Promise<void> =
       res.status(403).json(NO_ACCESS);
       return;
     }
+    if (current.deleted_at) {
+      sendStaffDeductionWriteRefusal(res, 'deleted');
+      return;
+    }
     const refusal = await staffDeductionUpdateRefusal(current.employee_id, input.month, current.month);
     if (refusal) {
       res.status(refusal.status).json(refusal.body);
@@ -196,7 +202,10 @@ const update = async (req: AuthenticatedRequest, res: Response): Promise<void> =
   }
 };
 
-/** DELETE /api/staff-deductions/:id — удалить удержание. */
+/**
+ * DELETE /api/staff-deductions/:id — удалить удержание (миграция 402): строка остаётся зачёркнутой, расчёты её не
+ * видят. Повтор — 200 с прежней строкой, дата и автор удаления не меняются.
+ */
 const remove = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const id = parsePayrollDictionaryId(req);
@@ -209,17 +218,18 @@ const remove = async (req: AuthenticatedRequest, res: Response): Promise<void> =
       res.status(403).json(NO_ACCESS);
       return;
     }
-    const deleted = await deleteDeduction(id);
+    const deleted = await deleteDeduction(id, await resolveDeleter(req), (client, deduction) => (
+      auditService.logFromRequestWithClient(client, req, req.user.id, 'STAFF_DEDUCTION_DELETED', {
+        entityType: 'staff_deductions',
+        entityId: String(id),
+        details: staffDeductionAuditDetails(deduction),
+      })
+    ));
     if (!deleted) {
       res.status(404).json(NOT_FOUND);
       return;
     }
-    await auditService.logFromRequest(req, req.user.id, 'STAFF_DEDUCTION_DELETED', {
-      entityType: 'staff_deductions',
-      entityId: String(id),
-      details: staffDeductionAuditDetails(deleted),
-    });
-    res.json({ success: true, data: deleted });
+    res.json({ success: true, data: deleted.deduction });
   } catch (err) {
     console.error('staffDeductions.remove error:', err);
     res.status(500).json({ success: false, error: 'Ошибка удаления' });
@@ -308,7 +318,7 @@ const deleteKind = async (req: AuthenticatedRequest, res: Response): Promise<voi
     if ('inUse' in deleted) {
       res.status(409).json({
         success: false,
-        error: `Вид назначен сотрудникам: ${deleted.inUse}`,
+        error: `Вид назначен сотрудникам: ${deleted.inUse} (в т.ч. в удалённых удержаниях)`,
         code: 'KIND_IN_USE',
         employees: deleted.inUse,
       });

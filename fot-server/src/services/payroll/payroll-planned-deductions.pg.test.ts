@@ -56,10 +56,11 @@ import {
 } from './payroll-planned-deductions.service.js';
 import { loadSummaryExtras } from './payroll-summary-calc.service.js';
 import { deductionKindItem, mergeSummaryMonth } from './payroll-summary-calc.rules.js';
-import { addDeduction } from '../staff-deductions.service.js';
+import { addDeduction, deleteDeduction } from '../staff-deductions.service.js';
 import { monthDeductionsDatedSql, monthDeductionsSql } from './payroll-month-deductions.sql.js';
 import { deleteDeductionKind } from './payroll-deduction-kinds.service.js';
 import { addSubkind, deleteSubkind } from './payroll-deduction-subkinds.service.js';
+import { applyMigration402 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../../../docs/migrations/', import.meta.url));
 const migration = (name: string): string => readFileSync(`${MIGRATIONS_DIR}${name}`, 'utf8');
@@ -68,6 +69,8 @@ const run = (sql: string, params?: unknown[]) => pg.pool!.query(sql, params);
 const D1 = '00000000-0000-0000-0000-0000000000d1';
 const CONTRACTORS = '00000000-0000-0000-0000-0000000000c0';
 const AUTHOR = '00000000-0000-0000-0000-0000000000a9';
+/** Кто удаляет (402): id и имя-снимок. */
+const DELETER = { userId: AUTHOR, name: 'Есенов Максим' };
 const SAD69 = '00000000-0000-0000-0000-0000000000e1';
 
 /** Сотрудники: работающие, принятый в декабре, уволенный 14.11, подрядчик. */
@@ -177,6 +180,9 @@ describe.skipIf(!PG_URL)('плановые удержания на PostgreSQL', 
     await run(migration('357_payroll_planned_deductions.sql'));
     await run(migration('362_payroll_planned_deduction_last_month.sql'));
     await run(migration('362_payroll_planned_deduction_last_month.sql'));
+    // 402: удалённые доплаты и удержания — колонки deleted_* (дважды — повтор безопасен).
+    await applyMigration402((sql, params) => pg.pool!.query(sql, params));
+    await applyMigration402((sql, params) => pg.pool!.query(sql, params));
     const bad = [
       `(1, ${loan}, 0, '2026-11-01', NULL, NULL)`,
       `(1, ${loan}, 100, '2026-11-02', NULL, NULL)`,
@@ -262,21 +268,32 @@ describe.skipIf(!PG_URL)('плановые удержания на PostgreSQL', 
   it('«Убрать»: начатое в текущем месяце — удаляется, идущее — закрывается прошлым, повтор и гонка — stale', async () => {
     // Начинается с текущего (ноябрь) — удаляется, а не закрывается октябрём (месяц «по» раньше «с»).
     const fresh = added(await addPlannedDeduction(SECOND, input({ kind_id: loan, month_to: null }), AUTHOR));
-    expect(await removePlannedDeduction(fresh.id, fresh.updated_at, '2026-11', AUTHOR)).toMatchObject({ action: 'removed' });
+    expect(await removePlannedDeduction(fresh.id, fresh.updated_at, '2026-11', DELETER)).toMatchObject({ action: 'removed' });
 
     // Идущее с сентября: в ноябре — закрыть октябрём. Два одновременных «Убрать» с одной меткой: один закрывает, второй — stale.
     const running = added(await addPlannedDeduction(SECOND, input({ kind_id: loan, month_from: '2026-09', month_to: null }), AUTHOR));
     const both = await Promise.all([
-      removePlannedDeduction(running.id, running.updated_at, '2026-11', AUTHOR),
-      removePlannedDeduction(running.id, running.updated_at, '2026-11', AUTHOR),
+      removePlannedDeduction(running.id, running.updated_at, '2026-11', DELETER),
+      removePlannedDeduction(running.id, running.updated_at, '2026-11', DELETER),
     ]);
     expect(both.map(result => (result && 'action' in result ? result.action : result?.conflict)).sort()).toEqual(['closed', 'stale']);
     const [kept] = (await listEmployeePlannedDeductions(SECOND)).filter(row => row.id === running.id);
     expect(kept).toMatchObject({ month_from: '2026-09', month_to: '2026-10' });
 
     // Уже кончившееся до текущего месяца — удаляется (с новой меткой).
-    expect(await removePlannedDeduction(kept.id, kept.updated_at, '2026-11', AUTHOR)).toMatchObject({ action: 'removed' });
-    expect(await removePlannedDeduction(kept.id, kept.updated_at, '2026-11', AUTHOR)).toBeNull();
+    const removed = await removePlannedDeduction(kept.id, kept.updated_at, '2026-11', DELETER);
+    expect(removed).toMatchObject({ action: 'removed', after: { deleted_by_name: 'Есенов Максим' } });
+    // Удаление (402) — пометка: повтор (двойной клик, обрыв связи) — те же дата и автор, без истории; правка — deleted;
+    // окно сотрудника и пересечение удалённого не видят, реестр с удалёнными — видит во всех месяцах периода.
+    const repeat = await removePlannedDeduction(kept.id, kept.updated_at, '2026-11', { userId: AUTHOR, name: 'Другой' });
+    expect(repeat).toMatchObject({
+      action: 'already_removed',
+      before: { deleted_by_name: 'Есенов Максим', deleted_at: removed && 'action' in removed && removed.action === 'removed' ? removed.after.deleted_at : '' },
+    });
+    expect(await updatePlannedDeduction(kept.id, input({ kind_id: loan, month_from: '2026-09', month_to: '2026-10' }), kept.updated_at, AUTHOR))
+      .toEqual({ conflict: 'deleted' });
+    expect((await listEmployeePlannedDeductions(SECOND)).some(row => row.id === kept.id)).toBe(false);
+    expect(await removePlannedDeduction(999999, kept.updated_at, '2026-11', DELETER)).toBeNull();
 
     const actions = (await listPlannedDeductionChanges(SECOND)).filter(change => change.planned_id === running.id || change.planned_id === fresh.id);
     expect(actions.map(change => [change.action, change.month_to, change.prev_month_to])).toEqual([
@@ -299,6 +316,13 @@ describe.skipIf(!PG_URL)('плановые удержания на PostgreSQL', 
     const months = ['2026-10-01', '2026-11-01', '2026-12-01', '2029-12-01', '2030-01-01'];
     const scope = { kind: 'employees' as const, employeeIds: null };
     const expanded = await listPlannedDeductionMonths(scope, months);
+    // Реестр с удалёнными (402): удалённые периоды — во всех своих месяцах, сверх действующих; без флага их нет.
+    const withDeleted = await listPlannedDeductionMonths(scope, months, { includeDeleted: true });
+    const deletedMonths = withDeleted.filter(row => row.deleted_at !== null);
+    expect(deletedMonths.length).toBeGreaterThan(0);
+    expect(deletedMonths.every(row => row.deleted_by_name === 'Есенов Максим')).toBe(true);
+    expect(withDeleted.length - deletedMonths.length).toBe(expanded.length);
+    expect(expanded.every(row => row.deleted_at === null)).toBe(true);
     const pairs = expanded.map(row => `${row.employee_id}:${row.kind_name}:${row.month}:${row.amount}`).sort();
     expect(pairs).toEqual([
       `${WORKER}:Займ:2026-11:6000.00`, `${WORKER}:Займ:2026-12:6000.00`,
@@ -344,10 +368,8 @@ describe.skipIf(!PG_URL)('плановые удержания на PostgreSQL', 
     expect(fine).toMatchObject({ amount: '5000.50', violation_object_name: 'ЖК Сад 69', violation_date: '2027-03-04' });
 
     // Расчёт ФОТ за месяц (loadPayoutExtras: ARRAY[$2::date]) — сумма до копейки.
-    const calc = await run(
-      `SELECT SUM(amount)::text AS amount FROM (${monthDeductionsSql('ARRAY[$2::date]', '$1')}) d WHERE kind_id = $3`,
-      [[SECOND], '2027-03-01', tb],
-    );
+    const calcSql = `SELECT SUM(amount)::text AS amount FROM (${monthDeductionsSql('ARRAY[$2::date]', '$1')}) d WHERE kind_id = $3`;
+    const calc = await run(calcSql, [[SECOND], '2027-03-01', tb]);
     expect(calc.rows[0].amount).toBe('5000.50');
 
     // «Свод»: вид → статья safety_fine; сумма — в копейках, без потерь.
@@ -359,13 +381,19 @@ describe.skipIf(!PG_URL)('плановые удержания на PostgreSQL', 
     expect(merged.cents.get('safety_fine')).toBe(500050);
 
     // Счётчик «Зарплаты»: тот же штраф в дату нарушения, внесён сегодня (МСК) — запрос сервиса как есть.
-    const dated = await run(
-      `SELECT d.amount::text AS amount, to_char(d.own_date, 'YYYY-MM-DD') AS own_date,
+    const datedSql = `SELECT d.amount::text AS amount, to_char(d.own_date, 'YYYY-MM-DD') AS own_date,
               to_char((d.created_at AT TIME ZONE 'Europe/Moscow')::date, 'YYYY-MM-DD') AS created_date
-         FROM (${monthDeductionsDatedSql('ARRAY[$1::date]', '$2')}) d WHERE d.kind_id = $3`,
-      ['2027-03-01', [SECOND], tb],
-    );
+         FROM (${monthDeductionsDatedSql('ARRAY[$1::date]', '$2')}) d WHERE d.kind_id = $3`;
+    const dated = await run(datedSql, ['2027-03-01', [SECOND], tb]);
     expect(dated.rows).toEqual([{ amount: '5000.50', own_date: '2027-03-04', created_date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) }]);
+
+    // 402: удалённый штраф (строка осталась для истории) — нигде не считается, как отсутствующий.
+    if (typeof fine === 'string') throw new Error('не добавлено');
+    expect(await deleteDeduction(fine.id, DELETER)).toMatchObject({ already: false });
+    expect((await run(calcSql, [[SECOND], '2027-03-01', tb])).rows[0].amount).toBeNull();
+    expect(((await loadSummaryExtras(['2027-03'])).deductions.get(`${SECOND}|2027-03`) ?? [])
+      .filter(item => item.kind === 'Нарушение техники безопасности')).toEqual([]);
+    expect((await run(datedSql, ['2027-03-01', [SECOND], tb])).rows).toEqual([]);
 
     await run(`DELETE FROM staff_deductions WHERE kind_id = ${tb}`);
   });
@@ -386,8 +414,9 @@ describe.skipIf(!PG_URL)('плановые удержания на PostgreSQL', 
   });
 
   it('вид и подвид с плановыми не удалить; число — разных сотрудников по обеим таблицам', async () => {
-    // У Каримова «Займ» и разовый, и плановый — один человек; ещё Васильев, Карпов, Карпенко.
-    expect(await deleteDeductionKind(loan)).toEqual({ inUse: 4 });
+    // У Каримова «Займ» и разовый, и плановый — один человек; ещё Васильев, Карпов, Карпенко; и удалённые плановые
+    // «Займ» второго сотрудника — удалённые (402) остаются для истории и тоже держат вид.
+    expect(await deleteDeductionKind(loan)).toEqual({ inUse: 5 });
     const [helmet] = (await run(`SELECT id FROM payroll_deduction_subkinds WHERE name = 'Каска'`)).rows;
     expect(await deleteSubkind(helmet.id)).toEqual({ inUse: 1 });
   });
@@ -464,7 +493,7 @@ describe.skipIf(!PG_URL)('плановые удержания на PostgreSQL', 
     });
 
     // «Убрать» в декабре: закрыто ноябрём, сумма последнего месяца снята — ноябрь остаётся 30 000, а не 10 000,50.
-    const closed = await removePlannedDeduction(row.id, edited.after.updated_at, '2026-12', AUTHOR);
+    const closed = await removePlannedDeduction(row.id, edited.after.updated_at, '2026-12', DELETER);
     expect(closed).toMatchObject({ action: 'closed', after: { month_to: '2026-11', last_month_amount: null } });
     expect(await ownMonths()).toEqual([['2026-11', '30000.00', '30000.00']]);
     const [closedChange] = await listPlannedDeductionChanges(WORKER);

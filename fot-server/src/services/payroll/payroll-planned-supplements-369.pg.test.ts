@@ -45,6 +45,7 @@ vi.mock('../../config/postgres.js', async () => {
 import { getPlannedSupplementChanges } from './payroll-terms.service.js';
 import { savePlannedSupplement } from './payroll-supplements.service.js';
 import { PLANNED_SUPPLEMENT_PERIODS_SQL } from './payroll-planned-supplement-rows.js';
+import { applyMigration402 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../../../docs/migrations/', import.meta.url));
 const migration = (name: string): string => readFileSync(`${MIGRATIONS_DIR}${name}`, 'utf8');
@@ -120,6 +121,8 @@ describe.skipIf(!PG_URL)('миграция 369: несколько планов�
     legacyPeriods = (await pg.pool!.query(LEGACY_PERIODS_SQL)).rows;
 
     await pg.pool!.query(migration('369_payroll_planned_supplements_concurrent.sql'));
+    // 402: удалённые доплаты и удержания — колонки deleted_* и created_by_name.
+    await applyMigration402((sql, params) => pg.pool!.query(sql, params));
   });
 
   afterAll(async () => {

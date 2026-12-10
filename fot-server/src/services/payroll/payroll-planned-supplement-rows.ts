@@ -81,6 +81,14 @@ export const plannedValueOf = (period: IPlannedPeriod): IPlannedSupplementValue 
   comment: period.comment,
 });
 
+/**
+ * Снимок имени автора версии (миграция 402): реестр показывает «Удалено … · ФИО» и после удаления учётки
+ * (created_by станет NULL). Синк 1С (автор NULL) — без имени.
+ */
+const CREATED_BY_NAME_SQL = (param: string): string => (
+  `(SELECT NULLIF(btrim(u.full_name), '') FROM user_profiles u WHERE u.id = ${param}::uuid)`
+);
+
 /** Новая действующая доплата. */
 export const insertPlannedPeriod = async (
   exec: DbExecutor,
@@ -88,8 +96,8 @@ export const insertPlannedPeriod = async (
 ): Promise<void> => {
   await exec.query(
     `INSERT INTO payroll_planned_supplements
-       (employee_id, amount, date_from, date_to, comment, created_by, replaces_id, legacy_journal)
-     VALUES ($1, $2::numeric, $3::date, $4::date, $5, $6, $7, false)`,
+       (employee_id, amount, date_from, date_to, comment, created_by, created_by_name, replaces_id, legacy_journal)
+     VALUES ($1, $2::numeric, $3::date, $4::date, $5, $6, ${CREATED_BY_NAME_SQL('$6')}, $7, false)`,
     [
       input.employeeId,
       input.value.amount,
@@ -125,8 +133,8 @@ export const replacePlannedPeriod = async (
   }
   await exec.query(
     `INSERT INTO payroll_planned_supplements
-       (employee_id, amount, date_from, date_to, created_by, replaces_id, archived_at, legacy_journal)
-     VALUES ($1, NULL, NULL, NULL, $2, $3, now(), false)`,
+       (employee_id, amount, date_from, date_to, created_by, created_by_name, replaces_id, archived_at, legacy_journal)
+     VALUES ($1, NULL, NULL, NULL, $2, ${CREATED_BY_NAME_SQL('$2')}, $3, now(), false)`,
     [input.employeeId, input.createdBy, input.target.id],
   );
 };

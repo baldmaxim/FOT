@@ -11,6 +11,7 @@ import * as Sentry from '@sentry/node';
 import type { AuthenticatedRequest } from '../../types/index.js';
 import { queryOne } from '../../config/postgres.js';
 import { getContractorRootId } from '../../config/contractor.js';
+import { ACTIVE_ONE_TIME_SUPPLEMENTS_SQL } from './payroll-one-time-active.sql.js';
 import { canEditPayrollEmployee, resolvePayrollReadableDepartmentIds } from './payroll-scope.service.js';
 
 /** CTE contractor_depts — поддерево подрядных организаций; параметр — id корня (NULL — не найден). */
@@ -99,7 +100,7 @@ export const payrollDismissedInMonthsSql = (alias: string, monthsParam: string):
                       OR EXISTS (SELECT 1 FROM attendance_adjustments da
                                   WHERE da.employee_id = ${alias}.id
                                     AND da.work_date BETWEEN dm.month_start AND LEAST(dme.month_end, ${alias}.dismissal_date))
-                      OR EXISTS (SELECT 1 FROM payroll_one_time_supplements dos
+                      OR EXISTS (SELECT 1 FROM ${ACTIVE_ONE_TIME_SUPPLEMENTS_SQL} dos
                                   WHERE dos.employee_id = ${alias}.id AND dos.month = dm.month_start)))
        )`;
 

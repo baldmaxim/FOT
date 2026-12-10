@@ -19,6 +19,7 @@ import {
 } from '../services/payroll/payroll-planned-deductions.service.js';
 import { moscowTodayIso } from '../utils/date.utils.js';
 import { handlePayrollZodError, parsePayrollDictionaryId } from './payroll-dictionary.helpers.js';
+import { documentDeletedBody, includeDeletedQuery, resolveDeleter } from './payroll-document-deletion.js';
 import {
   PLANNED_DEDUCTION_NOT_FOUND,
   PLANNED_DEDUCTION_STALE,
@@ -48,6 +49,7 @@ export interface IPlannedDeductionAccess {
 }
 
 const NO_ACCESS = { success: false, error: 'Нет доступа к сотруднику' };
+const PLANNED_DEDUCTION_DELETED = documentDeletedBody('Плановое удержание уже удалено — обновите таблицу');
 
 const currentMonth = (): string => moscowTodayIso().slice(0, 7);
 
@@ -77,12 +79,13 @@ export const createPlannedDeductionHandlers = (access: IPlannedDeductionAccess) 
     return { id, current };
   };
 
-  /** GET …?months= — периоды, задевающие месяцы (без параметра — текущий, all — все). */
+  /** GET …?months=[&include_deleted=1] — периоды, задевающие месяцы (без параметра — текущий, all — все). */
   const list = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
       const months = plannedListMonthStarts(req.query.months, currentMonth());
       const [scope, canEdit] = await Promise.all([access.scope(req), access.editPredicate(req)]);
-      res.json({ success: true, data: withRowCanEdit(await listPlannedDeductions(scope, months), canEdit) });
+      const rows = await listPlannedDeductions(scope, months, { includeDeleted: includeDeletedQuery(req) });
+      res.json({ success: true, data: withRowCanEdit(rows, canEdit) });
     } catch (err) {
       if (handlePayrollZodError(err, res)) return;
       console.error('plannedDeductions.list error:', err);
@@ -90,12 +93,13 @@ export const createPlannedDeductionHandlers = (access: IPlannedDeductionAccess) 
     }
   };
 
-  /** GET …/by-month?months= — плановые по месяцам, как в расчёте (all — 400). */
+  /** GET …/by-month?months=[&include_deleted=1] — плановые по месяцам, как в расчёте (all — 400). */
   const listByMonth = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
       const months = plannedByMonthStarts(req.query.months, currentMonth());
       const [scope, canEdit] = await Promise.all([access.scope(req), access.editPredicate(req)]);
-      res.json({ success: true, data: withRowCanEdit(await listPlannedDeductionMonths(scope, months), canEdit) });
+      const rows = await listPlannedDeductionMonths(scope, months, { includeDeleted: includeDeletedQuery(req) });
+      res.json({ success: true, data: withRowCanEdit(rows, canEdit) });
     } catch (err) {
       if (handlePayrollZodError(err, res)) return;
       console.error('plannedDeductions.listByMonth error:', err);
@@ -141,6 +145,10 @@ export const createPlannedDeductionHandlers = (access: IPlannedDeductionAccess) 
       const { expected_updated_at: expected, ...input } = plannedDeductionUpdateSchema.parse(req.body);
       const target = await writable(req, res);
       if (!target) return;
+      if (target.current.deleted_at) {
+        res.status(409).json(PLANNED_DEDUCTION_DELETED);
+        return;
+      }
       const refusal = await staffDeductionUpdateRefusal(target.current.employee_id, input.month_from, target.current.month_from);
       if (refusal) {
         res.status(refusal.status).json(refusal.body);
@@ -156,7 +164,10 @@ export const createPlannedDeductionHandlers = (access: IPlannedDeductionAccess) 
         return;
       }
       if ('conflict' in result) {
-        res.status(409).json(result.conflict === 'exists' ? plannedDeductionExistsBody(result.existing) : PLANNED_DEDUCTION_STALE);
+        res.status(409).json(
+          result.conflict === 'exists' ? plannedDeductionExistsBody(result.existing)
+            : result.conflict === 'deleted' ? PLANNED_DEDUCTION_DELETED : PLANNED_DEDUCTION_STALE,
+        );
         return;
       }
       if (result.changed) {
@@ -175,14 +186,28 @@ export const createPlannedDeductionHandlers = (access: IPlannedDeductionAccess) 
 
   /**
    * DELETE /:id { expected_updated_at } — «Убрать»: идущее закрывается месяцем перед текущим (прошлые месяцы
-   * остаются), не начавшееся или кончившееся — удаляется. Ответ: { action: 'closed' | 'removed', data }.
+   * остаются), не начавшееся или кончившееся — удаляется пометкой (миграция 402). Ответ: { action: 'closed' |
+   * 'removed', data }; повтор по удалённому — 'removed' с прежней строкой, без записи; повтор закрытия — 409 STALE.
+   * Аудит — в той же транзакции.
    */
   const remove = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
       const { expected_updated_at: expected } = plannedDeductionRemoveSchema.parse(req.body ?? {});
       const target = await writable(req, res);
       if (!target) return;
-      const result = await removePlannedDeduction(target.id, expected, currentMonth(), req.user.id);
+      const result = await removePlannedDeduction(target.id, expected, currentMonth(), await resolveDeleter(req),
+        (client, written) => auditService.logFromRequestWithClient(client, req, req.user.id,
+          written.action === 'closed' ? 'PAYROLL_PLANNED_DEDUCTION_CLOSED' : 'PAYROLL_PLANNED_DEDUCTION_REMOVED', {
+            entityType: 'payroll_planned_deductions',
+            entityId: String(target.id),
+            details: written.action === 'closed'
+              ? {
+                source: access.source,
+                from: plannedDeductionAuditDetails(written.before),
+                to: plannedDeductionAuditDetails(written.after),
+              }
+              : { source: access.source, ...plannedDeductionAuditDetails(written.before) },
+          }));
       if (result === null) {
         res.status(404).json(PLANNED_DEDUCTION_NOT_FOUND);
         return;
@@ -192,15 +217,10 @@ export const createPlannedDeductionHandlers = (access: IPlannedDeductionAccess) 
         return;
       }
       if (result.action === 'closed') {
-        await audit(req, 'PAYROLL_PLANNED_DEDUCTION_CLOSED', target.id, {
-          from: plannedDeductionAuditDetails(result.before),
-          to: plannedDeductionAuditDetails(result.after),
-        });
         res.json({ success: true, action: 'closed', data: result.after });
         return;
       }
-      await audit(req, 'PAYROLL_PLANNED_DEDUCTION_REMOVED', target.id, plannedDeductionAuditDetails(result.before));
-      res.json({ success: true, action: 'removed', data: result.before });
+      res.json({ success: true, action: 'removed', data: result.action === 'removed' ? result.after : result.before });
     } catch (err) {
       if (handlePayrollZodError(err, res)) return;
       console.error('plannedDeductions.remove error:', err);

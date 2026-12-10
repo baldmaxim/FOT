@@ -58,7 +58,9 @@ describe('payrollDeductionsController.getStaffByEmployee: удержания с�
     await payrollDeductionsController.getStaffByEmployee(makeReq({ params: { empId: '7' } }), res);
     expect(res.body.data).toEqual([row]);
     expect(pgQuery.mock.calls[0][0]).toContain('FROM staff_deductions');
-    expect(pgQuery.mock.calls[0][1]).toEqual([[7]]);
+    // Окно сотрудника — только действующие (миграция 402): флаг «с удалёнными» — false.
+    expect(pgQuery.mock.calls[0][1]).toEqual([[7], false]);
+    expect(pgQuery.mock.calls[0][0]).toContain('s.deleted_at IS NULL');
   });
 });
 
@@ -177,7 +179,7 @@ describe('payrollDeductionsController.deleteKind', () => {
     await payrollDeductionsController.deleteKind(makeReq({ params: { id: '7' } }), res);
 
     expect(res.statusCode).toBe(409);
-    expect(res.body).toMatchObject({ code: 'KIND_IN_USE', employees: 3, error: 'Вид назначен сотрудникам: 3' });
+    expect(res.body).toMatchObject({ code: 'KIND_IN_USE', employees: 3, error: 'Вид назначен сотрудникам: 3 (в т.ч. в удалённых удержаниях)' });
     expect(audit.logFromRequest).not.toHaveBeenCalled();
   });
 

@@ -48,6 +48,7 @@ import {
   type ILiveEvent,
 } from './payroll-live-counter.rules.js';
 import { monthDeductionsDatedSql } from './payroll-month-deductions.sql.js';
+import { ACTIVE_ONE_TIME_SUPPLEMENTS_SQL } from './payroll-one-time-active.sql.js';
 import { resolvePayrollReadableDepartmentIds } from './payroll-scope.service.js';
 import { loadSummaryRoster } from './payroll-summary-calc.service.js';
 
@@ -467,7 +468,7 @@ const loadDatedItems = async (month: string, ids: readonly number[], keptReasons
     query<{ employee_id: number; reason: string; amount: string; created_date: string }>(
       `SELECT employee_id, btrim(reason) AS reason, amount::text AS amount,
               to_char((created_at AT TIME ZONE 'Europe/Moscow')::date, 'YYYY-MM-DD') AS created_date
-         FROM payroll_one_time_supplements
+         FROM ${ACTIVE_ONE_TIME_SUPPLEMENTS_SQL} o
         WHERE month = $1::date AND employee_id = ANY($2::int[])`,
       [monthStart, [...ids]],
     ),

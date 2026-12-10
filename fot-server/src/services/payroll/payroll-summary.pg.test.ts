@@ -58,6 +58,7 @@ import type { AuthenticatedRequest } from '../../types/index.js';
 import { listPayrollSummaryMonths, loadPayrollSummary as loadSummary } from './payroll-summary.service.js';
 import { clearMonthProfileCache, loadMonthProfiles } from './payroll-month-profile.service.js';
 import { monthProfileKey } from './payroll-month-profile.rules.js';
+import { applyMigration402 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
 
 const REQ = { user: { id: 'user-1' } } as unknown as AuthenticatedRequest;
 const loadPayrollSummary = (input: Omit<Parameters<typeof loadSummary>[0], 'req'>) => loadSummary({ ...input, req: REQ });
@@ -294,6 +295,8 @@ describe.skipIf(!PG_URL)('«Свод» на PostgreSQL', () => {
     `);
     modes.byEmployee.set(4, { mode: 'object', pinnedObjectId: MYTISHCHI, source: 'employee_explicit' });
     modes.byEmployee.set(1, { mode: 'current_activity', pinnedObjectId: null, source: 'employee_explicit' });
+    // 402: удалённые доплаты и удержания — колонки deleted_* и created_by_name.
+    await applyMigration402((sql, params) => pg.pool!.query(sql, params));
   });
 
   afterAll(async () => {
@@ -441,6 +444,25 @@ describe.skipIf(!PG_URL)('«Свод» на PostgreSQL', () => {
       const ids = calc.calls.flatMap(call => call.ids);
       expect(ids).not.toContain(5);
       expect(ids).not.toContain(3);
+    });
+
+    it('402: удалённые разовая доплата, удержание и плановое удержание — как отсутствующие', async () => {
+      const before = rowOf((await loadPayrollSummary({ scope: SCOPE, monthStarts: OCTOBER })).rows, 12);
+      const meals = (await run(`SELECT id FROM payroll_deduction_kinds WHERE name = 'Питание'`)).rows[0].id;
+      const deleted = `now(), 'Петрова А.А.'`;
+      await run(`INSERT INTO payroll_one_time_supplements (employee_id, month, amount, reason, deleted_at, deleted_by_name)
+                 VALUES (12, '2026-10-01', 9999, 'Премия', ${deleted})`);
+      await run(`INSERT INTO staff_deductions (employee_id, kind_id, month, amount, deleted_at, deleted_by_name)
+                 VALUES (12, ${meals}, '2026-10-01', 555, ${deleted})`);
+      await run(`INSERT INTO payroll_planned_deductions (employee_id, kind_id, amount, month_from, month_to, deleted_at, deleted_by_name)
+                 VALUES (12, ${meals}, 333, '2026-09-01', NULL, ${deleted})`);
+      try {
+        expect(rowOf((await loadPayrollSummary({ scope: SCOPE, monthStarts: OCTOBER })).rows, 12)).toEqual(before);
+      } finally {
+        await run('DELETE FROM payroll_one_time_supplements WHERE deleted_at IS NOT NULL');
+        await run('DELETE FROM staff_deductions WHERE deleted_at IS NOT NULL');
+        await run('DELETE FROM payroll_planned_deductions WHERE deleted_at IS NOT NULL');
+      }
     });
 
     it('статья 1С заменяет расчёт только по себе; разовая и та же статья не удваиваются', async () => {

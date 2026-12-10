@@ -84,8 +84,8 @@ export const staffDeductionAddSchema = staffDeductionFieldsSchema.extend({ emplo
 type StaffDeductionWriteAnswer = { status: number; body: { success: false; error: string; code: string } };
 
 /**
- * Ответ на отказ записи: 409 — вида, подвида (или подвид не этого вида) или объекта уже нет; 400 — у вида с признаком
- * не указаны место и дата нарушения.
+ * Ответ на отказ записи: 409 — вида, подвида (или подвид не этого вида) или объекта уже нет либо удержание удалено
+ * (миграция 402); 400 — у вида с признаком не указаны место и дата нарушения.
  */
 export const STAFF_DEDUCTION_WRITE_REFUSALS: Record<StaffDeductionWriteRefusal, StaffDeductionWriteAnswer> = {
   kind_missing: {
@@ -103,6 +103,10 @@ export const STAFF_DEDUCTION_WRITE_REFUSALS: Record<StaffDeductionWriteRefusal, 
   place_required: {
     status: 400,
     body: { success: false, error: 'Укажите место и дату нарушения', code: 'PLACE_REQUIRED' },
+  },
+  deleted: {
+    status: 409,
+    body: { success: false, error: 'Удержание уже удалено — обновите таблицу', code: 'DOCUMENT_DELETED' },
   },
 };
 

@@ -63,6 +63,7 @@ import {
   listDeductionKindTree,
   updateSubkind,
 } from './payroll/payroll-deduction-subkinds.service.js';
+import { applyMigration402 } from '../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../../docs/migrations/', import.meta.url));
 const migration = (name: string): string => readFileSync(`${MIGRATIONS_DIR}${name}`, 'utf8');
@@ -199,6 +200,8 @@ describe.skipIf(!PG_URL)('«Удержания» кадров на PostgreSQL', 
         { indexname: 'payroll_deduction_subkinds_name_uniq' },
         { indexname: 'payroll_deduction_subkinds_pkey' },
       ]);
+    // 402: удалённые доплаты и удержания — колонки deleted_* и created_by_name.
+    await applyMigration402((sql, params) => pg.pool!.query(sql, params));
   });
 
   it('виды: сумма по умолчанию — у новых и прежних, правка, 0 не принимается', async () => {
@@ -265,7 +268,7 @@ describe.skipIf(!PG_URL)('«Удержания» кадров на PostgreSQL', 
     expect(first).toEqual({
       id: expect.any(Number), employee_id: 1, full_name: 'Каримов Акмал', department: 'бр.Менгбоев Г.И.',
       position: 'Монтажник', kind_id: garbage, kind_name: 'Штраф за мусор', subkind_id: null, subkind_name: null,
-      month: '2026-10', amount: '5000.00', ...NO_VIOLATION,
+      month: '2026-10', amount: '5000.00', ...NO_VIOLATION, deleted_at: null, deleted_by_name: null,
     });
     const again = await addDeduction(1, { kind_id: garbage, subkind_id: null, month: '2026-10', amount: 2500 });
     expect(again).toMatchObject({ month: '2026-10', amount: '2500.00' });
@@ -280,7 +283,7 @@ describe.skipIf(!PG_URL)('«Удержания» кадров на PostgreSQL', 
     expect((await listDeductions({ employeeIds: [2] })).map(row => row.employee_id)).toEqual([2]);
     expect(await listDeductions({ employeeIds: [] })).toEqual([]);
 
-    if (typeof again === 'string' || typeof other === 'string') throw new Error('не добавлено');
+    if (typeof first === 'string' || typeof again === 'string' || typeof other === 'string') throw new Error('не добавлено');
     expect(await updateDeduction(again.id, { kind_id: meals, subkind_id: null, month: '2026-11', amount: 300 })).toMatchObject({
       before: { kind_name: 'Штраф за мусор', month: '2026-10', amount: '2500.00' },
       after: { kind_name: 'Питание', month: '2026-11', amount: '300.00' },
@@ -290,8 +293,27 @@ describe.skipIf(!PG_URL)('«Удержания» кадров на PostgreSQL', 
     expect(await getDeduction(again.id)).toMatchObject({ kind_id: meals });
     expect(await updateDeduction(9999, { kind_id: meals, subkind_id: null, month: '2026-11', amount: 300 })).toBeNull();
 
-    expect(await deleteDeduction(other.id)).toMatchObject({ id: other.id, employee_id: 2 });
-    expect(await deleteDeduction(other.id)).toBeNull();
+    // Удаление (402) — пометка: строка остаётся с датой и автором, в списках и расчётах её нет; повтор — те же дата и
+    // автор; правка удалённой — deleted; нет строки — null.
+    const author = '00000000-0000-0000-0000-0000000000a1';
+    await run(`INSERT INTO user_profiles (id, full_name) VALUES ('${author}', 'Петрова А.А.') ON CONFLICT DO NOTHING`);
+    const removed = await deleteDeduction(other.id, { userId: author, name: 'Петрова А.А.' });
+    expect(removed).toMatchObject({ already: false, deduction: { id: other.id, employee_id: 2, deleted_by_name: 'Петрова А.А.' } });
+    expect(removed?.deduction.deleted_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(await deleteDeduction(other.id, { userId: author, name: 'Другой' })).toMatchObject({
+      already: true, deduction: { deleted_at: removed?.deduction.deleted_at, deleted_by_name: 'Петрова А.А.' },
+    });
+    expect(await updateDeduction(other.id, { kind_id: meals, subkind_id: null, month: '2026-09', amount: 1 })).toBe('deleted');
+    expect(await deleteDeduction(999999, { userId: author, name: 'Петрова А.А.' })).toBeNull();
+    expect((await listDeductions({ employeeIds: [2] })).some(row => row.id === other.id)).toBe(false);
+    expect((await listDeductions({ employeeIds: [2], includeDeleted: true })).find(row => row.id === other.id))
+      .toMatchObject({ deleted_by_name: 'Петрова А.А.' });
+    // Удалил пользователь, учётку потом стёрли: автор — NULL, имя осталось (FK ON DELETE SET NULL, CHECK не мешает).
+    await run(`DELETE FROM user_profiles WHERE id = '${author}'`);
+    expect((await run(`SELECT deleted_by, deleted_by_name FROM staff_deductions WHERE id = ${other.id}`)).rows[0])
+      .toEqual({ deleted_by: null, deleted_by_name: 'Петрова А.А.' });
+    // Строка «удалена» без имени — CHECK пары.
+    await expect(run(`UPDATE staff_deductions SET deleted_at = now() WHERE id = ${first.id}`)).rejects.toThrow(/staff_deductions_deleted_ck/);
 
     await expect(run(`INSERT INTO staff_deductions (employee_id, kind_id, month, amount) VALUES (1, ${meals}, '2026-10-15', 10)`))
       .rejects.toThrow(/staff_deduction_month/);
@@ -437,9 +459,10 @@ describe.skipIf(!PG_URL)('«Удержания» кадров на PostgreSQL', 
   it('вид не удалить, пока он назначен удержаниям: число — разных сотрудников', async () => {
     const meals = await kindId('Питание');
     const garbage = await kindId('Штраф за мусор');
-    // «Питание»: у Каримова (после правки выше) — дважды, но сотрудник один.
+    // «Питание»: у Каримова (после правки выше) — дважды, но сотрудник один; и удалённое у Борисова — удалённые (402)
+    // остаются для истории и тоже держат вид («в т.ч. в удалённых»).
     await addDeduction(1, { kind_id: meals, subkind_id: null, month: '2026-12', amount: 300 });
-    expect(await deleteDeductionKind(meals)).toEqual({ inUse: 1 });
+    expect(await deleteDeductionKind(meals)).toEqual({ inUse: 2 });
     // «Штраф за мусор» — у Каримова.
     expect(await deleteDeductionKind(garbage)).toEqual({ inUse: 1 });
 

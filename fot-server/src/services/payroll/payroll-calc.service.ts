@@ -48,6 +48,7 @@ import {
 import type { IPayrollNormPlan } from './schedule-month-norm.js';
 import { loadEmployeePeriods, type IPayrollEmployeeRow } from './payroll-employee-period.service.js';
 import { monthDeductionsSql } from './payroll-month-deductions.sql.js';
+import { ACTIVE_ONE_TIME_SUPPLEMENTS_SQL } from './payroll-one-time-active.sql.js';
 import { attributeMonths, loadMonthBreakdown, monthPairKey } from './payroll-month-attribution.service.js';
 import {
   assembleMonthBasis,
@@ -300,7 +301,7 @@ const loadPayoutExtras = async (
   const [oneTime, deductions, rateFacts, overtimeStops, absencePay1c, dismissalPay1c, salaryByDays] = await Promise.all([
     query<IOneTimeSupplementFact & { employee_id: number }>(
       `SELECT employee_id, btrim(reason) AS reason, SUM(amount)::text AS amount
-         FROM payroll_one_time_supplements
+         FROM ${ACTIVE_ONE_TIME_SUPPLEMENTS_SQL} o
         WHERE employee_id = ANY($1::int[]) AND month = $2::date
         GROUP BY employee_id, btrim(reason)
         ORDER BY employee_id, btrim(reason)`,

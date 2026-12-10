@@ -9,6 +9,7 @@ import { getPreliminaryPayoutForEmployees, type PayrollCalcWithPreliminary } fro
 import { SEVERANCE_ONE_TIME_REASON } from './payroll-calc.rules.js';
 import { monthPairKey } from './payroll-month-attribution.service.js';
 import { monthDeductionsSql } from './payroll-month-deductions.sql.js';
+import { ACTIVE_ONE_TIME_SUPPLEMENTS_SQL } from './payroll-one-time-active.sql.js';
 import { lastDayOfMonth } from './payroll-payslip.rules.js';
 import {
   payrollContractorDeptsCte,
@@ -91,7 +92,7 @@ export const loadSummaryExtras = async (
   const [oneTime, deductions] = await Promise.all([
     query<{ employee_id: number; month: string; reason: string; amount: string }>(
       `SELECT s.employee_id, to_char(s.month, 'YYYY-MM') AS month, btrim(s.reason) AS reason, SUM(s.amount)::text AS amount
-         FROM payroll_one_time_supplements s
+         FROM ${ACTIVE_ONE_TIME_SUPPLEMENTS_SQL} s
         WHERE s.month = ANY($1::date[])
           AND ($2::int[] IS NULL OR s.employee_id = ANY($2::int[]))
         GROUP BY s.employee_id, s.month, btrim(s.reason)`,

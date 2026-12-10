@@ -116,7 +116,7 @@ const remove = async (req: AuthenticatedRequest, res: Response): Promise<void> =
     if ('inUse' in deleted) {
       res.status(409).json({
         success: false,
-        error: `Подвид назначен сотрудникам: ${deleted.inUse}`,
+        error: `Подвид назначен сотрудникам: ${deleted.inUse} (в т.ч. в удалённых удержаниях)`,
         code: 'SUBKIND_IN_USE',
         employees: deleted.inUse,
       });

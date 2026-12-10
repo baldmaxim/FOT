@@ -26,8 +26,15 @@ const employees = vi.hoisted(() => ({
 }));
 vi.mock('../services/dormitory-stays.service.js', () => employees);
 
-const audit = vi.hoisted(() => ({ logFromRequest: vi.fn(async (..._args: unknown[]) => undefined) }));
+const audit = vi.hoisted(() => ({
+  logFromRequest: vi.fn(async (..._args: unknown[]) => undefined),
+  logFromRequestWithClient: vi.fn(async (..._args: unknown[]) => undefined),
+}));
 vi.mock('../services/audit.service.js', () => ({ auditService: audit }));
+
+// Кто удаляет (миграция 402): имя-снимок из профиля.
+const auditContext = vi.hoisted(() => ({ loadUserFullName: vi.fn(async () => 'Иванова А.П.') }));
+vi.mock('../services/audit-context.helpers.js', () => auditContext);
 
 vi.mock('../utils/date.utils.js', () => ({ moscowTodayIso: () => '2026-11-10' }));
 
@@ -77,14 +84,22 @@ describe('списки', () => {
   it('без months — текущий месяц МСК, all — все периоды; can_edit по строке', async () => {
     const res = makeRes();
     await handlers.list(makeReq(), res);
-    expect(service.listPlannedDeductions).toHaveBeenLastCalledWith({ kind: 'employees', employeeIds: null }, ['2026-11-01']);
+    expect(service.listPlannedDeductions).toHaveBeenLastCalledWith(
+      { kind: 'employees', employeeIds: null }, ['2026-11-01'], { includeDeleted: false },
+    );
     expect(res.body.data.map((row: { can_edit: boolean }) => row.can_edit)).toEqual([true, false]);
 
     await handlers.list(makeReq({ query: { months: 'all' } }), makeRes());
-    expect(service.listPlannedDeductions).toHaveBeenLastCalledWith(expect.anything(), null);
+    expect(service.listPlannedDeductions).toHaveBeenLastCalledWith(expect.anything(), null, { includeDeleted: false });
 
     await handlers.list(makeReq({ query: { months: '2026-12,2026-11' } }), makeRes());
-    expect(service.listPlannedDeductions).toHaveBeenLastCalledWith(expect.anything(), ['2026-11-01', '2026-12-01']);
+    expect(service.listPlannedDeductions).toHaveBeenLastCalledWith(
+      expect.anything(), ['2026-11-01', '2026-12-01'], { includeDeleted: false },
+    );
+
+    // Реестр с удалёнными (миграция 402): ?include_deleted=1.
+    await handlers.list(makeReq({ query: { include_deleted: '1' } }), makeRes());
+    expect(service.listPlannedDeductions).toHaveBeenLastCalledWith(expect.anything(), ['2026-11-01'], { includeDeleted: true });
   });
 
   it('по месяцам: all — 400 (бессрочное не развернуть), без months — текущий, мусор — 400', async () => {
@@ -97,7 +112,7 @@ describe('списки', () => {
     expect(service.listPlannedDeductionMonths).not.toHaveBeenCalled();
 
     await handlers.listByMonth(makeReq(), makeRes());
-    expect(service.listPlannedDeductionMonths).toHaveBeenLastCalledWith(expect.anything(), ['2026-11-01']);
+    expect(service.listPlannedDeductionMonths).toHaveBeenLastCalledWith(expect.anything(), ['2026-11-01'], { includeDeleted: false });
   });
 });
 
@@ -231,25 +246,54 @@ describe('правка и «Убрать»', () => {
     expect(service.updatePlannedDeduction).toHaveBeenCalledTimes(1);
   });
 
-  it('«Убрать»: текущий месяц МСК в сервис; закрыто — CLOSED, удалено — REMOVED, повтор — 409', async () => {
-    service.removePlannedDeduction.mockResolvedValueOnce({ action: 'closed', before: ROW, after: { ...ROW, month_to: '2026-10' } });
+  it('«Убрать»: текущий месяц МСК в сервис; закрыто — CLOSED, удалено — REMOVED (аудит в транзакции), повтор — 409', async () => {
+    type Written = { action: 'closed' | 'removed'; before: typeof ROW; after: typeof ROW };
+    const writeVia = (written: Written) => async (
+      _id: number, _expected: string, _month: string, _deleter: unknown,
+      onWritten?: (client: unknown, row: Written) => Promise<void>,
+    ) => {
+      await onWritten?.('tx', written);
+      return written;
+    };
+    const closedAfter = { ...ROW, month_to: '2026-10' };
+    service.removePlannedDeduction.mockImplementationOnce(writeVia({ action: 'closed', before: ROW, after: closedAfter }));
     const closed = makeRes();
     await handlers.remove(makeReq({ params: { id: '5' }, body: expected }), closed);
     expect(closed.body).toMatchObject({ action: 'closed', data: { month_to: '2026-10' } });
-    expect(service.removePlannedDeduction).toHaveBeenLastCalledWith(5, ROW.updated_at, '2026-11', 'user-1');
+    expect(service.removePlannedDeduction).toHaveBeenLastCalledWith(
+      5, ROW.updated_at, '2026-11', { userId: 'user-1', name: 'Иванова А.П.' }, expect.any(Function),
+    );
 
-    service.removePlannedDeduction.mockResolvedValueOnce({ action: 'removed', before: ROW });
+    const deletedRow = { ...ROW, deleted_at: '2026-12-10T08:00:00.000000Z', deleted_by_name: 'Иванова А.П.' };
+    service.removePlannedDeduction.mockImplementationOnce(writeVia({ action: 'removed', before: ROW, after: deletedRow }));
     const removed = makeRes();
     await handlers.remove(makeReq({ params: { id: '5' }, body: expected }), removed);
-    expect(removed.body.action).toBe('removed');
+    expect(removed.body).toMatchObject({ action: 'removed', data: { deleted_by_name: 'Иванова А.П.' } });
+
+    // Уже удалено (двойной клик, обрыв связи) — 200 с прежними датой и автором, без аудита.
+    service.removePlannedDeduction.mockResolvedValueOnce({ action: 'already_removed', before: deletedRow });
+    const repeat = makeRes();
+    await handlers.remove(makeReq({ params: { id: '5' }, body: expected }), repeat);
+    expect(repeat.statusCode).toBe(200);
+    expect(repeat.body).toMatchObject({ action: 'removed', data: { deleted_at: deletedRow.deleted_at } });
 
     service.removePlannedDeduction.mockResolvedValueOnce({ conflict: 'stale' });
     const again = makeRes();
     await handlers.remove(makeReq({ params: { id: '5' }, body: expected }), again);
     expect(again.statusCode).toBe(409);
 
-    expect(audit.logFromRequest.mock.calls.map(call => call[2])).toEqual([
-      'PAYROLL_PLANNED_DEDUCTION_CLOSED', 'PAYROLL_PLANNED_DEDUCTION_REMOVED',
+    expect(audit.logFromRequestWithClient.mock.calls.map(call => [call[0], call[3]])).toEqual([
+      ['tx', 'PAYROLL_PLANNED_DEDUCTION_CLOSED'], ['tx', 'PAYROLL_PLANNED_DEDUCTION_REMOVED'],
     ]);
+    expect(audit.logFromRequest).not.toHaveBeenCalled();
+  });
+
+  it('правка удалённого — 409 DOCUMENT_DELETED без записи', async () => {
+    service.getPlannedDeduction.mockResolvedValue({ ...ROW, deleted_at: '2026-12-10T08:00:00.000000Z', deleted_by_name: 'Иванова А.П.' });
+    const res = makeRes();
+    await handlers.update(makeReq({ params: { id: '5' }, body: { ...BODY, ...expected } }), res);
+    expect(res.statusCode).toBe(409);
+    expect(res.body).toMatchObject({ code: 'DOCUMENT_DELETED' });
+    expect(service.updatePlannedDeduction).not.toHaveBeenCalled();
   });
 });

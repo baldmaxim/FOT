@@ -12,9 +12,11 @@
  * - правка и «Убрать» — по updated_at, полученному с таблицей: строку уже изменили (или повтор того же запроса) —
  *   'stale', ничего не пишется;
  * - сохранение без изменений — ничего не пишет;
- * - «Убрать» (C — текущий месяц МСК): период начинается с C или позже либо кончился до C — строка удаляется,
+ * - «Убрать» (C — текущий месяц МСК): период начинается с C или позже либо кончился до C — строка удаляется
+ *   пометкой (миграция 402: остаётся в реестре зачёркнутой, расчёты её не видят; повтор — без изменений),
  *   иначе закрывается месяцем перед C (прошлые месяцы остаются в расчётах) и сумма последнего месяца снимается:
  *   закрытый месяц уже удержан обычной суммой;
+ * - удалённую строку не правят и не закрывают; пересечение периодов ищется только среди действующих;
  * - каждое изменение — строка истории для карточки (payroll_planned_deduction_changes).
  */
 import type { PoolClient } from 'pg';
@@ -24,6 +26,7 @@ import { hasPgCode, PG_FOREIGN_KEY_VIOLATION, pgConstraintName } from './payroll
 import { plannedDeductionMonthsSql } from './payroll-month-deductions.sql.js';
 import { payrollContractorDeptsCte, payrollStaffWhereSql } from './payroll-registry-scope.service.js';
 import { lockPayrollEmployee } from './payroll-terms.service.js';
+import type { IDocumentDeleter } from '../staff-deductions.service.js';
 
 export interface IPlannedDeduction {
   id: number;
@@ -45,6 +48,10 @@ export interface IPlannedDeduction {
   last_month_amount: string | null;
   /** Метка версии строки (ISO, микросекунды) — правка и «Убрать» присылают её обратно. */
   updated_at: string;
+  /** Когда удалено (миграция 402, ISO); действует — null. Удалённое — только для истории, в расчёты не входит. */
+  deleted_at: string | null;
+  /** Кто удалил — имя на момент удаления; действует — null. */
+  deleted_by_name: string | null;
 }
 
 /** Плановое удержание в одном месяце — строка таблицы «Удержания за месяц». */
@@ -98,10 +105,11 @@ export type PlannedDeductionScope =
 
 export type PlannedDeductionRefMissing = 'kind_missing' | 'subkind_missing';
 
-/** Отказ записи: пересечение периодов (с найденным периодом) или строку уже изменили. */
+/** Отказ записи: пересечение периодов (с найденным периодом), строку уже изменили или она удалена (402). */
 export type PlannedDeductionConflict =
   | { conflict: 'exists'; existing: IPlannedDeduction }
-  | { conflict: 'stale' };
+  | { conflict: 'stale' }
+  | { conflict: 'deleted' };
 
 const SUBKIND_FK = 'payroll_planned_deductions_subkind_fk';
 
@@ -117,7 +125,9 @@ const SELECT_COLUMNS = `
   to_char(p.month_from, 'YYYY-MM') AS month_from,
   to_char(p.month_to, 'YYYY-MM') AS month_to,
   p.last_month_amount::text AS last_month_amount,
-  to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at`;
+  to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
+  to_char(p.deleted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS deleted_at,
+  p.deleted_by_name`;
 
 const SELECT_JOINS = `
     JOIN employees e ON e.id = p.employee_id
@@ -147,10 +157,12 @@ const isEmptyScope = (scope: PlannedDeductionScope): boolean => (
 
 /**
  * Периоды, задевающие месяцы (monthStarts — date 1-го числа; null — все периоды), в порядке ФИО, начала, id.
+ * includeDeleted — и удалённые (реестр с ?include_deleted=1).
  */
 export const listPlannedDeductions = async (
   scope: PlannedDeductionScope,
   monthStarts: readonly string[] | null,
+  options: { includeDeleted?: boolean } = {},
 ): Promise<IPlannedDeduction[]> => {
   if (isEmptyScope(scope)) return [];
   const { cte, where, params } = scopeSql(scope, 2);
@@ -160,6 +172,7 @@ export const listPlannedDeductions = async (
        FROM payroll_planned_deductions p
        ${SELECT_JOINS}
       WHERE ${where}
+        AND (${options.includeDeleted ? 'TRUE' : 'p.deleted_at IS NULL'})
         AND ($1::date[] IS NULL OR EXISTS (
               SELECT 1 FROM unnest($1::date[]) AS m(month)
                WHERE p.month_from <= m.month AND (p.month_to IS NULL OR p.month_to >= m.month)))
@@ -171,17 +184,19 @@ export const listPlannedDeductions = async (
 /**
  * Плановые по месяцам (monthStarts — date 1-го числа, непусто) — то же правило, что в расчёте
  * (plannedDeductionMonthsSql): строка на каждый месяц, где удержание идёт. Порядок — ФИО, месяц, начало, id.
+ * includeDeleted — и удалённые периоды во всех своих месяцах (зачёркнутыми в реестре; в расчёт не входят).
  */
 export const listPlannedDeductionMonths = async (
   scope: PlannedDeductionScope,
   monthStarts: readonly string[],
+  options: { includeDeleted?: boolean } = {},
 ): Promise<IPlannedDeductionMonth[]> => {
   if (isEmptyScope(scope) || monthStarts.length === 0) return [];
   const { cte, where, params } = scopeSql(scope, 2);
   return query<IPlannedDeductionMonth>(
     `${cte}
      SELECT ${SELECT_COLUMNS}, to_char(pm.month, 'YYYY-MM') AS month, pm.amount::text AS month_amount
-       FROM (${plannedDeductionMonthsSql('$1', 'NULL')}) pm
+       FROM (${plannedDeductionMonthsSql('$1', 'NULL', { includeDeleted: options.includeDeleted === true })}) pm
        JOIN payroll_planned_deductions p ON p.id = pm.planned_id
        ${SELECT_JOINS}
       WHERE ${where}
@@ -190,13 +205,16 @@ export const listPlannedDeductionMonths = async (
   );
 };
 
-/** Все плановые сотрудника (окно сотрудника): новые сверху. Без охвата штата — уволенный видит свои. */
+/**
+ * Действующие плановые сотрудника (окно сотрудника): новые сверху. Без охвата штата — уволенный видит свои.
+ * Удалённые — только в реестре; в карточке их след — «История изменений».
+ */
 export const listEmployeePlannedDeductions = async (employeeId: number): Promise<IPlannedDeduction[]> =>
   query<IPlannedDeduction>(
     `SELECT ${SELECT_COLUMNS}
        FROM payroll_planned_deductions p
        ${SELECT_JOINS}
-      WHERE p.employee_id = $1
+      WHERE p.employee_id = $1 AND p.deleted_at IS NULL
       ORDER BY p.month_from DESC, p.id DESC`,
     [employeeId],
   );
@@ -235,7 +253,7 @@ const readRow = async (client: PoolClient, id: number, lock: boolean): Promise<I
 
 const monthStart = (month: string | null): string | null => (month === null ? null : `${month}-01`);
 
-/** Пересекающийся период того же вида и подвида у сотрудника (кроме exceptId); нет — null. */
+/** Пересекающийся действующий период того же вида и подвида у сотрудника (кроме exceptId); нет — null. */
 const findOverlap = async (
   client: PoolClient,
   employeeId: number,
@@ -245,6 +263,7 @@ const findOverlap = async (
   const found = await client.query<{ id: number }>(
     `SELECT id FROM payroll_planned_deductions
       WHERE employee_id = $1
+        AND deleted_at IS NULL
         AND kind_id = $2
         AND subkind_id IS NOT DISTINCT FROM $3::int
         AND ($5::date IS NULL OR month_from <= $5::date)
@@ -334,7 +353,10 @@ const sameAsInput = (row: IPlannedDeduction, input: IPlannedDeductionInput): boo
   && kopecks(row.last_month_amount) === kopecks(input.last_month_amount)
 );
 
-/** Строка, заблокированная вместе с сотрудником; нет — null, updated_at не тот — 'stale'. */
+/**
+ * Строка, заблокированная вместе с сотрудником; нет — null, updated_at не тот — 'stale'. Удалённая возвращается без
+ * проверки updated_at: повтор 🗑 по уже удалённой — «уже удалено», а не «изменили в другом окне».
+ */
 const lockRow = async (
   client: PoolClient,
   id: number,
@@ -345,6 +367,7 @@ const lockRow = async (
   await lockPayrollEmployee(client, first.employee_id);
   const row = await readRow(client, id, true);
   if (!row) return null;
+  if (row.deleted_at) return row;
   const same = await client.query<{ same: boolean }>(
     `SELECT updated_at = $2::timestamptz AS same FROM payroll_planned_deductions WHERE id = $1`,
     [id, expectedUpdatedAt],
@@ -370,6 +393,7 @@ export const updatePlannedDeduction = async (
     const before = await lockRow(client, id, expectedUpdatedAt);
     if (before === null) return null;
     if (before === 'stale') return { conflict: 'stale' as const };
+    if (before.deleted_at) return { conflict: 'deleted' as const };
     if (sameAsInput(before, input)) return { before, after: before, changed: false };
     const existing = await findOverlap(client, before.employee_id, input, id);
     if (existing) return { conflict: 'exists' as const, existing };
@@ -406,30 +430,47 @@ const previousMonth = (month: string): string => {
   return `${Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, '0')}`;
 };
 
+/** Итог «Убрать». */
+export type PlannedDeductionRemoval =
+  | { action: 'closed'; before: IPlannedDeduction; after: IPlannedDeduction }
+  | { action: 'removed'; before: IPlannedDeduction; after: IPlannedDeduction }
+  | { action: 'already_removed'; before: IPlannedDeduction };
+
 /**
  * «Убрать» (currentMonth — текущий месяц МСК, YYYY-MM): закрыть идущий период месяцем перед текущим (сумма
- * последнего месяца снимается — закрытый месяц удержан обычной суммой) или удалить не начавшийся / кончившийся. Нет строки — null; уже изменили (в т.ч. повторный запрос) — { conflict: 'stale' }.
+ * последнего месяца снимается — закрытый месяц удержан обычной суммой) или удалить пометкой не начавшийся /
+ * кончившийся (миграция 402). Нет строки — null; уже удалена — 'already_removed' без записи (дата и автор прежние);
+ * уже изменили (в т.ч. повтор закрытия — у строки новый updated_at) — { conflict: 'stale' }: второй раз не удаляется.
+ * onWritten — аудит закрытия или удаления в той же транзакции.
  */
 export const removePlannedDeduction = async (
   id: number,
   expectedUpdatedAt: string,
   currentMonth: string,
-  actorId: string | null,
-): Promise<
-  { action: 'closed'; before: IPlannedDeduction; after: IPlannedDeduction }
-  | { action: 'removed'; before: IPlannedDeduction }
-  | { conflict: 'stale' } | null
-> =>
+  deleter: IDocumentDeleter,
+  onWritten?: (client: PoolClient, result: Exclude<PlannedDeductionRemoval, { action: 'already_removed' }>) => Promise<void>,
+): Promise<PlannedDeductionRemoval | { conflict: 'stale' } | null> =>
   withTransaction(async client => {
+    const actorId = deleter.userId;
     const before = await lockRow(client, id, expectedUpdatedAt);
     if (before === null) return null;
     if (before === 'stale') return { conflict: 'stale' as const };
+    if (before.deleted_at) return { action: 'already_removed' as const, before };
     if (plannedDeductionRemovalAction(before, currentMonth) === 'remove') {
-      await client.query(`DELETE FROM payroll_planned_deductions WHERE id = $1`, [id]);
+      await client.query(
+        `UPDATE payroll_planned_deductions
+            SET deleted_at = now(), deleted_by = $2::uuid, deleted_by_name = $3, updated_at = clock_timestamp()
+          WHERE id = $1 AND deleted_at IS NULL`,
+        [id, deleter.userId, deleter.name],
+      );
+      const removed = await readRow(client, id, false);
+      if (!removed) throw new Error('Плановое удержание не найдено после удаления');
       await insertChange(client, {
         action: 'removed', plannedId: id, employeeId: before.employee_id, after: null, before, actorId,
       });
-      return { action: 'removed' as const, before };
+      const result = { action: 'removed' as const, before, after: removed };
+      if (onWritten) await onWritten(client, result);
+      return result;
     }
     await client.query(
       `UPDATE payroll_planned_deductions
@@ -442,5 +483,7 @@ export const removePlannedDeduction = async (
     await insertChange(client, {
       action: 'closed', plannedId: id, employeeId: before.employee_id, after, before, actorId,
     });
-    return { action: 'closed' as const, before, after };
+    const result = { action: 'closed' as const, before, after };
+    if (onWritten) await onWritten(client, result);
+    return result;
   });

@@ -32,6 +32,16 @@ export interface IStaffDeduction extends IStaffDeductionViolation {
   amount: string;
   /** Название объекта нарушения; объекта нет — null. */
   violation_object_name: string | null;
+  /** Когда удалено (миграция 402, ISO); действует — null. Удалённое — только для истории, в расчёты не входит. */
+  deleted_at: string | null;
+  /** Кто удалил — имя на момент удаления; действует — null. */
+  deleted_by_name: string | null;
+}
+
+/** Кто удаляет: id учётки и имя-снимок (останется, даже если учётку удалят). */
+export interface IDocumentDeleter {
+  userId: string;
+  name: string;
 }
 
 export interface IStaffDeductionInput extends IStaffDeductionViolation {
@@ -49,8 +59,11 @@ export interface IStaffDeductionInput extends IStaffDeductionViolation {
  */
 export type StaffDeductionRefMissing = 'kind_missing' | 'subkind_missing' | 'object_missing';
 
-/** Почему удержание не записано: ссылки нет или у вида с признаком не указаны объект и дата нарушения. */
-export type StaffDeductionWriteRefusal = StaffDeductionRefMissing | 'place_required';
+/**
+ * Почему удержание не записано: ссылки нет, у вида с признаком не указаны объект и дата нарушения, либо удержание
+ * уже удалено (миграция 402: удалённое не правится — только «Копировать»).
+ */
+export type StaffDeductionWriteRefusal = StaffDeductionRefMissing | 'place_required' | 'deleted';
 
 const SUBKIND_FK = 'staff_deductions_subkind_fk';
 const OBJECT_FK = 'staff_deductions_violation_object_fk';
@@ -79,7 +92,8 @@ const DEDUCTION_SELECT = `
          to_char(s.month, 'YYYY-MM') AS month,
          s.amount::text AS amount,
          s.violation_object_id::text AS violation_object_id, vo.name AS violation_object_name,
-         s.violation_place, to_char(s.violation_date, 'YYYY-MM-DD') AS violation_date
+         s.violation_place, to_char(s.violation_date, 'YYYY-MM-DD') AS violation_date,
+         to_char(s.deleted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS deleted_at, s.deleted_by_name
     FROM staff_deductions s
     JOIN employees e ON e.id = s.employee_id
     JOIN payroll_deduction_kinds k ON k.id = s.kind_id
@@ -88,26 +102,34 @@ const DEDUCTION_SELECT = `
     LEFT JOIN org_departments d ON d.id = e.org_department_id
     LEFT JOIN positions p ON p.id = e.position_id`;
 
-/** Удержания в порядке ФИО и месяца. employeeIds — охват (null — без ограничения); пустой — пустой ответ. */
-export const listDeductions = async (scope: { employeeIds: number[] | null }): Promise<IStaffDeduction[]> => {
+/**
+ * Удержания в порядке ФИО и месяца. employeeIds — охват (null — без ограничения); пустой — пустой ответ.
+ * includeDeleted — и удалённые (реестр с ?include_deleted=1); по умолчанию — только действующие.
+ */
+export const listDeductions = async (scope: {
+  employeeIds: number[] | null;
+  includeDeleted?: boolean;
+}): Promise<IStaffDeduction[]> => {
   if (scope.employeeIds?.length === 0) return [];
   return query<IStaffDeduction>(
     `${DEDUCTION_SELECT}
       WHERE ($1::int[] IS NULL OR s.employee_id = ANY($1::int[]))
+        AND ($2::boolean OR s.deleted_at IS NULL)
       ORDER BY e.full_name, s.month, s.id`,
-    [scope.employeeIds],
+    [scope.employeeIds, scope.includeDeleted === true],
   );
 };
 
 /**
  * Удержания «штата зарплаты» — таблица «Удержания» окна «Справочник» на «Расчётах»: работающие, не подрядчики,
  * в охвате (departmentIds null — весь штат, пустой — пустой ответ). Период: на дату — удержания её месяца,
- * месяцы — удержания этих месяцев, оба NULL — все. Порядок — ФИО, месяц.
+ * месяцы — удержания этих месяцев, оба NULL — все. Порядок — ФИО, месяц. includeDeleted — и удалённые.
  */
 export const listPayrollDeductions = async (scope: {
   contractorRootId: string | null;
   departmentIds: string[] | null;
   period: PayrollTermsPeriod;
+  includeDeleted?: boolean;
 }): Promise<IStaffDeduction[]> => {
   if (scope.departmentIds?.length === 0) return [];
   return query<IStaffDeduction>(
@@ -117,8 +139,9 @@ export const listPayrollDeductions = async (scope: {
         AND CASE WHEN $3::date IS NOT NULL THEN s.month = date_trunc('month', $3::date)::date
                  ELSE $4::date[] IS NULL OR s.month = ANY($4::date[])
             END
+        AND ($5::boolean OR s.deleted_at IS NULL)
       ORDER BY e.full_name, e.id, s.month, s.id`,
-    [scope.contractorRootId, scope.departmentIds, ...termsPeriodParams(scope.period)],
+    [scope.contractorRootId, scope.departmentIds, ...termsPeriodParams(scope.period), scope.includeDeleted === true],
   );
 };
 
@@ -176,6 +199,7 @@ export const updateDeduction = async (
     return await withTransaction(async client => {
       const before = await readDeduction(client, id, true);
       if (!before) return null;
+      if (before.deleted_at) return 'deleted';
       const requiresPlaceDate = await readKindRequiresPlaceDate(client, input.kind_id);
       if (requiresPlaceDate === null) return 'kind_missing';
       const violation = resolveViolationFields(requiresPlaceDate, input.kind_id, input, before);
@@ -206,11 +230,28 @@ export const listViolationObjects = async (): Promise<Array<{ id: string; name: 
     `SELECT id::text AS id, name FROM skud_objects WHERE is_active = true ORDER BY name, id`,
   );
 
-/** Удалить удержание; его нет — null. */
-export const deleteDeduction = async (id: number): Promise<IStaffDeduction | null> =>
+/**
+ * Удалить удержание (миграция 402): пометка — строка остаётся в реестре зачёркнутой, расчёты её не видят. Удержания
+ * нет — null. Уже удалено — прежняя строка без изменений (already: true; повтор 🗑 не меняет ни дату, ни автора, аудит
+ * не пишется). onDeleted — аудит в той же транзакции: не записался — не удалено.
+ */
+export const deleteDeduction = async (
+  id: number,
+  deleter: IDocumentDeleter,
+  onDeleted?: (client: PoolClient, deleted: IStaffDeduction) => Promise<void>,
+): Promise<{ deduction: IStaffDeduction; already: boolean } | null> =>
   withTransaction(async client => {
     const before = await readDeduction(client, id, true);
     if (!before) return null;
-    await client.query(`DELETE FROM staff_deductions WHERE id = $1`, [id]);
-    return before;
+    if (before.deleted_at) return { deduction: before, already: true };
+    await client.query(
+      `UPDATE staff_deductions
+          SET deleted_at = now(), deleted_by = $2::uuid, deleted_by_name = $3, updated_at = now()
+        WHERE id = $1 AND deleted_at IS NULL`,
+      [id, deleter.userId, deleter.name],
+    );
+    const deduction = await readDeduction(client, id, false);
+    if (!deduction) throw new Error('Удержание не найдено после удаления');
+    if (onDeleted) await onDeleted(client, deduction);
+    return { deduction, already: false };
   });

@@ -32,8 +32,15 @@ vi.mock('../services/employee-scope-filter.service.js', () => ({
   resolveStaffRosterEmployeeIds: scope.resolveStaffRosterEmployeeIds,
 }));
 
-const audit = vi.hoisted(() => ({ logFromRequest: vi.fn(async (..._args: unknown[]) => undefined) }));
+const audit = vi.hoisted(() => ({
+  logFromRequest: vi.fn(async (..._args: unknown[]) => undefined),
+  logFromRequestWithClient: vi.fn(async (..._args: unknown[]) => undefined),
+}));
 vi.mock('../services/audit.service.js', () => ({ auditService: audit }));
+
+// Кто удаляет (миграция 402): имя-снимок из профиля.
+const auditContext = vi.hoisted(() => ({ loadUserFullName: vi.fn() }));
+vi.mock('../services/audit-context.helpers.js', () => auditContext);
 
 const grant = vi.hoisted(() => ({ getRequestStaffTabGrant: vi.fn() }));
 vi.mock('../services/staff-tab-access.service.js', () => grant);
@@ -83,9 +90,17 @@ const DISMISSED = { id: 42, employment_status: 'fired', is_archived: false, is_c
 /** Поиск: уволенные — с 1-го числа самого раннего месяца выбора (11 месяцев назад по МСК). */
 const SEARCH_OPTIONS = { dismissedFrom: dismissedSearchFrom(moscowTodayIso()) };
 
+/** Удаление пометкой (миграция 402): сервис вызывает аудит в своей транзакции. */
+const DELETED = { ...DEDUCTION, deleted_at: '2026-12-10T08:00:00.000000Z', deleted_by_name: 'Иванова А.П.' };
+const deleteVia = async (_id: number, _deleter: unknown, onDeleted?: (client: unknown, row: unknown) => Promise<void>) => {
+  await onDeleted?.({}, DELETED);
+  return { deduction: DELETED, already: false };
+};
+
 beforeEach(() => {
   vi.resetAllMocks();
   paid.getPaidAmounts.mockResolvedValue([]);
+  auditContext.loadUserFullName.mockResolvedValue('Иванова А.П.');
 });
 
 describe('список и поиск', () => {
@@ -95,11 +110,11 @@ describe('список и поиск', () => {
     const res = makeRes();
     await c.list(makeReq(), res);
     expect(res.body.data).toEqual([DEDUCTION]);
-    expect(svc.listDeductions).toHaveBeenLastCalledWith({ employeeIds: [42, 43] });
+    expect(svc.listDeductions).toHaveBeenLastCalledWith({ employeeIds: [42, 43], includeDeleted: false });
 
     scope.resolveStaffRosterEmployeeIds.mockResolvedValueOnce('all');
     await c.list(makeReq(), makeRes());
-    expect(svc.listDeductions).toHaveBeenLastCalledWith({ employeeIds: null });
+    expect(svc.listDeductions).toHaveBeenLastCalledWith({ employeeIds: null, includeDeleted: false });
   });
 
   it('поиск — от 2 символов, в охвате списка кадров, с уволенными за месяцы выбора', async () => {
@@ -382,16 +397,19 @@ describe('правка', () => {
 });
 
 describe('удаление', () => {
-  it('в охвате — удалено и в аудите; чужое — 403; нет — 404', async () => {
+  it('в охвате — пометка «удалено» и аудит в транзакции; чужое — 403; нет — 404', async () => {
     svc.getDeduction.mockResolvedValue(DEDUCTION);
     scope.canWriteEmployeeInScope.mockResolvedValueOnce(true);
-    svc.deleteDeduction.mockResolvedValueOnce(DEDUCTION);
+    svc.deleteDeduction.mockImplementationOnce(deleteVia);
     const res = makeRes();
     await c.remove(makeReq({ params: { id: '7' } }), res);
     expect(res.statusCode).toBe(200);
-    expect(audit.logFromRequest).toHaveBeenCalledWith(
-      expect.anything(), 'user-1', 'STAFF_DEDUCTION_DELETED', expect.objectContaining({ entityId: '7' }),
+    expect(res.body.data).toMatchObject({ deleted_at: DELETED.deleted_at, deleted_by_name: 'Иванова А.П.' });
+    expect(svc.deleteDeduction).toHaveBeenCalledWith(7, { userId: 'user-1', name: 'Иванова А.П.' }, expect.any(Function));
+    expect(audit.logFromRequestWithClient).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(), 'user-1', 'STAFF_DEDUCTION_DELETED', expect.objectContaining({ entityId: '7' }),
     );
+    expect(audit.logFromRequest).not.toHaveBeenCalled();
 
     scope.canWriteEmployeeInScope.mockResolvedValueOnce(false);
     employees.getEmployeeState.mockResolvedValueOnce(ACTIVE);
@@ -404,6 +422,34 @@ describe('удаление', () => {
     await c.remove(makeReq({ params: { id: '8' } }), missing);
     expect(missing.statusCode).toBe(404);
     expect(svc.deleteDeduction).toHaveBeenCalledTimes(1);
+  });
+
+  it('повтор удаления — 200 с прежними датой и автором, аудит второй раз не пишется', async () => {
+    svc.getDeduction.mockResolvedValue(DELETED);
+    scope.canWriteEmployeeInScope.mockResolvedValueOnce(true);
+    svc.deleteDeduction.mockResolvedValueOnce({ deduction: DELETED, already: true });
+    const res = makeRes();
+    await c.remove(makeReq({ params: { id: '7' } }), res);
+    expect(res.statusCode).toBe(200);
+    expect(res.body.data).toMatchObject({ deleted_at: DELETED.deleted_at, deleted_by_name: 'Иванова А.П.' });
+    expect(audit.logFromRequestWithClient).not.toHaveBeenCalled();
+  });
+
+  it('правка удалённого — 409 DOCUMENT_DELETED, сервис не вызывается', async () => {
+    svc.getDeduction.mockResolvedValue(DELETED);
+    scope.canWriteEmployeeInScope.mockResolvedValueOnce(true);
+    const res = makeRes();
+    await c.update(makeReq({ params: { id: '7' }, body: { kind_id: 3, month: '2026-10', amount: 6000 } }), res);
+    expect(res.statusCode).toBe(409);
+    expect(res.body).toMatchObject({ code: 'DOCUMENT_DELETED' });
+    expect(svc.updateDeduction).not.toHaveBeenCalled();
+  });
+
+  it('список: ?include_deleted=1 — с удалёнными (реестр), без флага — только действующие', async () => {
+    svc.listDeductions.mockResolvedValue([]);
+    scope.resolveStaffRosterEmployeeIds.mockResolvedValue(new Set([42, 43]));
+    await c.list(makeReq({ query: { include_deleted: '1' } }), makeRes());
+    expect(svc.listDeductions).toHaveBeenLastCalledWith({ employeeIds: [42, 43], includeDeleted: true });
   });
 });
 
@@ -502,7 +548,7 @@ describe('галочка «Удержания» в назначениях (ми�
     grant.getRequestStaffTabGrant.mockImplementation(onlyTab('deductions'));
     svc.listDeductions.mockResolvedValue([DEDUCTION]);
     await c.list(makeReq(), makeRes());
-    expect(svc.listDeductions).toHaveBeenLastCalledWith({ employeeIds: null });
+    expect(svc.listDeductions).toHaveBeenLastCalledWith({ employeeIds: null, includeDeleted: false });
 
     employees.searchCandidates.mockResolvedValue([]);
     await c.searchEmployees(makeReq({ query: { q: 'Кар' } }), makeRes());
@@ -525,7 +571,7 @@ describe('галочка «Удержания» в назначениях (ми�
     await c.update(makeReq({ params: { id: '7' }, body: { kind_id: 3, month: '2026-10', amount: 6000 } }), updated);
     expect(updated.statusCode).toBe(200);
 
-    svc.deleteDeduction.mockResolvedValue(DEDUCTION);
+    svc.deleteDeduction.mockImplementation(deleteVia);
     const removed = makeRes();
     await c.remove(makeReq({ params: { id: '7' } }), removed);
     expect(removed.statusCode).toBe(200);
@@ -550,7 +596,7 @@ describe('галочка «Удержания» в назначениях (ми�
     scope.resolveStaffRosterEmployeeIds.mockResolvedValue(new Set([42]));
     svc.listDeductions.mockResolvedValue([]);
     await c.list(makeReq(), makeRes());
-    expect(svc.listDeductions).toHaveBeenLastCalledWith({ employeeIds: [42] });
+    expect(svc.listDeductions).toHaveBeenLastCalledWith({ employeeIds: [42], includeDeleted: false });
 
     scope.canWriteEmployeeInScope.mockResolvedValue(false);
     employees.getEmployeeState.mockResolvedValue(ACTIVE);

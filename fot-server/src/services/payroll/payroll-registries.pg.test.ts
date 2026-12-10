@@ -110,6 +110,7 @@ import {
   renameSupplementReason,
 } from './payroll-supplement-reasons.service.js';
 import { payrollSupplementReasonsController } from '../../controllers/payroll-supplement-reasons.controller.js';
+import { applyMigration402 } from '../../__tests__/payroll-documents-soft-delete.pg-fixtures.js';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../../../docs/migrations/', import.meta.url));
 const migration = (name: string): string => readFileSync(`${MIGRATIONS_DIR}${name}`, 'utf8');
@@ -249,6 +250,8 @@ describe.skipIf(!PG_URL)('таблицы «Справочника» на Postgre
     ]) {
       await run(migration(name));
     }
+    // 402: удалённые доплаты и удержания — колонки deleted_* и created_by_name.
+    await applyMigration402((sql, params) => pg.pool!.query(sql, params));
   });
 
   afterAll(async () => {
@@ -265,6 +268,8 @@ describe.skipIf(!PG_URL)('таблицы «Справочника» на Postgre
     // 385 — комментарий разовой доплаты; повтор безопасен.
     await run(migration('385_payroll_one_time_supplement_comment.sql'));
     await run(migration('385_payroll_one_time_supplement_comment.sql'));
+    // 402 — разовые доплаты теперь есть: удалённые остаются для истории.
+    await applyMigration402((sql, params) => pg.pool!.query(sql, params));
     // 324 — значения по месяцам и «Проезд»; ставки с кодом — первыми.
     await run(migration('324_payroll_rate_values.sql'));
     await run(migration('324_payroll_rate_values.sql'));
@@ -774,11 +779,21 @@ describe.skipIf(!PG_URL)('таблицы «Справочника» на Postgre
       });
       expect(await getOneTimeSupplementFile(created.id + 1, kept.id)).toBeNull();
 
-      // Удаление: ключи всех файлов, строки — каскадом.
-      const deleted = await deleteOneTimeSupplement(created.id, { audit: async (_client, row) => { audited.push(`delete ${row.files.length}`); } });
-      expect(deleted?.r2Keys).toHaveLength(9);
-      expect((await run('SELECT count(*)::int AS n FROM payroll_one_time_supplement_files WHERE supplement_id = $1', [created.id])).rows[0].n).toBe(0);
+      // Удаление (402) — пометка: строка и её 9 файлов остаются (ссылка на файл работает), в списке — «удалено»; повтор —
+      // те же дата и автор, без аудита; правка удалённой — deleted.
+      const deleter = { userId: AUTHOR, name: 'Петрова А.А.' };
+      const deleted = await deleteOneTimeSupplement(created.id, deleter, { audit: async (_client, row) => { audited.push(`delete ${row.files.length}`); } });
+      expect(deleted).toMatchObject({ already: false, deleted: { id: created.id, deleted_by_name: 'Петрова А.А.' } });
+      expect(deleted?.deleted.deleted_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+      expect((await run('SELECT count(*)::int AS n FROM payroll_one_time_supplement_files WHERE supplement_id = $1', [created.id])).rows[0].n).toBe(9);
+      expect(await getOneTimeSupplementFile(created.id, kept.id)).toMatchObject({ r2_key: 'payroll-supplements/2/f2.pdf' });
+      const again = await deleteOneTimeSupplement(created.id, { userId: AUTHOR, name: 'Другой' }, { audit: async () => { audited.push('повтор'); } });
+      expect(again).toMatchObject({ already: true, deleted: { deleted_at: deleted?.deleted.deleted_at, deleted_by_name: 'Петрова А.А.' } });
+      expect((await updateOneTimeSupplement(created.id, input, {})).status).toBe('deleted');
       expect(audited).toEqual(['add 8', 'update 10→9', 'delete 9']);
+      expect((await listSupplements(SCOPE)).some(row => row.kind === 'one_time' && row.id === created.id)).toBe(false);
+      expect((await listSupplements({ ...SCOPE, includeDeleted: true })).find(row => row.kind === 'one_time' && row.id === created.id))
+        .toMatchObject({ deleted_by_name: 'Петрова А.А.', deleted_at: deleted?.deleted.deleted_at });
     });
 
     it('385: комментарий разовой — в списке; правка без ключа оставляет, null стирает; правка одного комментария — аудит', async () => {
@@ -1022,8 +1037,12 @@ describe.skipIf(!PG_URL)('таблицы «Справочника» на Postgre
       const listed = await call('list', { query: { months: '2026-10' } });
       expect(listed.body.data).toEqual([{ ...added.body.data, can_edit: true }]);
 
-      await deleteDeduction(added.body.data.id);
+      await deleteDeduction(added.body.data.id, { userId: AUTHOR, name: 'Петрова А.А.' });
       expect((await call('list', { query: { months: 'all' } })).body.data).toEqual([]);
+      // Реестр с удалёнными (402): строка зачёркнута — дата и кто удалил.
+      expect((await call('list', { query: { months: 'all', include_deleted: '1' } })).body.data).toEqual([
+        expect.objectContaining({ id: added.body.data.id, deleted_by_name: 'Петрова А.А.', deleted_at: expect.any(String) }),
+      ]);
     });
 
     it('правка в «Зарплате» видна кадрам; подрядчику, уволенному, архивному — не добавить; чужое — 403', async () => {

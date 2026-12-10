@@ -1221,7 +1221,7 @@ export const deleteTravelObject = async (objectId: string): Promise<void> => {
     [objectId],
   );
   if (Number(deductionRefs?.count ?? 0) > 0) {
-    const message = 'Объект указан местом нарушения в удержаниях — удаление запрещено, архивируйте его';
+    const message = 'Объект указан местом нарушения в удержаниях (в т.ч. удалённых) — удаление запрещено, архивируйте его';
     throw Object.assign(new Error(message), { __save: { http: 409, code: 'object_in_deductions', message } });
   }
 

@@ -8,19 +8,28 @@
  * задевает месяц, сотрудник принят не позже конца месяца и работает или уволен не раньше 1-го числа месяца (как у
  * помесячных: уволенному — не позже месяца увольнения). В последнем месяце периода (month_to) — своя сумма, если
  * задана (last_month_amount, миграция 362).
+ *
+ * Удалённые (миграция 402, deleted_at) — только для истории: ни одна выборка расчёта их не берёт. Реестр «Удержания
+ * за месяц» показывает удалённые плановые зачёркнутыми — только он передаёт includeDeleted.
  */
 
 /**
  * Плановые удержания по месяцам: (planned_id, employee_id, month — date 1-го числа, kind_id, amount — сумма этого
- * месяца). monthsParam — date[] первых чисел; employeeIdsParam — int[] или NULL (все).
+ * месяца). monthsParam — date[] первых чисел; employeeIdsParam — int[] или NULL (все). includeDeleted — и удалённые:
+ * только для реестра, денежные выборки зовут без него.
  */
-export const plannedDeductionMonthsSql = (monthsParam: string, employeeIdsParam: string): string => `
+export const plannedDeductionMonthsSql = (
+  monthsParam: string,
+  employeeIdsParam: string,
+  options: { includeDeleted?: boolean } = {},
+): string => `
   SELECT p.id AS planned_id, p.employee_id, pm.month, p.kind_id,
          COALESCE(CASE WHEN pm.month = p.month_to THEN p.last_month_amount END, p.amount) AS amount
     FROM payroll_planned_deductions p
     JOIN employees pe ON pe.id = p.employee_id
    CROSS JOIN unnest(${monthsParam}::date[]) AS pm(month)
-   WHERE p.month_from <= pm.month
+   WHERE ${options.includeDeleted ? 'TRUE' : 'p.deleted_at IS NULL'}
+     AND p.month_from <= pm.month
      AND (p.month_to IS NULL OR p.month_to >= pm.month)
      AND (${employeeIdsParam}::int[] IS NULL OR p.employee_id = ANY(${employeeIdsParam}::int[]))
      AND (pe.hire_date IS NULL OR pe.hire_date <= (pm.month + INTERVAL '1 month - 1 day')::date)
@@ -34,7 +43,8 @@ export const plannedDeductionMonthsSql = (monthsParam: string, employeeIdsParam:
 export const monthDeductionsSql = (monthsParam: string, employeeIdsParam: string): string => `
   SELECT s.employee_id, s.month, s.kind_id, s.amount
     FROM staff_deductions s
-   WHERE s.month = ANY(${monthsParam}::date[])
+   WHERE s.deleted_at IS NULL
+     AND s.month = ANY(${monthsParam}::date[])
      AND (${employeeIdsParam}::int[] IS NULL OR s.employee_id = ANY(${employeeIdsParam}::int[]))
   UNION ALL
   SELECT planned.employee_id, planned.month, planned.kind_id, planned.amount
@@ -47,7 +57,8 @@ export const monthDeductionsSql = (monthsParam: string, employeeIdsParam: string
 export const monthDeductionsDatedSql = (monthsParam: string, employeeIdsParam: string): string => `
   SELECT s.employee_id, s.month, s.kind_id, s.amount, s.violation_date AS own_date, s.created_at
     FROM staff_deductions s
-   WHERE s.month = ANY(${monthsParam}::date[])
+   WHERE s.deleted_at IS NULL
+     AND s.month = ANY(${monthsParam}::date[])
      AND (${employeeIdsParam}::int[] IS NULL OR s.employee_id = ANY(${employeeIdsParam}::int[]))
   UNION ALL
   SELECT planned.employee_id, planned.month, planned.kind_id, planned.amount, NULL::date AS own_date, pd.created_at
