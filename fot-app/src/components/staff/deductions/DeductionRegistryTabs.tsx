@@ -1,10 +1,13 @@
-import { useEffect, useId, useMemo, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Paperclip } from 'lucide-react';
 
 import { ApiError } from '../../../api/client';
 import { useToast } from '../../../contexts/ToastContext';
 import { useRegistryMonths } from '../../../hooks/useRegistryMonths';
+import type { DocumentFileUrl } from '../../../services/documentFilesRequest';
 import type {
+  IDeductionFile,
   IPlannedDeduction,
   IPlannedDeductionApi,
   IStaffDeduction,
@@ -26,6 +29,10 @@ import {
 } from '../../../utils/plannedDeductionTable';
 import { staffDeductionKindLabel } from '../../../utils/staffDeductionTable';
 import type { ITableExportSnapshot } from '../../../utils/tableView';
+import { FilePreviewModal } from '../../documents/FilePreviewModal';
+import { SupplementFilesModal } from '../../salary/registry/SupplementFilesModal';
+import fileStyles from '../../salary/registry/SupplementFiles.module.css';
+import { useSupplementFileOpen } from '../../salary/registry/useSupplementFileOpen';
 import { RegistryDeletedCell } from '../../ui/registry/RegistryDeletedCell';
 import { RegistryPanel, type IRegistryToolbarAction } from '../../ui/registry/RegistryPanel';
 import { deletedRowTone } from '../../ui/registry/registryDeletedTone';
@@ -87,12 +94,15 @@ const plannedRowKey = (row: IPlannedDeduction): string => `planned:${row.id}`;
 const canEditMonthRow = (row: IDeductionMonthRow): boolean => row.can_edit;
 const canEditPlannedRow = (row: IPlannedDeduction): boolean => row.can_edit;
 
-/** Удалённое (миграция 402): под видом — «Удалено дата · кто»; строка зачёркнута (deletedRowTone). */
-const KIND_CELL_RENDERERS = {
-  kind_name: (row: IDeductionMonthRow | IPlannedDeduction) => (isDeletedDocument(row)
-    ? <RegistryDeletedCell row={row}>{staffDeductionKindLabel(row)}</RegistryDeletedCell>
-    : undefined),
-};
+/** Файлы удержания строки (миграция 403): документ и путь ссылки — у разового и планового свои. */
+interface IFilesTarget {
+  fullName: string;
+  docId: number;
+  files: IDeductionFile[];
+  getUrl: DocumentFileUrl;
+}
+
+type KindCellRow = IDeductionMonthRow | IPlannedDeduction;
 
 /**
  * «Удержания» кадров и «Справочника» «Зарплаты» (миграции 321, 357) — вкладки одного окна, месяц общий, поиск и
@@ -112,12 +122,60 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
   const [filterOpen, setFilterOpen] = useState(false);
   const [editor, setEditor] = useState<EditorState>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [filesTarget, setFilesTarget] = useState<IFilesTarget | null>(null);
+  const fileOpen = useSupplementFileOpen();
   const tabId = (key: DeductionTab) => `${tabsId}-tab-${key}`;
   const panelId = (key: DeductionTab) => `${tabsId}-panel-${key}`;
 
   useEffect(() => {
-    onOverlayChange?.(filterOpen || editor !== null);
-  }, [filterOpen, editor, onOverlayChange]);
+    onOverlayChange?.(filterOpen || editor !== null || filesTarget !== null || fileOpen.preview !== null);
+  }, [filterOpen, editor, filesTarget, fileOpen.preview, onOverlayChange]);
+
+  // 📎N — и без права правки, и у удалённого (файлы сохранены, 402); один файл открывается сразу.
+  const { open: openFile } = fileOpen;
+  const staffFileUrl = api.staffEditor.fileUrl;
+  const plannedFileUrl = api.plannedEditor.fileUrl;
+  const kindCell = useCallback((row: KindCellRow, target: IFilesTarget | null): ReactNode => {
+    const button = target && target.files.length > 0 ? (
+      <button
+        type="button"
+        className={fileStyles.cellButton}
+        title="Файлы"
+        aria-label={`Файлы: ${row.full_name}, ${target.files.length}`}
+        onClick={() => {
+          if (target.files.length === 1) openFile(target.docId, target.files[0], target.getUrl);
+          else setFilesTarget(target);
+        }}
+      >
+        <Paperclip size={14} aria-hidden="true" />
+        {target.files.length}
+      </button>
+    ) : null;
+    const comment = row.comment ?? null;
+    const deleted = isDeletedDocument(row);
+    if (!deleted && !comment && !button) return undefined;
+    // Под видом — комментарий (миграция 403), у удалённого ещё «Удалено дата · кто» (402); 📎N не зачёркнут.
+    const body = (
+      <span className={fileStyles.reasonBody}>
+        <span className={fileStyles.reasonText}>{staffDeductionKindLabel(row)}</span>
+        {comment && <span className={fileStyles.reasonComment} title={comment}>{comment}</span>}
+      </span>
+    );
+    if (deleted) return <RegistryDeletedCell row={row} aside={button}>{body}</RegistryDeletedCell>;
+    return <span className={fileStyles.reasonCell}>{body}{button}</span>;
+  }, [openFile]);
+  const monthCellRenderers = useMemo(() => ({
+    kind_name: (row: IDeductionMonthRow) => {
+      const doc = row.planned ?? row.staff;
+      const getUrl = row.planned ? plannedFileUrl : staffFileUrl;
+      return kindCell(row, doc ? { fullName: row.full_name, docId: doc.id, files: row.files, getUrl } : null);
+    },
+  }), [kindCell, plannedFileUrl, staffFileUrl]);
+  const plannedCellRenderers = useMemo(() => ({
+    kind_name: (row: IPlannedDeduction) => kindCell(row, {
+      fullName: row.full_name, docId: row.id, files: row.files ?? [], getUrl: plannedFileUrl,
+    }),
+  }), [kindCell, plannedFileUrl]);
 
   const staff = useQuery({
     queryKey: [...api.staffKey, 'month', months.param],
@@ -219,7 +277,7 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
           groupRows={EMPLOYEE_ROW_GROUP}
           isDeleted={isDeletedDocument}
           rowTone={deletedRowTone}
-          cellRenderers={KIND_CELL_RENDERERS}
+          cellRenderers={monthCellRenderers}
           raisedFilters={raised}
           onFilterOpenChange={setFilterOpen}
         />
@@ -249,11 +307,30 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
           busyKey={busyKey}
           isDeleted={isDeletedDocument}
           rowTone={deletedRowTone}
-          cellRenderers={KIND_CELL_RENDERERS}
+          cellRenderers={plannedCellRenderers}
           raisedFilters={raised}
           onFilterOpenChange={setFilterOpen}
         />
       </div>
+
+      {filesTarget && (
+        <SupplementFilesModal
+          fullName={filesTarget.fullName}
+          files={filesTarget.files}
+          onPreview={file => openFile(filesTarget.docId, file, filesTarget.getUrl)}
+          onDownload={file => fileOpen.download(filesTarget.docId, file, filesTarget.getUrl)}
+          closeOnEscape={!fileOpen.preview}
+          onClose={() => setFilesTarget(null)}
+        />
+      )}
+      {fileOpen.preview && (
+        <FilePreviewModal
+          fileName={fileOpen.preview.fileName}
+          mimeType={fileOpen.preview.mimeType}
+          urlLoader={fileOpen.preview.urlLoader}
+          onClose={fileOpen.closePreview}
+        />
+      )}
 
       {(editor?.mode === 'add-staff' || editor?.mode === 'staff') && (
         <StaffDeductionModal

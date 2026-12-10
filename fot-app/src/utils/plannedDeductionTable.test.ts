@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 import type { IPlannedDeductionMonth, IStaffDeduction } from '../services/staffDeductionService';
 import { formatPayrollMoney } from './payrollFormat';
 import {
+  buildDeductionMonthExport,
   buildDeductionMonthRows,
+  buildPlannedDeductionExport,
   DEDUCTION_MONTH_COLUMNS,
   PLANNED_DEDUCTION_COLUMNS,
   plannedDeductionPeriodLabel,
@@ -57,6 +59,24 @@ describe('«Удержания за месяц»: помесячные и пла
     ]);
     const amount = DEDUCTION_MONTH_COLUMNS.find(column => column.key === 'amount')!;
     expect(rows.map(row => amount.text(row))).toEqual([formatPayrollMoney('5000.00'), formatPayrollMoney('1500.00')]);
+  });
+
+  it('комментарий и файлы (403) — документа строки; в xlsx — «Комментарий» и «Файлы» (числом, нет — «—») перед «Удалено»', () => {
+    const file = { id: 11, file_name: 'акт.pdf', file_size: 10, mime_type: 'application/pdf' };
+    const rows = buildDeductionMonthRows(
+      [{ ...staff(1, 7, 'Каримов Акмал', '2026-11'), comment: 'Акт №5', files: [file, { ...file, id: 12 }] }],
+      [planned(1, 7, 'Каримов Акмал', '2026-11')],
+      () => true,
+    )!;
+    expect(rows.map(row => [row.source, row.comment, row.files.length])).toEqual([['planned', null, 0], ['staff', 'Акт №5', 2]]);
+    const table = buildDeductionMonthExport(rows);
+    const headers = table.columns.map(column => column.label);
+    expect(headers.slice(-3)).toEqual(['Комментарий', 'Файлы', 'Удалено']);
+    expect(table.rows.map(row => row.cells.slice(-3, -1))).toEqual([['—', '—'], ['Акт №5', 2]]);
+
+    const plannedTable = buildPlannedDeductionExport([{ ...planned(5, 7, 'Каримов Акмал', '2026-11'), comment: 'Рассрочка' }]);
+    expect(plannedTable.columns.map(column => column.label).slice(-3)).toEqual(['Комментарий', 'Файлы', 'Удалено']);
+    expect(plannedTable.rows[0].cells.slice(-3, -1)).toEqual(['Рассрочка', '—']);
   });
 
   it('пока не загружено одно из двух — undefined (таблица в загрузке)', () => {

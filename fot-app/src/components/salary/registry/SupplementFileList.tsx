@@ -1,5 +1,5 @@
 import type { FC } from 'react';
-import { X } from 'lucide-react';
+import { Download, Eye, X } from 'lucide-react';
 
 import { formatFileSize } from '../../../utils/attachmentFormat';
 import styles from './SupplementFiles.module.css';
@@ -10,6 +10,10 @@ export interface ISupplementFileListItem {
   size: number;
   /** Передан — имя кнопкой: открыть файл (уже сохранённый). */
   onOpen?: () => void;
+  /** Передан — 👁 «Просмотр» (PDF и картинки). */
+  onPreview?: () => void;
+  /** Передан — ⬇ «Скачать». */
+  onDownload?: () => void;
   /** Передан — ✕ «Убрать файл». */
   onRemove?: () => void;
 }
@@ -19,7 +23,7 @@ interface ISupplementFileListProps {
   disabled?: boolean;
 }
 
-/** Строки файлов разовой доплаты: имя (кнопкой — если файл можно открыть), размер, ✕. */
+/** Строки файлов документа: имя (кнопкой — если файл можно открыть), размер, 👁 и ⬇ (если переданы), ✕. */
 export const SupplementFileList: FC<ISupplementFileListProps> = ({ items, disabled = false }) => (
   <ul className={styles.list}>
     {items.map(item => (
@@ -30,6 +34,28 @@ export const SupplementFileList: FC<ISupplementFileListProps> = ({ items, disabl
           <span className={styles.name}>{item.name}</span>
         )}
         <span className={styles.size}>{formatFileSize(item.size)}</span>
+        {item.onPreview && (
+          <button
+            type="button"
+            className={styles.iconButton}
+            onClick={item.onPreview}
+            title="Просмотр"
+            aria-label={`Просмотр: ${item.name}`}
+          >
+            <Eye size={16} aria-hidden="true" />
+          </button>
+        )}
+        {item.onDownload && (
+          <button
+            type="button"
+            className={styles.iconButton}
+            onClick={item.onDownload}
+            title="Скачать"
+            aria-label={`Скачать: ${item.name}`}
+          >
+            <Download size={16} aria-hidden="true" />
+          </button>
+        )}
         {item.onRemove && (
           <button
             type="button"

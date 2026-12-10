@@ -1,5 +1,13 @@
 import { apiClient } from '../api/client';
 import type { ITableExportSnapshot } from '../utils/tableView';
+import {
+  fetchFileUrl,
+  NO_FILE_CHANGES,
+  sendWithFiles,
+  withRemovedFiles,
+  type FileUrlDisposition,
+  type IDocumentFileChanges,
+} from './documentFilesRequest';
 import { payrollService } from './payrollService';
 import {
   plannedDeductionApi,
@@ -515,13 +523,22 @@ export const payrollRegistryService = {
     list<IDeductionRegistryRow>(`${withMonths('/payroll/staff-deductions', months)}&include_deleted=1`, signal),
 
   /** Вида или подвида уже нет — ApiError 409. */
-  addDeduction: async (employeeId: number, payload: IStaffDeductionPayload): Promise<void> => {
-    await apiClient.post('/payroll/staff-deductions', { employee_id: employeeId, ...payload });
+  addDeduction: async (employeeId: number, payload: IStaffDeductionPayload, files: readonly File[] = []): Promise<void> => {
+    await sendWithFiles('POST', '/payroll/staff-deductions', { employee_id: employeeId, ...payload }, files);
   },
 
-  updateDeduction: async (id: number, payload: IStaffDeductionPayload): Promise<void> => {
-    await apiClient.patch(`/payroll/staff-deductions/${id}`, payload);
+  /** Файлы (миграция 403): новые — тем же запросом, снятые — remove_file_ids. */
+  updateDeduction: async (
+    id: number,
+    payload: IStaffDeductionPayload,
+    files: IDocumentFileChanges = NO_FILE_CHANGES,
+  ): Promise<void> => {
+    await sendWithFiles('PATCH', `/payroll/staff-deductions/${id}`, withRemovedFiles(payload, files.remove), files.add);
   },
+
+  /** Ссылка на файл удержания (миграция 403) — 5 минут. */
+  deductionFileUrl: (id: number, fileId: number, disposition: FileUrlDisposition): Promise<string> =>
+    fetchFileUrl(`/payroll/staff-deductions/${id}/files/${fileId}/url`, disposition),
 
   removeDeduction: async (id: number): Promise<void> => {
     await apiClient.delete(`/payroll/staff-deductions/${id}`);

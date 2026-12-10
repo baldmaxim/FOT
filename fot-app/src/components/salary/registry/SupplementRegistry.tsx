@@ -349,7 +349,8 @@ export const SupplementRegistry: FC<ISupplementRegistryProps> = ({ canEdit, onCl
         <SupplementFilesModal
           fullName={filesRow.full_name}
           files={filesRow.files ?? []}
-          onOpen={file => { if (filesRow.id !== null) openFile(filesRow.id, file); }}
+          onPreview={file => { if (filesRow.id !== null) openFile(filesRow.id, file); }}
+          onDownload={file => { if (filesRow.id !== null) fileOpen.download(filesRow.id, file); }}
           closeOnEscape={!fileOpen.preview}
           onClose={() => setFilesRow(null)}
         />

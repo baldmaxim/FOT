@@ -2,6 +2,7 @@ import { useId, useMemo, useState, type FC } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
 import { ApiError } from '../../../api/client';
+import type { DocumentFileUrl, IDocumentFileChanges } from '../../../services/documentFilesRequest';
 import type {
   IDeductionViolationObject,
   IStaffDeduction,
@@ -21,12 +22,15 @@ import {
   withKeptKind,
   type StaffDeductionField,
 } from '../../../utils/staffDeductionForm';
+import { FilePreviewModal } from '../../documents/FilePreviewModal';
 import { ClearableInput } from '../../ui/ClearableInput';
 import { EmployeeSearchField, type IEmployeeSearchCandidate } from '../../ui/EmployeeSearchField';
 import { RegistryFormModal } from '../../ui/registry/RegistryFormModal';
 import styles from '../../ui/registry/RegistryFormModal.module.css';
+import { DeductionAttachmentFields } from './DeductionAttachmentFields';
 import { DeductionKindFields } from './DeductionKindFields';
 import { DeductionViolationFields } from './DeductionViolationFields';
+import { useDeductionAttachments } from './useDeductionAttachments';
 
 /**
  * Кандидат «Добавить сотрудника»; can_edit false — строка неактивна (нет права на сотрудника); dismissal_date — уволен
@@ -37,8 +41,11 @@ type DeductionCandidate = IEmployeeSearchCandidate & { can_edit?: boolean; dismi
 /** Где правят удержание: кадры или «Зарплата» — те же записи, у каждого раздела свои поиск, права и охват. */
 export interface IStaffDeductionEditorApi {
   searchEmployees: (term: string, signal: AbortSignal) => Promise<DeductionCandidate[]>;
-  add: (employeeId: number, payload: IStaffDeductionPayload) => Promise<unknown>;
-  update: (deductionId: number, payload: IStaffDeductionPayload) => Promise<unknown>;
+  /** Файлы (миграция 403) — тем же запросом, удержание и файлы сохраняются вместе или никак. */
+  add: (employeeId: number, payload: IStaffDeductionPayload, files: readonly File[]) => Promise<unknown>;
+  update: (deductionId: number, payload: IStaffDeductionPayload, files: IDocumentFileChanges) => Promise<unknown>;
+  /** Ссылка на файл удержания — путь раздела. */
+  fileUrl: DocumentFileUrl;
   /** Объекты для «Места» нарушения (миграция 383): ключ запроса раздела и загрузка — у каждого свой путь и право. */
   objects: {
     key: readonly unknown[];
@@ -81,6 +88,7 @@ export const StaffDeductionModal: FC<IStaffDeductionModalProps> = ({ deduction, 
   const [objectId, setObjectId] = useState<string | null>(deduction?.violation_object_id ?? null);
   const [place, setPlace] = useState(deduction?.violation_place ?? '');
   const [violationDate, setViolationDate] = useState(deduction?.violation_date ?? '');
+  const attachments = useDeductionAttachments(deduction, api.fileUrl);
   const [error, setError] = useState<{ field: StaffDeductionField | null; message: string } | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -142,6 +150,7 @@ export const StaffDeductionModal: FC<IStaffDeductionModalProps> = ({ deduction, 
         legacyEmptyAllowed,
         todayIso: moscowTodayIso(),
       },
+      comment: attachments.comment,
     });
     if (!parsed.ok) {
       setError({ field: parsed.field, message: parsed.message });
@@ -150,107 +159,133 @@ export const StaffDeductionModal: FC<IStaffDeductionModalProps> = ({ deduction, 
     setSaving(true);
     setError(null);
     try {
-      if (isEdit) await api.update(deduction.id, parsed.payload);
-      else await api.add(employee!.id, parsed.payload);
+      if (isEdit) await api.update(deduction.id, parsed.payload, attachments.changes);
+      else await api.add(employee!.id, parsed.payload, attachments.newFiles);
       onSaved();
       requestClose();
     } catch (err) {
+      // Снимаемый файл уже сняли в соседнем окне — таблицы перечитываются, ввод остаётся.
+      if (err instanceof ApiError && err.code === 'FILES_STALE') onSaved();
       setError({ field: null, message: err instanceof ApiError && err.message ? err.message : 'Не удалось сохранить' });
       setSaving(false);
     }
   };
 
+  const { preview, closePreview } = attachments.fileOpen;
+
   return (
-    <RegistryFormModal
-      title={isEdit ? 'Удержание' : 'Добавить сотрудника'}
-      onClose={onClose}
-      onSubmit={requestClose => { void handleSubmit(requestClose); }}
-      saving={saving}
-      error={error?.message ?? null}
-      errorId={errorId}
-      raised={raised}
-    >
-      <div className={styles.field}>
-        <span className={styles.label}>Сотрудник</span>
-        {isEdit ? (
-          <div className={styles.fixed}>
-            {/* Одним элементом: во flex-контейнере пробел перед «—» у отдельного span пропал бы. */}
-            <span>
-              {deduction.full_name}
-              {deduction.department && <span className={styles.muted}> — {deduction.department}</span>}
-            </span>
-          </div>
-        ) : (
-          <EmployeeSearchField
-            value={employee}
-            onChange={value => {
-              setEmployee(value);
-              if (value) setMonth(current => monthForDismissed(current, value.dismissal_date));
-              clearError();
-            }}
-            search={api.searchEmployees}
-            isDisabled={isNotEditable}
-            disabled={saving}
-            invalid={error?.field === 'employee'}
-          />
-        )}
-      </div>
+    <>
+      <RegistryFormModal
+        title={isEdit ? 'Удержание' : 'Добавить сотрудника'}
+        onClose={onClose}
+        onSubmit={requestClose => { void handleSubmit(requestClose); }}
+        saving={saving}
+        error={error?.message ?? null}
+        errorId={errorId}
+        raised={raised}
+        closeOnEscape={!preview}
+      >
+        <div className={styles.field}>
+          <span className={styles.label}>Сотрудник</span>
+          {isEdit ? (
+            <div className={styles.fixed}>
+              {/* Одним элементом: во flex-контейнере пробел перед «—» у отдельного span пропал бы. */}
+              <span>
+                {deduction.full_name}
+                {deduction.department && <span className={styles.muted}> — {deduction.department}</span>}
+              </span>
+            </div>
+          ) : (
+            <EmployeeSearchField
+              value={employee}
+              onChange={value => {
+                setEmployee(value);
+                if (value) setMonth(current => monthForDismissed(current, value.dismissal_date));
+                clearError();
+              }}
+              search={api.searchEmployees}
+              isDisabled={isNotEditable}
+              disabled={saving}
+              invalid={error?.field === 'employee'}
+            />
+          )}
+        </div>
 
-      <DeductionKindFields
-        kinds={kindOptions}
-        kindId={kindId}
-        subkindId={subkindId}
-        onChange={changeSelection}
-        disabled={saving}
-        kindInvalid={error?.field === 'kind'}
-        describedBy={error ? errorId : undefined}
-      />
-
-      {requiresPlaceDate && (
-        <DeductionViolationFields
-          objects={objectOptions}
-          objectsError={objectsQuery.isError}
-          objectId={objectId}
-          place={place}
-          date={violationDate}
-          onObjectChange={value => { setObjectId(value); clearError(); }}
-          onPlaceChange={value => { setPlace(value); clearError(); }}
-          onDateChange={value => { setViolationDate(value); clearError(); }}
+        <DeductionKindFields
+          kinds={kindOptions}
+          kindId={kindId}
+          subkindId={subkindId}
+          onChange={changeSelection}
           disabled={saving}
-          invalidField={error?.field ?? null}
+          kindInvalid={error?.field === 'kind'}
           describedBy={error ? errorId : undefined}
         />
-      )}
 
-      <div className={styles.dates}>
-        <label className={styles.field}>
-          <span className={styles.label}>Месяц</span>
-          <select
-            className={styles.select}
-            value={month}
-            onChange={event => { setMonth(event.target.value); clearError(); }}
+        {requiresPlaceDate && (
+          <DeductionViolationFields
+            objects={objectOptions}
+            objectsError={objectsQuery.isError}
+            objectId={objectId}
+            place={place}
+            date={violationDate}
+            onObjectChange={value => { setObjectId(value); clearError(); }}
+            onPlaceChange={value => { setPlace(value); clearError(); }}
+            onDateChange={value => { setViolationDate(value); clearError(); }}
             disabled={saving}
-            aria-invalid={invalid('month')}
-          >
-            {monthOptions.map(option => (
-              <option key={option} value={option}>{formatMonthLabel(option)}</option>
-            ))}
-          </select>
-        </label>
-        <label className={styles.field}>
-          <span className={styles.label}>Сумма, ₽</span>
-          <ClearableInput
-            value={amount}
-            onValueChange={value => { setAmount(value); clearError(); }}
-            inputMode="decimal"
-            autoComplete="off"
-            disabled={saving}
-            aria-invalid={invalid('amount')}
-            aria-describedby={error ? errorId : undefined}
-            clearLabel="Очистить сумму"
+            invalidField={error?.field ?? null}
+            describedBy={error ? errorId : undefined}
           />
-        </label>
-      </div>
-    </RegistryFormModal>
+        )}
+
+        <div className={styles.dates}>
+          <label className={styles.field}>
+            <span className={styles.label}>Месяц</span>
+            <select
+              className={styles.select}
+              value={month}
+              onChange={event => { setMonth(event.target.value); clearError(); }}
+              disabled={saving}
+              aria-invalid={invalid('month')}
+            >
+              {monthOptions.map(option => (
+                <option key={option} value={option}>{formatMonthLabel(option)}</option>
+              ))}
+            </select>
+          </label>
+          <label className={styles.field}>
+            <span className={styles.label}>Сумма, ₽</span>
+            <ClearableInput
+              value={amount}
+              onValueChange={value => { setAmount(value); clearError(); }}
+              inputMode="decimal"
+              autoComplete="off"
+              disabled={saving}
+              aria-invalid={invalid('amount')}
+              aria-describedby={error ? errorId : undefined}
+              clearLabel="Очистить сумму"
+            />
+          </label>
+        </div>
+
+        <DeductionAttachmentFields
+          attachments={attachments}
+          disabled={saving}
+          commentInvalid={error?.field === 'comment'}
+          describedBy={error ? errorId : undefined}
+          onEdit={clearError}
+          onError={message => setError({ field: null, message })}
+        />
+      </RegistryFormModal>
+
+      {/* Соседом формы, не внутри: кнопки просмотра не должны отправлять форму удержания. */}
+      {preview && (
+        <FilePreviewModal
+          fileName={preview.fileName}
+          mimeType={preview.mimeType}
+          urlLoader={preview.urlLoader}
+          onClose={closePreview}
+        />
+      )}
+    </>
   );
 };

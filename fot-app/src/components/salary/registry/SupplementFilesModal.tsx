@@ -4,19 +4,28 @@ import { X } from 'lucide-react';
 import type { IPayrollSupplementFile } from '../../../services/payrollRegistryService';
 import { ModalShell } from '../../ui/ModalShell';
 import formStyles from '../../ui/registry/RegistryFormModal.module.css';
+import { isPreviewableSupplementFile } from '../../../utils/payrollSupplementFiles';
 import { SupplementFileList } from './SupplementFileList';
 
 interface ISupplementFilesModalProps {
   fullName: string;
   files: readonly IPayrollSupplementFile[];
-  onOpen: (file: IPayrollSupplementFile) => void;
+  /** 👁 — у PDF и картинок. */
+  onPreview: (file: IPayrollSupplementFile) => void;
+  /** ⬇ — у всех. */
+  onDownload: (file: IPayrollSupplementFile) => void;
   /** false — поверх открыт просмотр файла: Escape закрывает только его. */
   closeOnEscape: boolean;
   onClose: () => void;
 }
 
-/** Файлы разовой доплаты из таблицы «Доплата за месяц» (если их несколько): только открыть. */
-export const SupplementFilesModal: FC<ISupplementFilesModalProps> = ({ fullName, files, onOpen, closeOnEscape, onClose }) => {
+/**
+ * Файлы документа из таблицы (разовая доплата, удержание — 403): 👁 «Просмотр» у PDF и картинок, ⬇ «Скачать» у всех —
+ * и без права правки, и у удалённого документа.
+ */
+export const SupplementFilesModal: FC<ISupplementFilesModalProps> = ({
+  fullName, files, onPreview, onDownload, closeOnEscape, onClose,
+}) => {
   const titleId = useId();
   return (
     <ModalShell
@@ -40,7 +49,8 @@ export const SupplementFilesModal: FC<ISupplementFilesModalProps> = ({ fullName,
                 key: String(file.id),
                 name: file.file_name,
                 size: file.file_size,
-                onOpen: () => onOpen(file),
+                onPreview: isPreviewableSupplementFile(file.mime_type) ? () => onPreview(file) : undefined,
+                onDownload: () => onDownload(file),
               }))}
             />
           </div>

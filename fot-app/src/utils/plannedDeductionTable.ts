@@ -1,4 +1,5 @@
 import type {
+  IDeductionFile,
   IPlannedDeduction,
   IPlannedDeductionMonth,
   IStaffDeduction,
@@ -94,6 +95,9 @@ export interface IDeductionMonthRow {
   /** Удалено (миграция 402) — строка зачёркнута, в расчёт не входит; действующее — null. */
   deleted_at: string | null;
   deleted_by_name: string | null;
+  /** Комментарий и файлы документа строки (миграция 403; у планового — периода); старый сервер — null и []. */
+  comment: string | null;
+  files: IDeductionFile[];
   staff?: IStaffDeduction;
   planned?: IPlannedDeductionMonth;
 }
@@ -124,6 +128,8 @@ export const buildDeductionMonthRows = <Staff extends IStaffDeduction>(
     amount,
     deleted_at: row.deleted_at ?? null,
     deleted_by_name: row.deleted_by_name ?? null,
+    comment: row.comment ?? null,
+    files: row.files ?? [],
   });
   // Плановые первыми: при равных ФИО, сотруднике и месяце порядок — как в списке. Сумма планового — этого месяца
   // (в последнем — своя, миграция 362), как в расчёте.
@@ -180,11 +186,42 @@ const snapshot = <Row,>(title: string, columns: ReadonlyArray<IRegistryColumn<Ro
     });
   };
 
-/** xlsx — как экран и столбец «Удалено» (миграция 402): у удалённых сумма остаётся числом. */
-export const buildDeductionMonthExport = snapshot('Удержания', [...DEDUCTION_MONTH_COLUMNS, deletedExportColumn<IDeductionMonthRow>()]);
-export const buildPlannedDeductionExport = snapshot(
-  'Плановые удержания', [...PLANNED_DEDUCTION_COLUMNS, deletedExportColumn<IPlannedDeduction>()],
-);
+/** Число файлов удержания (миграция 403); без файлов — null («—»). */
+export const deductionFileCount = (row: { files?: readonly unknown[] }): number | null => {
+  const count = row.files?.length ?? 0;
+  return count > 0 ? count : null;
+};
+
+/** xlsx: комментарий удержания (на экране — под видом), без него — «—». */
+const commentExportColumn = <Row extends { comment?: string | null }>(): IRegistryColumn<Row> => ({
+  key: 'comment', label: 'Комментарий', type: 'text',
+  text: row => orDash(row.comment ?? null), sortValue: row => row.comment ?? null,
+});
+
+/** xlsx: число файлов удержания (на экране — 📎N у вида), без файлов — «—». */
+const filesExportColumn = <Row extends { files?: readonly unknown[] }>(): IRegistryColumn<Row> => ({
+  key: 'files', label: 'Файлы', type: 'int',
+  text: row => String(deductionFileCount(row) ?? '—'),
+  sortValue: deductionFileCount,
+  exportValue: deductionFileCount,
+});
+
+/**
+ * xlsx — как экран, плюс «Комментарий» и «Файлы» (миграция 403; на экране — в ячейке вида) и «Удалено» (миграция
+ * 402): у удалённых сумма остаётся числом.
+ */
+export const buildDeductionMonthExport = snapshot('Удержания', [
+  ...DEDUCTION_MONTH_COLUMNS,
+  commentExportColumn<IDeductionMonthRow>(),
+  filesExportColumn<IDeductionMonthRow>(),
+  deletedExportColumn<IDeductionMonthRow>(),
+]);
+export const buildPlannedDeductionExport = snapshot('Плановые удержания', [
+  ...PLANNED_DEDUCTION_COLUMNS,
+  commentExportColumn<IPlannedDeduction>(),
+  filesExportColumn<IPlannedDeduction>(),
+  deletedExportColumn<IPlannedDeduction>(),
+]);
 
 /**
  * Что сделает «Убрать» (то же правило — на сервере, plannedDeductionRemovalAction): начинается с текущего месяца или

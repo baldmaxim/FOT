@@ -10,8 +10,9 @@ import type {
 import { shiftMonth } from './moscowDate';
 import { rateAmountInputValue } from './payrollDictionary';
 import { parsePositiveAmount } from './payrollRegistryForms';
+import { parsePlannedComment } from './plannedSupplementComment';
 
-export type StaffDeductionField = 'employee' | 'kind' | 'object' | 'place' | 'date' | 'month' | 'amount';
+export type StaffDeductionField = 'employee' | 'kind' | 'object' | 'place' | 'date' | 'month' | 'amount' | 'comment';
 
 export type StaffDeductionParse =
   | { ok: true; payload: IStaffDeductionPayload }
@@ -70,6 +71,8 @@ export const parseStaffDeduction = (draft: {
   month: string;
   amount: string;
   violation: IViolationDraft;
+  /** Поле «Комментарий» (миграция 403); нет — ключа в теле нет. */
+  comment?: string;
 }): StaffDeductionParse => {
   if (!draft.selected) return { ok: false, field: 'employee', message: 'Выберите сотрудника' };
   if (draft.kindId === null) return { ok: false, field: 'kind', message: 'Выберите вид удержания' };
@@ -78,10 +81,13 @@ export const parseStaffDeduction = (draft: {
   if (!MONTH_PATTERN.test(draft.month)) return { ok: false, field: 'month', message: 'Укажите месяц' };
   const amount = parsePositiveAmount(draft.amount);
   if ('error' in amount) return { ok: false, field: 'amount', message: amount.error };
+  const comment = draft.comment === undefined ? undefined : parsePlannedComment(draft.comment);
+  if (comment && 'error' in comment) return { ok: false, field: 'comment', message: comment.error };
   return {
     ok: true,
     payload: {
       kind_id: draft.kindId, subkind_id: draft.subkindId, month: draft.month, amount: amount.amount, ...violation.value,
+      ...(comment ? { comment: comment.comment } : {}),
     },
   };
 };
@@ -200,7 +206,8 @@ export const plannedLastMonthAllowed = (monthFrom: string, monthTo: string): boo
   plannedLastMonthPeriodError(monthFrom, monthTo) === null
 );
 
-export type PlannedDeductionField = 'employee' | 'kind' | 'month_from' | 'month_to' | 'amount' | 'last_month_amount';
+export type PlannedDeductionField =
+  | 'employee' | 'kind' | 'month_from' | 'month_to' | 'amount' | 'last_month_amount' | 'comment';
 
 export type PlannedDeductionParse =
   | { ok: true; payload: IPlannedDeductionPayload }
@@ -220,6 +227,8 @@ export const parsePlannedDeduction = (draft: {
   monthTo: string;
   lastMonth?: boolean;
   lastMonthAmount?: string;
+  /** Поле «Комментарий» (миграция 403); нет — ключа в теле нет. */
+  comment?: string;
 }): PlannedDeductionParse => {
   if (!draft.selected) return { ok: false, field: 'employee', message: 'Выберите сотрудника' };
   if (draft.kindId === null) return { ok: false, field: 'kind', message: 'Выберите вид удержания' };
@@ -246,6 +255,8 @@ export const parsePlannedDeduction = (draft: {
     }
     lastMonthAmount = parsed.amount;
   }
+  const comment = draft.comment === undefined ? undefined : parsePlannedComment(draft.comment);
+  if (comment && 'error' in comment) return { ok: false, field: 'comment', message: comment.error };
   return {
     ok: true,
     payload: {
@@ -255,6 +266,7 @@ export const parsePlannedDeduction = (draft: {
       month_from: draft.monthFrom,
       month_to: draft.monthTo === '' ? null : draft.monthTo,
       last_month_amount: lastMonthAmount,
+      ...(comment ? { comment: comment.comment } : {}),
     },
   };
 };

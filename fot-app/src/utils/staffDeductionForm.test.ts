@@ -26,6 +26,14 @@ describe('parseStaffDeduction', () => {
     });
   });
 
+  it('комментарий (403): пробелы по краям срезаются, пусто — null (снять), длиннее 500 — ошибка поля; нет поля — ключа нет', () => {
+    expect(parseStaffDeduction({ ...draft, comment: '  Акт №5 ' })).toMatchObject({ ok: true, payload: { comment: 'Акт №5' } });
+    expect(parseStaffDeduction({ ...draft, comment: '   ' })).toMatchObject({ ok: true, payload: { comment: null } });
+    expect(parseStaffDeduction({ ...draft, comment: 'я'.repeat(501) })).toMatchObject({ ok: false, field: 'comment' });
+    const parsed = parseStaffDeduction(draft);
+    expect(parsed.ok && 'comment' in parsed.payload).toBe(false);
+  });
+
   it('подвид уходит в запрос', () => {
     expect(parseStaffDeduction({ ...draft, subkindId: 9 })).toMatchObject({ ok: true, payload: { kind_id: 3, subkind_id: 9 } });
   });

@@ -27,6 +27,10 @@ describe('окно планового удержания', () => {
       },
     });
     expect(parsePlannedDeduction({ ...draft, monthTo: '' })).toMatchObject({ ok: true, payload: { month_to: null } });
+    // Комментарий (403): как у разового удержания и доплат.
+    expect(parsePlannedDeduction({ ...draft, comment: ' Рассрочка ' })).toMatchObject({ ok: true, payload: { comment: 'Рассрочка' } });
+    expect(parsePlannedDeduction({ ...draft, comment: '' })).toMatchObject({ ok: true, payload: { comment: null } });
+    expect(parsePlannedDeduction({ ...draft, comment: 'я'.repeat(501) })).toMatchObject({ ok: false, field: 'comment' });
     expect(parsePlannedDeduction({ ...draft, monthTo: '2026-10' })).toMatchObject({ ok: false, field: 'month_to' });
     expect(parsePlannedDeduction({ ...draft, kindId: null })).toMatchObject({ ok: false, field: 'kind' });
     expect(parsePlannedDeduction({ ...draft, selected: false })).toMatchObject({ ok: false, field: 'employee' });

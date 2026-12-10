@@ -1,6 +1,22 @@
 import { apiClient } from '../api/client';
 import type { ITableExportSnapshot } from '../utils/tableView';
+import {
+  fetchFileUrl,
+  NO_FILE_CHANGES,
+  sendWithFiles,
+  withRemovedFiles,
+  type FileUrlDisposition,
+  type IDocumentFileChanges,
+} from './documentFilesRequest';
 import type { IDormitoryCandidate } from './dormitoryService';
+
+/** Файл удержания (миграция 403): ссылку на него выдаёт fileUrl раздела по клику. */
+export interface IDeductionFile {
+  id: number;
+  file_name: string;
+  file_size: number;
+  mime_type: string;
+}
 
 /**
  * Удержание сотрудника (миграции 318, 321): вид, подвид (необязателен), месяц удержания, сумма. Те же записи ведут
@@ -31,6 +47,9 @@ export interface IStaffDeduction {
   /** Удалено (миграция 402): ISO-время, строка — только для истории. Действующее и старый сервер — null / нет поля. */
   deleted_at?: string | null;
   deleted_by_name?: string | null;
+  /** Комментарий и файлы (миграция 403); старый сервер полей не присылает. */
+  comment?: string | null;
+  files?: IDeductionFile[];
 }
 
 export interface IStaffDeductionPayload {
@@ -45,6 +64,8 @@ export interface IStaffDeductionPayload {
   violation_place: string | null;
   /** YYYY-MM-DD. */
   violation_date: string | null;
+  /** Комментарий (миграция 403): null — снять; нет ключа — сервер оставит прежний. */
+  comment?: string | null;
 }
 
 /** Объект для «Места» нарушения (skud_objects). */
@@ -83,6 +104,9 @@ export interface IPlannedDeduction {
   /** Удалено (миграция 402): ISO-время, строка — только для истории. Действующее и старый сервер — null / нет поля. */
   deleted_at?: string | null;
   deleted_by_name?: string | null;
+  /** Комментарий и файлы (миграция 403); старый сервер полей не присылает. */
+  comment?: string | null;
+  files?: IDeductionFile[];
 }
 
 /** Плановое удержание в одном месяце — строка «Удержаний за месяц» (та же развёртка, что в расчёте). */
@@ -103,6 +127,8 @@ export interface IPlannedDeductionPayload {
   month_to: string | null;
   /** Сумма в последнем месяце; null — как в остальных. */
   last_month_amount: number | null;
+  /** Комментарий (миграция 403): null — снять; нет ключа — сервер оставит прежний. */
+  comment?: string | null;
 }
 
 /** Что сделал «Убрать»: закрыл период месяцем перед текущим или удалил строку. */
@@ -175,14 +201,25 @@ export const plannedDeductionApi = (base: string) => ({
     (await apiClient.get<IApiResponse<IPlannedDeductionMonth[]>>(withMonths(`${base}/by-month`, months), { signal })).data,
 
   /** Пересечение того же вида и подвида — ApiError 409 PLANNED_DEDUCTION_EXISTS. */
-  add: async (employeeId: number, payload: IPlannedDeductionPayload): Promise<void> => {
-    await apiClient.post(base, { employee_id: employeeId, ...payload });
+  add: async (employeeId: number, payload: IPlannedDeductionPayload, files: readonly File[] = []): Promise<void> => {
+    await sendWithFiles('POST', base, { employee_id: employeeId, ...payload }, files);
   },
 
   /** Строку уже изменили — ApiError 409 PLANNED_DEDUCTION_STALE. */
-  update: async (row: Pick<IPlannedDeduction, 'id' | 'updated_at'>, payload: IPlannedDeductionPayload): Promise<void> => {
-    await apiClient.patch(`${base}/${row.id}`, { ...payload, expected_updated_at: row.updated_at });
+  update: async (
+    row: Pick<IPlannedDeduction, 'id' | 'updated_at'>,
+    payload: IPlannedDeductionPayload,
+    files: IDocumentFileChanges = NO_FILE_CHANGES,
+  ): Promise<void> => {
+    await sendWithFiles(
+      'PATCH', `${base}/${row.id}`,
+      withRemovedFiles({ ...payload, expected_updated_at: row.updated_at }, files.remove), files.add,
+    );
   },
+
+  /** Ссылка на файл планового удержания (миграция 403), в т.ч. удалённого — 5 минут. */
+  fileUrl: (plannedId: number, fileId: number, disposition: FileUrlDisposition): Promise<string> =>
+    fetchFileUrl(`${base}/${plannedId}/files/${fileId}/url`, disposition),
 
   /** «Убрать»: идущее закрывается месяцем перед текущим, остальное удаляется; уже изменили — 409. */
   remove: async (row: Pick<IPlannedDeduction, 'id' | 'updated_at'>): Promise<PlannedDeductionRemoval> => {
@@ -216,15 +253,29 @@ export const staffDeductionService = {
     return res.data;
   },
 
-  add: async (employeeId: number, payload: IStaffDeductionPayload): Promise<IStaffDeduction> => {
-    const res = await apiClient.post<IApiResponse<IStaffDeduction>>('/staff-deductions', { employee_id: employeeId, ...payload });
+  /** С файлами (миграция 403) — одним multipart-запросом: удержание и файлы сохраняются вместе или никак. */
+  add: async (employeeId: number, payload: IStaffDeductionPayload, files: readonly File[] = []): Promise<IStaffDeduction> => {
+    const res = await sendWithFiles<IApiResponse<IStaffDeduction>>(
+      'POST', '/staff-deductions', { employee_id: employeeId, ...payload }, files,
+    );
     return res.data;
   },
 
-  update: async (deductionId: number, payload: IStaffDeductionPayload): Promise<IStaffDeduction> => {
-    const res = await apiClient.patch<IApiResponse<IStaffDeduction>>(`/staff-deductions/${deductionId}`, payload);
+  /** Снимаемого файла уже нет — ApiError 409 FILES_STALE; стало бы больше 10 файлов — 400 SUPPLEMENT_FILES_LIMIT. */
+  update: async (
+    deductionId: number,
+    payload: IStaffDeductionPayload,
+    files: IDocumentFileChanges = NO_FILE_CHANGES,
+  ): Promise<IStaffDeduction> => {
+    const res = await sendWithFiles<IApiResponse<IStaffDeduction>>(
+      'PATCH', `/staff-deductions/${deductionId}`, withRemovedFiles(payload, files.remove), files.add,
+    );
     return res.data;
   },
+
+  /** Ссылка на файл удержания (миграция 403), в т.ч. удалённого — 5 минут. */
+  fileUrl: (deductionId: number, fileId: number, disposition: FileUrlDisposition): Promise<string> =>
+    fetchFileUrl(`/staff-deductions/${deductionId}/files/${fileId}/url`, disposition),
 
   remove: async (deductionId: number): Promise<void> => {
     await apiClient.delete<IApiResponse<IStaffDeduction>>(`/staff-deductions/${deductionId}`);

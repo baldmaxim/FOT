@@ -76,6 +76,26 @@
   transition: color 0.15s ease-out, background-color 0.15s ease-out;
 }
 .remove:hover:not(:disabled) { background: var(--surface-hover); color: var(--error); }
+
+/* 👁 «Просмотр» и ⬇ «Скачать» в окне «Файлы» (как у файлов шаблонов графиков): тап-цель 44px. */
+.iconButton {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 0.15s ease-out, background-color 0.15s ease-out;
+}
+.iconButton:hover { background: var(--surface-hover); color: var(--primary); }
+.iconButton:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .remove:disabled { opacity: 0.5; cursor: default; }
 .remove:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
@@ -200,10 +220,11 @@
   .item { min-height: 36px; }
   .nameButton { min-height: 36px; }
   .remove { width: 32px; height: 32px; }
+  .iconButton { width: 32px; height: 32px; }
   .attach { min-height: 36px; }
   .cellButton { min-width: 28px; height: 28px; padding: 0 6px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .remove, .attach, .cellButton { transition: none; }
+  .remove, .attach, .cellButton, .iconButton { transition: none; }
 }
