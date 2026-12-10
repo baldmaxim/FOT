@@ -21,7 +21,7 @@ import { parsePayrollEmployeeIdParam } from './payroll-dictionary.helpers.js';
 import { createPlannedDeductionBatchHandler } from './planned-deduction-batch.handlers.js';
 import { createPlannedDeductionHandlers } from './planned-deduction-handlers.js';
 
-const handlers = createPlannedDeductionHandlers({
+const { canSee, ...handlers } = createPlannedDeductionHandlers({
   source: 'deduction_registry',
   scope: async req => ({ kind: 'payroll', ...(await resolvePayrollStaffScope(req)) }),
   canWrite: canWritePayrollRegistryEmployee,
@@ -64,7 +64,10 @@ const listChanges = async (req: AuthenticatedRequest, res: Response): Promise<vo
 
 /** Окно на нескольких (миграция 405): право на каждого — то же, что у одиночного. */
 const addBatch = createPlannedDeductionBatchHandler({
-  source: 'deduction_registry', canWrite: canWritePayrollRegistryEmployee, logPrefix: 'payrollPlannedDeductions',
+  source: 'deduction_registry',
+  canWrite: canWritePayrollRegistryEmployee,
+  canSee,
+  logPrefix: 'payrollPlannedDeductions',
 });
 
 export const payrollPlannedDeductionsController = { ...handlers, addBatch, listByEmployee, listChanges };

@@ -144,3 +144,81 @@ export const unreferencedDeductionKeys = async (keys: readonly string[]): Promis
   )).map(row => row.r2_key));
   return keys.filter(key => !held.has(key));
 };
+
+/**
+ * «Копировать» (этап 4): файлы исходного удержания того же вида документа, переносимые в новые — строки на те же
+ * объекты R2, без копирования байтов.
+ */
+export interface IDeductionCopyFiles {
+  doc: DeductionDocKind;
+  sourceId: number;
+  /** По порядку прикрепления у исходного; id — строки исходного (для повторной проверки под блокировкой). */
+  files: Array<INewOneTimeSupplementFile & { id: number }>;
+}
+
+/**
+ * Исходное удержание и его файлы fileIds (удалённое пометкой — тоже: «Копировать» есть и у зачёркнутых). Документа
+ * нет — 'missing'; хоть одного файла у него уже нет — copy: null (сотрудник — для проверки права до ответа).
+ */
+export const getDeductionCopySource = async (
+  doc: DeductionDocKind,
+  sourceId: number,
+  fileIds: readonly number[],
+): Promise<{ employeeId: number; copy: IDeductionCopyFiles | null } | 'missing'> => {
+  const { table, fk, doc: docTable } = FILE_TABLES[doc];
+  const source = await queryOne<{ employee_id: number }>(`SELECT employee_id FROM ${docTable} WHERE id = $1`, [sourceId]);
+  if (!source) return 'missing';
+  const ids = [...new Set(fileIds)];
+  const rows = ids.length === 0 ? [] : await query<{
+    id: number; r2_key: string; file_name: string; file_size: number; mime_type: string;
+  }>(
+    `SELECT id, r2_key, file_name, file_size, mime_type FROM ${table} WHERE ${fk} = $1 AND id = ANY($2::int[]) ORDER BY id`,
+    [sourceId, ids],
+  );
+  if (rows.length !== ids.length) return { employeeId: source.employee_id, copy: null };
+  return {
+    employeeId: source.employee_id,
+    copy: {
+      doc,
+      sourceId,
+      files: rows.map(row => ({
+        id: row.id, r2Key: row.r2_key, fileName: row.file_name, fileSize: row.file_size, mimeType: row.mime_type,
+      })),
+    },
+  };
+};
+
+/** Файл исходного удержания сняли, пока шло сохранение копии: ничего не записано. */
+export class DeductionCopyStaleError extends Error {
+  constructor() {
+    super('Файл исходного удержания уже снят');
+    this.name = 'DeductionCopyStaleError';
+  }
+}
+
+/**
+ * Внутри транзакции записи копии: блокировка ключей переносимых файлов (та же, что у снятия) и повторная проверка, что
+ * они всё ещё у исходного удержания. Сняли раньше — DeductionCopyStaleError (транзакция откатывается): иначе снятие
+ * сочло бы объект ничьим и удалило его из R2 из-под новой строки. Снятие после — увидит новую строку и объект оставит.
+ */
+export const lockDeductionCopyFiles = async (client: PoolClient, copy: IDeductionCopyFiles | null): Promise<void> => {
+  if (!copy || copy.files.length === 0) return;
+  const { table, fk } = FILE_TABLES[copy.doc];
+  await lockKeys(client, copy.files.map(file => file.r2Key));
+  const held = (await client.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM ${table} WHERE ${fk} = $1 AND id = ANY($2::int[]) AND r2_key = ANY($3::text[])`,
+    [copy.sourceId, copy.files.map(file => file.id), copy.files.map(file => file.r2Key)],
+  )).rows[0]?.n ?? 0;
+  if (held !== copy.files.length) throw new DeductionCopyStaleError();
+};
+
+/** Файлы для строк нового удержания: переносимые (первыми, по порядку исходного), затем загруженные. */
+export const copiedThenUploaded = (
+  copy: IDeductionCopyFiles | null,
+  uploaded: readonly INewOneTimeSupplementFile[],
+): INewOneTimeSupplementFile[] => [
+  ...(copy?.files ?? []).map(file => ({
+    r2Key: file.r2Key, fileName: file.fileName, fileSize: file.fileSize, mimeType: file.mimeType,
+  })),
+  ...uploaded,
+];

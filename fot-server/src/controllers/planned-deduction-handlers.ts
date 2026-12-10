@@ -254,14 +254,17 @@ export const createPlannedDeductionHandlers = (access: IPlannedDeductionAccess) 
   };
 
   /**
-   * GET …/:id/files/:fileId/url — ссылка на файл планового удержания (403): сотрудник в охвате списка раздела (кадры —
-   * список кадров, «Зарплата» — штат зарплаты), правка не нужна.
+   * Виден ли плановый сотрудника в списке раздела (кадры — список кадров, «Зарплата» — штат зарплаты), правка не
+   * нужна: ссылка на файл и файлы исходного при «Копировать».
    */
-  const fileUrl = deductionFileUrlHandler('planned', async (req, employeeId) => {
+  const canSee = async (req: AuthenticatedRequest, employeeId: number): Promise<boolean> => {
     const scope = await access.scope(req);
     if (scope.kind === 'employees') return scope.employeeIds === null || scope.employeeIds.includes(employeeId);
     return isPayrollStaffEmployee(employeeId, scope);
-  });
+  };
+
+  /** GET …/:id/files/:fileId/url — ссылка на файл планового удержания (403), по праву видеть его. */
+  const fileUrl = deductionFileUrlHandler('planned', canSee);
 
   /**
    * DELETE /:id { expected_updated_at } — «Убрать»: идущее закрывается месяцем перед текущим (прошлые месяцы
@@ -307,5 +310,5 @@ export const createPlannedDeductionHandlers = (access: IPlannedDeductionAccess) 
     }
   };
 
-  return { list, listByMonth, add, update, remove, fileUrl };
+  return { list, listByMonth, add, update, remove, fileUrl, canSee };
 };

@@ -57,7 +57,12 @@ import {
 import { loadSummaryExtras } from './payroll-summary-calc.service.js';
 import { deductionKindItem, mergeSummaryMonth } from './payroll-summary-calc.rules.js';
 import { addDeduction, deleteDeduction, getDeduction, updateDeduction } from '../staff-deductions.service.js';
-import { getDeductionFile } from './payroll-deduction-files.js';
+import {
+  DeductionCopyStaleError,
+  detachDeductionFiles,
+  getDeductionCopySource,
+  getDeductionFile,
+} from './payroll-deduction-files.js';
 import { addStaffDeductionBatch } from '../staff-deduction-batch.service.js';
 import { addPlannedDeductionBatch } from './payroll-planned-deduction-batch.service.js';
 import { monthDeductionsDatedSql, monthDeductionsSql } from './payroll-month-deductions.sql.js';
@@ -738,5 +743,98 @@ describe.skipIf(!PG_URL)('плановые удержания на PostgreSQL', 
     expect(of(21, '2026-11')).toEqual([{ kind: 'Пакет 405', amount: '1300.00' }]);
     expect(of(22, '2026-11')).toEqual([{ kind: 'Пакет 405', amount: '2450.55' }]);
     expect(of(22, '2027-01')).toEqual([{ kind: 'Пакет 405', amount: '100.00' }]);
+  });
+
+  it('«Копировать»: файлы исходного — те же объекты R2; снятые до или во время копии — отказ без записи', async () => {
+    await run(`INSERT INTO employees (id, full_name, org_department_id, employment_status, hire_date) VALUES
+      (31, 'Копиров Первый', '${D1}', 'active', '2025-01-01'), (32, 'Копиров Второй', '${D1}', 'active', '2025-01-01')`);
+    await run(`INSERT INTO payroll_deduction_kinds (name) VALUES ('Копия этап 4') ON CONFLICT DO NOTHING`);
+    const kind = await kindId('Копия этап 4');
+    const file = (r2Key: string, fileName: string) => ({ r2Key, fileName, fileSize: 512, mimeType: 'application/pdf' });
+    const op = (n: number) => `00000000-0000-4000-8000-${String(400 + n).padStart(12, '0')}`;
+    const HASH = 'c'.repeat(64);
+    const count = async (sql: string, params: unknown[] = []) => Number((await run(sql, params)).rows[0].n);
+    const keyRefs = (key: string) => count(`SELECT count(*)::int AS n FROM staff_deduction_files WHERE r2_key = $1`, [key]);
+    const fields = { kind_id: kind, subkind_id: null, month: '2026-11', comment: 'Копия' };
+
+    // Исходное у 31: два файла; удалено пометкой — копировать всё равно можно.
+    const source = await addDeduction(31, { ...fields, amount: 500 }, {
+      files: [file('payroll-deductions/copy-a.pdf', 'а.pdf'), file('payroll-deductions/copy-b.pdf', 'б.pdf')],
+    });
+    if (typeof source === 'string') throw new Error(source);
+    await deleteDeduction(source.id, DELETER);
+    const [fileA, fileB] = source.files;
+
+    // Источник: файлы только его, по порядку прикрепления; чужой id файла — copy: null; нет документа — missing.
+    expect(await getDeductionCopySource('staff', 999999, [fileA.id])).toBe('missing');
+    expect(await getDeductionCopySource('staff', source.id, [fileA.id, 999999])).toEqual({ employeeId: 31, copy: null });
+    const resolved = await getDeductionCopySource('staff', source.id, [fileB.id, fileA.id]);
+    if (resolved === 'missing' || !resolved.copy) throw new Error('источник');
+    expect(resolved.copy.files.map(item => item.fileName)).toEqual(['а.pdf', 'б.pdf']);
+
+    // Копия двоим + свой новый файл: сначала файлы исходного (те же ключи), затем новый.
+    const copied = await addStaffDeductionBatch({
+      operationId: op(1), requestHash: HASH, fields, files: [file('payroll-deductions/copy-new.pdf', 'новый.pdf')],
+      items: [{ employeeId: 32, amount: 700 }, { employeeId: 31, amount: 500 }], copied: resolved.copy,
+    });
+    if (typeof copied === 'string' || copied.status !== 'created') throw new Error(JSON.stringify(copied));
+    expect(copied.rows.map(row => row.files.map(item => item.file_name))).toEqual([
+      ['а.pdf', 'б.pdf', 'новый.pdf'], ['а.pdf', 'б.pdf', 'новый.pdf'],
+    ]);
+    expect([await keyRefs('payroll-deductions/copy-a.pdf'), await keyRefs('payroll-deductions/copy-new.pdf')]).toEqual([3, 2]);
+
+    // Снятие у исходного после копии — объект держат копии, из R2 не удалять.
+    const client = await pg.pool!.connect();
+    try {
+      await client.query('BEGIN');
+      expect((await detachDeductionFiles(client, 'staff', source.id, [fileA.id])).orphanKeys).toEqual([]);
+      await client.query('COMMIT');
+    } finally {
+      client.release();
+    }
+
+    // Файл сняли до записи копии (окно открыто давно) — отказ, ни строк, ни операции.
+    await expect(addStaffDeductionBatch({
+      operationId: op(2), requestHash: HASH, fields, files: [], items: [{ employeeId: 32, amount: 1 }], copied: resolved.copy,
+    })).rejects.toBeInstanceOf(DeductionCopyStaleError);
+    expect(await count(`SELECT count(*)::int AS n FROM payroll_document_operations WHERE operation_id = $1`, [op(2)])).toBe(0);
+
+    // Гонка: снятие держит блокировку ключа и ещё не закоммичено — копия ждёт, затем видит, что файла нет, и не пишет:
+    // иначе снятие сочло бы объект ничьим и удалило его из-под новой строки.
+    const onlyB = await getDeductionCopySource('staff', source.id, [fileB.id]);
+    if (onlyB === 'missing' || !onlyB.copy) throw new Error('источник');
+    const detacher = await pg.pool!.connect();
+    try {
+      await detacher.query('BEGIN');
+      const detached = await detachDeductionFiles(detacher, 'staff', source.id, [fileB.id]);
+      expect(detached.orphanKeys).toEqual([]);
+      const pending = addStaffDeductionBatch({
+        operationId: op(3), requestHash: HASH, fields, files: [], items: [{ employeeId: 32, amount: 2 }], copied: onlyB.copy,
+      });
+      await new Promise(resolve => setTimeout(resolve, 300));
+      await detacher.query('COMMIT');
+      await expect(pending).rejects.toBeInstanceOf(DeductionCopyStaleError);
+    } finally {
+      detacher.release();
+    }
+    expect(await count(`SELECT count(*)::int AS n FROM staff_deductions WHERE operation_id = $1`, [op(3)])).toBe(0);
+    expect(await keyRefs('payroll-deductions/copy-b.pdf')).toBe(2);
+
+    // Плановое: копия файлов планового — та же схема (общий ключ, по порядку исходного).
+    const plannedSource = added(await addPlannedDeduction(31, input({
+      kind_id: kind, amount: 100, month_from: '2027-03', month_to: '2027-04',
+    }), AUTHOR, { files: [file('payroll-deductions/plan-copy.pdf', 'график.pdf')] }));
+    const plannedResolved = await getDeductionCopySource('planned', plannedSource.id, [plannedSource.files[0].id]);
+    if (plannedResolved === 'missing' || !plannedResolved.copy) throw new Error('источник');
+    const plannedCopy = await addPlannedDeductionBatch({
+      operationId: op(4), requestHash: HASH, actorId: AUTHOR, files: [], copied: plannedResolved.copy,
+      fields: { kind_id: kind, subkind_id: null, month_from: '2027-03', month_to: '2027-04', last_month_amount: null, comment: null },
+      items: [{ employeeId: 32, amount: 100 }],
+      overlapMessage: existing => `пересечение ${existing.id}`,
+    });
+    if (typeof plannedCopy === 'string' || plannedCopy.status !== 'created') throw new Error(JSON.stringify(plannedCopy));
+    expect(plannedCopy.rows[0].files.map(item => item.file_name)).toEqual(['график.pdf']);
+    expect(await count(`SELECT count(*)::int AS n FROM payroll_planned_deduction_files WHERE r2_key = 'payroll-deductions/plan-copy.pdf'`))
+      .toBe(2);
   });
 });

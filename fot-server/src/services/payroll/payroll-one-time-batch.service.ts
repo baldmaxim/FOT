@@ -46,11 +46,13 @@ export const sha256Hex = (data: Buffer | string): string => createHash('sha256')
 
 /**
  * Отпечаток содержимого сохранения: сотрудники по id с суммой в копейках, месяц, основание, комментарий, файлы по
- * порядку. Порядок выбора сотрудников не важен; копейки — целые (сумма уже не длиннее двух знаков).
+ * порядку. Порядок выбора сотрудников не важен; копейки — целые (сумма уже не длиннее двух знаков). copy — файлы
+ * исходной доплаты при «Копировать» (этап 4): в отпечатке только когда есть, прежние отпечатки не меняются.
  */
 export const oneTimeBatchRequestHash = (
   fields: IOneTimeBatchFields,
   files: readonly IOneTimeBatchFileFingerprint[],
+  copy: { sourceId: number; fileIds: readonly number[] } | null = null,
 ): string => sha256Hex(JSON.stringify({
   month: fields.month,
   reason: fields.reason,
@@ -59,6 +61,7 @@ export const oneTimeBatchRequestHash = (
     .sort((a, b) => a.employeeId - b.employeeId)
     .map(item => [item.employeeId, Math.round(item.amount * 100)]),
   files: files.map(file => [file.fileName, file.fileSize, file.sha256]),
+  ...(copy ? { copy_from_id: copy.sourceId, copy_file_ids: copy.fileIds } : {}),
 }));
 
 /** Сохранённая операция: отпечаток и её доплаты сейчас (часть могли с тех пор поправить или удалить). */

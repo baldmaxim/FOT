@@ -15,10 +15,12 @@ const oneTimeScope = vi.hoisted(() => ({
 }));
 vi.mock('../services/payroll/payroll-one-time-scope.service.js', () => oneTimeScope);
 
+const supplements = vi.hoisted(() => ({ getOneTimeSupplementCopySource: vi.fn() }));
 vi.mock('../services/payroll/payroll-supplements.service.js', () => ({
   ONE_TIME_SELECT: 'SELECT',
   ONE_TIME_SUPPLEMENT_FILES_MAX: 10,
   insertOneTimeFiles: vi.fn(),
+  ...supplements,
 }));
 
 const batch = vi.hoisted(() => ({ addOneTimeSupplementBatch: vi.fn(), findOneTimeOperation: vi.fn() }));
@@ -286,6 +288,66 @@ describe('сбои', () => {
   });
 });
 
+describe('«Копировать» (этап 4)', () => {
+  const SOURCE_FILE = { r2Key: 'payroll-supplements/9/src.jpg', fileName: 'Фото.jpg', fileSize: 30, mimeType: 'image/jpeg' };
+  const COPY_BODY = { ...BODY, items: BODY.items.slice(0, 2), copy_from_id: 900, copy_file_ids: [5] };
+
+  it('файл исходной — каждой новой доплате своя копия (первым), затем новый; в аудите — откуда копия', async () => {
+    supplements.getOneTimeSupplementCopySource.mockResolvedValue({ employeeId: 9, files: [SOURCE_FILE] });
+    oneTimeScope.isOneTimeStaffEmployee.mockResolvedValue(true);
+    const res = makeRes();
+    await c.addOneTimeBatch(multipart(COPY_BODY, [PDF()]), res);
+    expect(res.statusCode).toBe(200);
+    expect(supplements.getOneTimeSupplementCopySource).toHaveBeenCalledWith(900, [5]);
+    expect(oneTimeScope.isOneTimeStaffEmployee).toHaveBeenCalledWith(expect.anything(), 9);
+    const copies = r2.copyObject.mock.calls.map(call => call.slice(0, 2));
+    expect(copies.filter(([from]) => from === SOURCE_FILE.r2Key).map(([, to]) => to).sort())
+      .toEqual(['payroll-supplements/42/k1.jpg', 'payroll-supplements/43/k2.jpg']);
+    const input = batch.addOneTimeSupplementBatch.mock.calls[0][0];
+    expect([...input.filesByEmployee.entries()].map(([id, files]: [number, Array<{ fileName: string }>]) => (
+      [id, files.map(file => file.fileName)]
+    ))).toEqual([[42, ['Фото.jpg', 'Приказ.pdf']], [43, ['Фото.jpg', 'Приказ.pdf']]]);
+    expect(audit.logFromRequestWithClient).toHaveBeenCalledWith('tx', expect.anything(), 'user-1',
+      'PAYROLL_ONE_TIME_SUPPLEMENT_ADDED', expect.objectContaining({ details: expect.objectContaining({ copied_from_id: 900 }) }));
+  });
+
+  it('исходная не видна или нет — 404; файл уже снят — 409; в R2 ничего', async () => {
+    supplements.getOneTimeSupplementCopySource.mockResolvedValueOnce({ employeeId: 9, files: [SOURCE_FILE] });
+    oneTimeScope.isOneTimeStaffEmployee.mockResolvedValueOnce(false);
+    const hidden = makeRes();
+    await c.addOneTimeBatch(multipart(COPY_BODY, []), hidden);
+    expect([hidden.statusCode, hidden.body.code]).toEqual([404, 'COPY_SOURCE_NOT_FOUND']);
+    supplements.getOneTimeSupplementCopySource.mockResolvedValueOnce('missing');
+    const missing = makeRes();
+    await c.addOneTimeBatch(multipart(COPY_BODY, []), missing);
+    expect(missing.statusCode).toBe(404);
+    supplements.getOneTimeSupplementCopySource.mockResolvedValueOnce({ employeeId: 9, files: null });
+    oneTimeScope.isOneTimeStaffEmployee.mockResolvedValueOnce(true);
+    const stale = makeRes();
+    await c.addOneTimeBatch(multipart(COPY_BODY, []), stale);
+    expect([stale.statusCode, stale.body.code]).toEqual([409, 'COPY_FILES_STALE']);
+    expect(r2.copyObject).not.toHaveBeenCalled();
+    expect(batch.addOneTimeSupplementBatch).not.toHaveBeenCalled();
+  });
+
+  it('загрузка нового упала после копий — удалены и копии; вместе больше 10 — 400', async () => {
+    supplements.getOneTimeSupplementCopySource.mockResolvedValue({ employeeId: 9, files: [SOURCE_FILE] });
+    oneTimeScope.isOneTimeStaffEmployee.mockResolvedValue(true);
+    r2.uploadObject.mockRejectedValueOnce(new Error('R2 down'));
+    const res = makeRes();
+    await c.addOneTimeBatch(multipart(COPY_BODY, [PDF()]), res);
+    expect(res.statusCode).toBe(502);
+    expect(r2.deleteObject.mock.calls.map(call => call[0]))
+      .toEqual(expect.arrayContaining(['payroll-supplements/42/k1.jpg', 'payroll-supplements/43/k2.jpg']));
+    expect(r2.deleteObject).not.toHaveBeenCalledWith(SOURCE_FILE.r2Key);
+    expect(batch.addOneTimeSupplementBatch).not.toHaveBeenCalled();
+
+    const over = makeRes();
+    await c.addOneTimeBatch(multipart({ ...COPY_BODY, copy_file_ids: Array.from({ length: 10 }, (_, i) => i + 1) }, [PDF()]), over);
+    expect([over.statusCode, over.body.code]).toEqual([400, 'SUPPLEMENT_FILES_LIMIT']);
+  });
+});
+
 describe('отпечаток содержимого', () => {
   const fields = {
     month: '2026-11', reason: 'Премия', comment: null,
@@ -303,6 +365,9 @@ describe('отпечаток содержимого', () => {
     expect(oneTimeBatchRequestHash({ ...fields, comment: 'x' }, [file])).not.toBe(base);
     expect(oneTimeBatchRequestHash(fields, [{ ...file, sha256: 'b'.repeat(64) }])).not.toBe(base);
     expect(oneTimeBatchRequestHash(fields, [])).not.toBe(base);
+    // «Копировать»: без переноса — прежний отпечаток (сохранения до этапа 4 повторяются), с переносом — другой.
+    expect(oneTimeBatchRequestHash(fields, [file], null)).toBe(base);
+    expect(oneTimeBatchRequestHash(fields, [file], { sourceId: 900, fileIds: [5] })).not.toBe(base);
   });
 });
 

@@ -19,7 +19,7 @@ vi.mock('../services/payroll/payroll-document-batch.service.js', async importOri
   ...(await importOriginal<typeof import('../services/payroll/payroll-document-batch.service.js')>()),
   ...operations,
 }));
-const files = vi.hoisted(() => ({ unreferencedDeductionKeys: vi.fn() }));
+const files = vi.hoisted(() => ({ unreferencedDeductionKeys: vi.fn(), getDeductionCopySource: vi.fn() }));
 vi.mock('../services/payroll/payroll-deduction-files.js', async importOriginal => ({
   ...(await importOriginal<typeof import('../services/payroll/payroll-deduction-files.js')>()),
   ...files,
@@ -45,11 +45,15 @@ const paid = vi.hoisted(() => ({ getPaidAmounts: vi.fn() }));
 vi.mock('../services/payroll/payroll-paid.service.js', () => paid);
 
 import { createStaffDeductionBatchHandler } from './staff-deduction-batch.handlers.js';
+import { DeductionCopyStaleError } from '../services/payroll/payroll-deduction-files.js';
 import { createPlannedDeductionBatchHandler } from './planned-deduction-batch.handlers.js';
 import { addPlannedSupplementBatchHandler } from './payroll-planned-supplement-batch.controller.js';
 
 const canWrite = vi.fn();
-const addBatch = createStaffDeductionBatchHandler({ canWrite, auditSource: 'deduction_registry', logPrefix: 'test' });
+const canSee = vi.fn();
+const addBatch = createStaffDeductionBatchHandler({
+  canWrite, canSee, auditSource: 'deduction_registry', logPrefix: 'test',
+});
 
 const makeRes = () => {
   const res = {
@@ -78,6 +82,7 @@ const ROW = (employeeId: number) => ({ id: employeeId * 10, employee_id: employe
 beforeEach(() => {
   vi.resetAllMocks();
   canWrite.mockResolvedValue(true);
+  canSee.mockResolvedValue(true);
   operations.findPayrollBatchOperation.mockResolvedValue(null);
   files.unreferencedDeductionKeys.mockImplementation(async (keys: string[]) => keys);
   employees.getEmployeeState.mockResolvedValue(ACTIVE);
@@ -199,6 +204,84 @@ describe('разовое удержание на нескольких', () => {
   });
 });
 
+describe('«Копировать» удержание (этап 4)', () => {
+  const COPY = {
+    doc: 'staff',
+    sourceId: 900,
+    files: [{ id: 5, r2Key: 'payroll-deductions/src.pdf', fileName: 'акт.pdf', fileSize: 10, mimeType: 'application/pdf' }],
+  };
+  const copyBody = (over: Record<string, unknown> = {}) => ({ ...FIELDS, items: ITEMS, copy_from_id: 900, copy_file_ids: [5], ...over });
+
+  it('файлы исходного — сервису (строки на те же ключи); в аудите — откуда копия; отпечаток без них прежний', async () => {
+    const plainHash = await savedHash();
+    vi.clearAllMocks();
+    files.getDeductionCopySource.mockResolvedValue({ employeeId: 99, copy: COPY });
+    batch.addStaffDeductionBatch.mockResolvedValue({ status: 'created', rows: [ROW(7), ROW(42)] });
+    // Пустой перенос — обычное сохранение: тот же отпечаток, исходный не читается.
+    await addBatch(multipart({ ...FIELDS, items: ITEMS, copy_from_id: 900, copy_file_ids: [] }), makeRes());
+    expect(batch.addStaffDeductionBatch.mock.calls[0][0]).toMatchObject({ requestHash: plainHash, copied: null });
+    expect(files.getDeductionCopySource).not.toHaveBeenCalled();
+
+    const res = makeRes();
+    await addBatch(multipart(copyBody({ copy_file_ids: [5, 5] })), res);
+    expect(res.body).toEqual({ success: true, data: { replayed: false, count: 2 } });
+    expect(canSee).toHaveBeenCalledWith(expect.anything(), 99);
+    expect(files.getDeductionCopySource).toHaveBeenCalledWith('staff', 900, [5]);
+    const input = batch.addStaffDeductionBatch.mock.calls[1][0];
+    expect(input.copied).toBe(COPY);
+    expect(input.requestHash).not.toBe(plainHash);
+    await input.audit('client', ROW(42));
+    expect(audit.logFromRequestWithClient).toHaveBeenLastCalledWith('client', expect.anything(), 'user-1',
+      'STAFF_DEDUCTION_ADDED', expect.objectContaining({ details: expect.objectContaining({ copied_from_id: 900 }) }));
+  });
+
+  it('исходный не виден или нет — 404; файл уже снят — 409; без загрузки и записи', async () => {
+    files.getDeductionCopySource.mockResolvedValueOnce({ employeeId: 99, copy: COPY });
+    canSee.mockResolvedValueOnce(false);
+    const hidden = makeRes();
+    await addBatch(multipart(copyBody()), hidden);
+    expect([hidden.statusCode, hidden.body.code]).toEqual([404, 'COPY_SOURCE_NOT_FOUND']);
+
+    files.getDeductionCopySource.mockResolvedValueOnce('missing');
+    const missing = makeRes();
+    await addBatch(multipart(copyBody()), missing);
+    expect([missing.statusCode, missing.body.code]).toEqual([404, 'COPY_SOURCE_NOT_FOUND']);
+
+    // Снятый файл не выдаёт себя тому, кто исходный не видит: право — раньше.
+    files.getDeductionCopySource.mockResolvedValueOnce({ employeeId: 99, copy: null });
+    canSee.mockResolvedValueOnce(false);
+    const staleHidden = makeRes();
+    await addBatch(multipart(copyBody()), staleHidden);
+    expect(staleHidden.statusCode).toBe(404);
+
+    files.getDeductionCopySource.mockResolvedValueOnce({ employeeId: 99, copy: null });
+    const stale = makeRes();
+    await addBatch(multipart(copyBody()), stale);
+    expect([stale.statusCode, stale.body.code]).toEqual([409, 'COPY_FILES_STALE']);
+    expect(r2.uploadObject).not.toHaveBeenCalled();
+    expect(batch.addStaffDeductionBatch).not.toHaveBeenCalled();
+  });
+
+  it('сняли во время записи — 409, загруженное этим запросом убрано; файлы без исходного и больше 10 — 400', async () => {
+    files.getDeductionCopySource.mockResolvedValue({ employeeId: 99, copy: COPY });
+    batch.addStaffDeductionBatch.mockRejectedValueOnce(new DeductionCopyStaleError());
+    const raced = makeRes();
+    await addBatch(multipart(copyBody()), raced);
+    expect([raced.statusCode, raced.body.code]).toEqual([409, 'COPY_FILES_STALE']);
+    expect(files.unreferencedDeductionKeys).toHaveBeenCalledWith([KEY]);
+    expect(r2.deleteObject).toHaveBeenCalledWith(KEY);
+    expect(r2.deleteObject).not.toHaveBeenCalledWith('payroll-deductions/src.pdf');
+
+    const orphan = makeRes();
+    await addBatch(multipart(copyBody({ copy_from_id: null })), orphan);
+    expect(orphan.statusCode).toBe(400);
+    const over = makeRes();
+    await addBatch(multipart(copyBody({ copy_file_ids: Array.from({ length: 10 }, (_, i) => i + 1) })), over);
+    expect([over.statusCode, over.body.code]).toEqual([400, 'SUPPLEMENT_FILES_LIMIT']);
+    expect(batch.addStaffDeductionBatch).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('плановая доплата на нескольких', () => {
   const BODY = { operation_id: OP, date_from: '2026-12-01', date_to: null, comment: 'Совмещение', items: ITEMS };
 
@@ -259,7 +342,7 @@ describe('тела окон фронта', () => {
   const SUPPLEMENT_DATED = {
     ...SUPPLEMENT_OPEN, operation_id: '1833af55-8953-44f1-a764-c2fe677399e4', date_to: '2027-03-31', comment: 'Совмещение',
   };
-  const plannedAdd = createPlannedDeductionBatchHandler({ source: 'deduction_registry', canWrite, logPrefix: 'test' });
+  const plannedAdd = createPlannedDeductionBatchHandler({ source: 'deduction_registry', canWrite, canSee, logPrefix: 'test' });
 
   it('удержание с ТБ и файлом (multipart): место, дата и уточнение доходят до записи', async () => {
     batch.addStaffDeductionBatch.mockResolvedValueOnce({ status: 'created', rows: [ROW(100), ROW(101)] });

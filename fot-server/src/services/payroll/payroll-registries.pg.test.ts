@@ -74,6 +74,7 @@ import {
   addOneTimeSupplement,
   deleteOneTimeSupplement,
   getOneTimeSupplement,
+  getOneTimeSupplementCopySource,
   getOneTimeSupplementFile,
   getPlannedPeriodEmployeeId,
   listSupplements,
@@ -804,6 +805,14 @@ describe.skipIf(!PG_URL)('таблицы «Справочника» на Postgre
       expect(again).toMatchObject({ already: true, deleted: { deleted_at: deleted?.deleted.deleted_at, deleted_by_name: 'Петрова А.А.' } });
       expect((await updateOneTimeSupplement(created.id, input, {})).status).toBe('deleted');
       expect(audited).toEqual(['add 8', 'update 10→9', 'delete 9']);
+      // «Копировать» (этап 4): файлы удалённой доплаты — по порядку прикрепления; снятый или чужой — files: null.
+      const third = current.files[2];
+      const source = await getOneTimeSupplementCopySource(created.id, [third.id, kept.id]);
+      expect(source).toMatchObject({ employeeId: 2 });
+      expect(source !== 'missing' && source.files?.map(file => [file.r2Key, file.fileName]))
+        .toEqual([['payroll-supplements/2/f2.pdf', 'Файл 2.pdf'], ['payroll-supplements/2/f3.pdf', third.file_name]]);
+      expect(await getOneTimeSupplementCopySource(created.id, [kept.id, current.files[0].id])).toEqual({ employeeId: 2, files: null });
+      expect(await getOneTimeSupplementCopySource(999999, [kept.id])).toBe('missing');
       expect((await listSupplements(SCOPE)).some(row => row.kind === 'one_time' && row.id === created.id)).toBe(false);
       expect((await listSupplements({ ...SCOPE, includeDeleted: true })).find(row => row.kind === 'one_time' && row.id === created.id))
         .toMatchObject({ deleted_by_name: 'Петрова А.А.', deleted_at: deleted?.deleted.deleted_at });

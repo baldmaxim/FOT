@@ -21,6 +21,11 @@ import {
   type PlannedDeductionAuditFn,
   type PlannedDeductionRefMissing,
 } from './payroll-planned-deductions.service.js';
+import {
+  copiedThenUploaded,
+  lockDeductionCopyFiles,
+  type IDeductionCopyFiles,
+} from './payroll-deduction-files.js';
 import type { INewOneTimeSupplementFile } from './payroll-supplements.service.js';
 
 /** Общие поля плановых пакета (сумма в месяц — у каждого своя). */
@@ -33,6 +38,8 @@ export const addPlannedDeductionBatch = async (input: {
   items: readonly IPayrollBatchItem[];
   actorId: string | null;
   files: readonly INewOneTimeSupplementFile[];
+  /** «Копировать»: файлы исходного планового — строки на те же объекты R2 (проверяются под блокировкой ключа). */
+  copied?: IDeductionCopyFiles | null;
   /** Текст отказа сотруднику, у которого уже есть пересекающийся период. */
   overlapMessage: (existing: IPlannedDeduction) => string;
   audit?: PlannedDeductionAuditFn<[IPlannedDeduction]>;
@@ -55,13 +62,15 @@ export const addPlannedDeductionBatch = async (input: {
         }
       }
       if (refusals.length > 0) throw new PayrollBatchStop(refusals);
+      await lockDeductionCopyFiles(client, input.copied ?? null);
+      const files = copiedThenUploaded(input.copied ?? null, input.files);
       const rows: IPlannedDeduction[] = [];
       for (const item of items) {
         const row = await insertPlannedDeduction(client, {
           employeeId: item.employeeId,
           input: { ...input.fields, amount: item.amount },
           actorId: input.actorId,
-          files: input.files,
+          files,
           operationId: input.operationId,
         });
         await input.audit?.(client, row);

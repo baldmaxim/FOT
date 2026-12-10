@@ -20,7 +20,14 @@ import {
   type IPayrollBatchRefusal,
   type PayrollBatchDoc,
 } from '../services/payroll/payroll-document-batch.service.js';
-import { DEDUCTION_FILES_MAX, unreferencedDeductionKeys } from '../services/payroll/payroll-deduction-files.js';
+import {
+  DEDUCTION_FILES_MAX,
+  DeductionCopyStaleError,
+  getDeductionCopySource,
+  unreferencedDeductionKeys,
+  type DeductionDocKind,
+  type IDeductionCopyFiles,
+} from '../services/payroll/payroll-deduction-files.js';
 import { sha256Hex } from '../services/payroll/payroll-one-time-batch.service.js';
 import {
   deleteSupplementObjects,
@@ -46,6 +53,97 @@ export const batchItemsSchema = (amountMessage: string) => z.array(
   .min(1, 'Выберите сотрудников')
   .max(PAYROLL_BATCH_MAX_EMPLOYEES, `Не больше ${PAYROLL_BATCH_MAX_EMPLOYEES} сотрудников за одно сохранение`)
   .refine(items => new Set(items.map(item => item.employee_id)).size === items.length, 'Сотрудник выбран дважды');
+
+/**
+ * «Копировать» (этап 4): copy_from_id — исходный документ того же вида, copy_file_ids — его файлы, переносимые в новые
+ * документы. Без них — обычное добавление.
+ */
+export const batchCopyFields = {
+  copy_from_id: z.number({ invalid_type_error: 'Обновите страницу' }).int().positive().nullable().optional(),
+  copy_file_ids: z.array(z.number({ invalid_type_error: 'Обновите страницу' }).int().positive(), {
+    invalid_type_error: 'Обновите страницу',
+  }).max(DEDUCTION_FILES_MAX, 'Не больше 10 файлов').optional(),
+};
+
+/** Файлы исходного документа для переноса (id по возрастанию, без повторов). */
+export interface IBatchCopyRequest {
+  sourceId: number;
+  fileIds: number[];
+}
+
+/**
+ * Переносимые файлы из тела: нет файлов — null (исходный без файлов ничего не меняет); файлы без исходного — 400
+ * отправлен, 'sent'.
+ */
+export const readBatchCopy = (
+  res: Response,
+  copyFromId: number | null | undefined,
+  copyFileIds: readonly number[] | undefined,
+): IBatchCopyRequest | null | 'sent' => {
+  const fileIds = [...new Set(copyFileIds ?? [])].sort((a, b) => a - b);
+  if (fileIds.length === 0) return null;
+  if (copyFromId === null || copyFromId === undefined) {
+    res.status(400).json({ success: false, error: 'Обновите страницу' });
+    return 'sent';
+  }
+  return { sourceId: copyFromId, fileIds };
+};
+
+/** В отпечаток — только при переносе файлов: отпечатки обычных сохранений не меняются. */
+export const batchCopyHashFields = (copy: IBatchCopyRequest | null): Record<string, unknown> => (
+  copy ? { copy_from_id: copy.sourceId, copy_file_ids: copy.fileIds } : {}
+);
+
+/** Файлов у нового документа станет больше 10 (переносимые + новые) — 400 отправлен, true. */
+export const sendCopyFilesOverLimit = (res: Response, copy: IBatchCopyRequest | null, newCount: number): boolean => {
+  if ((copy?.fileIds.length ?? 0) + newCount <= DEDUCTION_FILES_MAX) return false;
+  res.status(400).json({ success: false, error: 'Не больше 10 файлов', code: 'SUPPLEMENT_FILES_LIMIT' });
+  return true;
+};
+
+export const COPY_SOURCE_NOT_FOUND = {
+  success: false,
+  error: 'Исходный документ не найден — закройте окно и обновите таблицу',
+  code: 'COPY_SOURCE_NOT_FOUND',
+};
+
+export const COPY_FILES_STALE = {
+  success: false,
+  error: 'Файл исходного документа уже снят — уберите его в окне или откройте копию заново',
+  code: 'COPY_FILES_STALE',
+};
+
+/** Сняли файл исходного удержания во время сохранения копии — 409 отправлен, true. */
+export const handleCopyStaleError = (err: unknown, res: Response): boolean => {
+  if (!(err instanceof DeductionCopyStaleError)) return false;
+  res.status(409).json(COPY_FILES_STALE);
+  return true;
+};
+
+/**
+ * Переносимые файлы удержания: исходное — того же вида документа (удалённое пометкой — тоже), его сотрудник виден
+ * вызывающему (то же право, что у ссылки на файл), файлы — его. Не найдено или не видно — 404, файла уже нет — 409;
+ * ответ отправлен — 'sent'.
+ */
+export const resolveDeductionCopy = async (
+  req: AuthenticatedRequest,
+  res: Response,
+  doc: DeductionDocKind,
+  copy: IBatchCopyRequest | null,
+  canSee: (req: AuthenticatedRequest, employeeId: number) => Promise<boolean>,
+): Promise<IDeductionCopyFiles | null | 'sent'> => {
+  if (!copy) return null;
+  const source = await getDeductionCopySource(doc, copy.sourceId, copy.fileIds);
+  if (source === 'missing' || !(await canSee(req, source.employeeId))) {
+    res.status(404).json(COPY_SOURCE_NOT_FOUND);
+    return 'sent';
+  }
+  if (!source.copy) {
+    res.status(409).json(COPY_FILES_STALE);
+    return 'sent';
+  }
+  return source.copy;
+};
 
 export const toBatchItems = (items: ReadonlyArray<{ employee_id: number; amount: number }>): IPayrollBatchItem[] => (
   items.map(item => ({ employeeId: item.employee_id, amount: item.amount }))

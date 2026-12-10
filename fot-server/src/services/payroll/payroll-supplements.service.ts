@@ -450,6 +450,35 @@ export const deleteOneTimeSupplement = async (
   return { deleted, already: false };
 });
 
+/**
+ * «Копировать» (этап 4): исходная разовая доплата (удалённая пометкой — тоже) и её файлы fileIds по порядку
+ * прикрепления. Доплаты нет — 'missing'; хоть одного файла у неё уже нет — files: null.
+ */
+export const getOneTimeSupplementCopySource = async (
+  supplementId: number,
+  fileIds: readonly number[],
+): Promise<{ employeeId: number; files: INewOneTimeSupplementFile[] | null } | 'missing'> => {
+  const source = await queryOne<{ employee_id: number }>(
+    'SELECT employee_id FROM payroll_one_time_supplements WHERE id = $1',
+    [supplementId],
+  );
+  if (!source) return 'missing';
+  const ids = [...new Set(fileIds)];
+  const rows = ids.length === 0 ? [] : await query<{
+    r2_key: string; file_name: string; file_size: number; mime_type: string;
+  }>(
+    `SELECT r2_key, file_name, file_size, mime_type FROM payroll_one_time_supplement_files
+      WHERE supplement_id = $1 AND id = ANY($2::int[]) ORDER BY id`,
+    [supplementId, ids],
+  );
+  return {
+    employeeId: source.employee_id,
+    files: rows.length === ids.length
+      ? rows.map(row => ({ r2Key: row.r2_key, fileName: row.file_name, fileSize: row.file_size, mimeType: row.mime_type }))
+      : null,
+  };
+};
+
 /** Файл разовой доплаты для ссылки: только если он этой доплаты. */
 export const getOneTimeSupplementFile = async (
   supplementId: number,

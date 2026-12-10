@@ -11,6 +11,7 @@ import { auditService } from '../services/audit.service.js';
 import { r2Service } from '../services/r2.service.js';
 import {
   checkOneTimeWritable,
+  isOneTimeStaffEmployee,
   findFiredMonthViolations,
   searchOneTimeCandidates,
 } from '../services/payroll/payroll-one-time-scope.service.js';
@@ -22,11 +23,15 @@ import {
   sha256Hex,
 } from '../services/payroll/payroll-one-time-batch.service.js';
 import {
+  copySupplementFilesForEmployees,
   deleteSupplementObjects,
   prepareSupplementFiles,
   uploadSupplementFilesForEmployees,
 } from '../services/payroll/payroll-supplement-files.js';
-import type { INewOneTimeSupplementFile } from '../services/payroll/payroll-supplements.service.js';
+import {
+  getOneTimeSupplementCopySource,
+  type INewOneTimeSupplementFile,
+} from '../services/payroll/payroll-supplements.service.js';
 import { moscowTodayIso } from '../utils/date.utils.js';
 import {
   handlePayrollZodError,
@@ -49,6 +54,13 @@ import {
   requestFiles,
   type ISupplementFilesRequest,
 } from './payroll-one-time-supplements.controller.js';
+import {
+  batchCopyFields,
+  COPY_FILES_STALE,
+  COPY_SOURCE_NOT_FOUND,
+  readBatchCopy,
+  sendCopyFilesOverLimit,
+} from './payroll-document-batch.handlers.js';
 
 const SEARCH_MIN_LENGTH = 2;
 const SEARCH_MAX_LENGTH = 100;
@@ -69,6 +81,7 @@ const batchSchema = z.object({
     .min(1, 'Выберите сотрудников')
     .max(ONE_TIME_BATCH_MAX_EMPLOYEES, `Не больше ${ONE_TIME_BATCH_MAX_EMPLOYEES} сотрудников за одно сохранение`)
     .refine(items => new Set(items.map(item => item.employee_id)).size === items.length, 'Сотрудник выбран дважды'),
+  ...batchCopyFields,
 });
 
 const OPERATION_REUSED = {
@@ -113,9 +126,33 @@ const oneTimeCandidates = async (req: AuthenticatedRequest, res: Response): Prom
 };
 
 /**
+ * Файлы новых доплат: копии файлов исходной (при «Копировать»), затем загруженные. Сбой — созданное этим вызовом
+ * удалено, SupplementFileUploadError.
+ */
+const filesForEmployees = async (
+  employeeIds: readonly number[],
+  sourceFiles: readonly INewOneTimeSupplementFile[],
+  files: Parameters<typeof uploadSupplementFilesForEmployees>[1],
+): Promise<Map<number, INewOneTimeSupplementFile[]>> => {
+  const copied = sourceFiles.length > 0
+    ? await copySupplementFilesForEmployees(employeeIds, sourceFiles)
+    : new Map<number, INewOneTimeSupplementFile[]>();
+  let uploaded = new Map<number, INewOneTimeSupplementFile[]>();
+  try {
+    if (files.length > 0) uploaded = await uploadSupplementFilesForEmployees(employeeIds, files);
+  } catch (error) {
+    await deleteSupplementObjects([...copied.values()].flat().map(file => file.r2Key));
+    throw error;
+  }
+  return new Map(employeeIds.map(id => [id, [...(copied.get(id) ?? []), ...(uploaded.get(id) ?? [])]]));
+};
+
+/**
  * POST /api/payroll/supplements/one-time/batch — разовая доплата нескольким сотрудникам. JSON
  * { operation_id, month, reason, comment?, items: [{ employee_id, amount }] } или multipart: data — тот же JSON, files —
  * до 10 файлов, общих на всех (у каждой доплаты — своя копия в R2). Всё или ничего; повтор — без дублей.
+ * «Копировать» (этап 4): copy_from_id и copy_file_ids — файлы исходной доплаты, каждой новой своя копия объекта (вместе
+ * с новыми — не больше 10).
  */
 const addOneTimeBatch = async (req: ISupplementFilesRequest, res: Response): Promise<void> => {
   try {
@@ -130,6 +167,8 @@ const addOneTimeBatch = async (req: ISupplementFilesRequest, res: Response): Pro
       res.status(400).json({ success: false, error: prepared.error });
       return;
     }
+    const copy = readBatchCopy(res, input.copy_from_id, input.copy_file_ids);
+    if (copy === 'sent' || sendCopyFilesOverLimit(res, copy, prepared.files.length)) return;
     const fields = {
       month: input.month,
       reason: input.reason,
@@ -140,7 +179,7 @@ const addOneTimeBatch = async (req: ISupplementFilesRequest, res: Response): Pro
       fileName: file.fileName,
       fileSize: file.fileSize,
       sha256: sha256Hex(file.buffer),
-    })));
+    })), copy);
     // Повтор уже сохранённого — до проверок и загрузки: ни строк, ни объектов R2.
     if (await answerExistingOperation(res, input.operation_id, requestHash)) return;
 
@@ -166,13 +205,25 @@ const addOneTimeBatch = async (req: ISupplementFilesRequest, res: Response): Pro
       return;
     }
 
-    if (prepared.files.length > 0 && !(await r2Service.isEnabledAsync())) {
+    let sourceFiles: INewOneTimeSupplementFile[] = [];
+    if (copy) {
+      const source = await getOneTimeSupplementCopySource(copy.sourceId, copy.fileIds);
+      if (source === 'missing' || !(await isOneTimeStaffEmployee(req, source.employeeId))) {
+        res.status(404).json(COPY_SOURCE_NOT_FOUND);
+        return;
+      }
+      if (!source.files) {
+        res.status(409).json(COPY_FILES_STALE);
+        return;
+      }
+      sourceFiles = source.files;
+    }
+
+    if ((prepared.files.length > 0 || sourceFiles.length > 0) && !(await r2Service.isEnabledAsync())) {
       res.status(503).json(NO_STORAGE);
       return;
     }
-    const filesByEmployee: Map<number, INewOneTimeSupplementFile[]> = prepared.files.length > 0
-      ? await uploadSupplementFilesForEmployees(employeeIds, prepared.files)
-      : new Map();
+    const filesByEmployee = await filesForEmployees(employeeIds, sourceFiles, prepared.files);
     const uploadedKeys = [...filesByEmployee.values()].flat().map(file => file.r2Key);
     let result: Awaited<ReturnType<typeof addOneTimeSupplementBatch>>;
     try {
@@ -190,6 +241,7 @@ const addOneTimeBatch = async (req: ISupplementFilesRequest, res: Response): Pro
               files: filesAudit(row.files),
               operation_id: input.operation_id,
               batch_size: fields.items.length,
+              ...(copy ? { copied_from_id: copy.sourceId } : {}),
             },
           },
         ),

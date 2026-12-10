@@ -105,6 +105,44 @@ export const uploadSupplementFiles = async (
 /** Параллельных копий R2 при сохранении на нескольких сотрудников. */
 const COPY_CONCURRENCY = 8;
 
+interface ICopyTask {
+  employeeId: number;
+  sourceKey: string;
+  target: INewOneTimeSupplementFile;
+}
+
+/**
+ * Копии объектов внутри бакета, до COPY_CONCURRENCY одновременно. Результат — файлы каждого сотрудника в порядке
+ * задач. Сбой любой копии — удаляется всё, что этот вызов мог создать (и у неудачной: ответ мог потеряться после
+ * записи), и бросается SupplementFileUploadError.
+ */
+const copyObjectsForEmployees = async (
+  tasks: readonly ICopyTask[],
+): Promise<Map<number, INewOneTimeSupplementFile[]>> => {
+  const attempted: string[] = [];
+  const state: { failure: { fileName: string; error: unknown } | null; next: number } = { failure: null, next: 0 };
+  const worker = async (): Promise<void> => {
+    while (state.failure === null && state.next < tasks.length) {
+      const task = tasks[state.next];
+      state.next += 1;
+      attempted.push(task.target.r2Key);
+      try {
+        await r2Service.copyObject(task.sourceKey, task.target.r2Key);
+      } catch (error) {
+        state.failure ??= { fileName: task.target.fileName, error };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(COPY_CONCURRENCY, tasks.length) }, () => worker()));
+  if (state.failure) {
+    await deleteSupplementObjects(attempted);
+    throw new SupplementFileUploadError(state.failure.fileName, state.failure.error);
+  }
+  const result = new Map<number, INewOneTimeSupplementFile[]>();
+  for (const task of tasks) result.set(task.employeeId, [...(result.get(task.employeeId) ?? []), task.target]);
+  return result;
+};
+
 /**
  * Файлы одной разовой доплаты нескольким сотрудникам (миграция 396): у каждой доплаты свои объекты R2 — ✎ и 🗑 одной
  * доплаты удаляют только свои. Каждый файл грузится один раз (первому сотруднику), остальным — копия внутри бакета.
@@ -124,32 +162,32 @@ export const uploadSupplementFilesForEmployees = async (
     sourceKey: file.r2Key,
     target: { ...file, r2Key: r2Service.generatePayrollSupplementKey(employeeId, files[index]?.ext ?? '') },
   })));
-  // Ключи, которые могли появиться (и у неудачной копии: ответ мог потеряться после записи), — для отката.
-  const attempted: string[] = [];
-  const state: { failure: { fileName: string; error: unknown } | null; next: number } = { failure: null, next: 0 };
-  const worker = async (): Promise<void> => {
-    while (state.failure === null && state.next < tasks.length) {
-      const task = tasks[state.next];
-      state.next += 1;
-      attempted.push(task.target.r2Key);
-      try {
-        await r2Service.copyObject(task.sourceKey, task.target.r2Key);
-        result.get(task.employeeId)?.push(task.target);
-      } catch (error) {
-        state.failure ??= { fileName: task.target.fileName, error };
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(COPY_CONCURRENCY, tasks.length) }, () => worker()));
-  if (state.failure) {
-    await deleteSupplementObjects([...source.map(file => file.r2Key), ...attempted]);
-    throw new SupplementFileUploadError(state.failure.fileName, state.failure.error);
+  let copies: Map<number, INewOneTimeSupplementFile[]>;
+  try {
+    copies = await copyObjectsForEmployees(tasks);
+  } catch (error) {
+    await deleteSupplementObjects(source.map(file => file.r2Key));
+    throw error;
   }
-  // Копии приходят вперемешку — порядок файлов у каждой доплаты как у первой.
-  for (const id of rest) {
-    const copies = result.get(id) ?? [];
-    const order = new Map(tasks.filter(task => task.employeeId === id).map((task, index) => [task.target.r2Key, index]));
-    result.set(id, [...copies].sort((a, b) => (order.get(a.r2Key) ?? 0) - (order.get(b.r2Key) ?? 0)));
-  }
+  for (const id of rest) result.set(id, copies.get(id) ?? []);
   return result;
+};
+
+/** Расширение ключа R2 («.pdf»), с которым объект был загружен; нет — пусто. */
+const keyExt = (r2Key: string): string => /\.[a-z0-9]{1,10}$/i.exec(r2Key)?.[0].toLowerCase() ?? '';
+
+/**
+ * «Копировать» разовую доплату (этап 4): файлы исходной — каждой новой доплате своя копия объекта (r2_key уникален,
+ * миграция 354: ✎ и 🗑 исходной удаляют её объекты). Сбой — созданное удалено, SupplementFileUploadError.
+ */
+export const copySupplementFilesForEmployees = async (
+  employeeIds: readonly number[],
+  sourceFiles: readonly INewOneTimeSupplementFile[],
+): Promise<Map<number, INewOneTimeSupplementFile[]>> => {
+  const copies = await copyObjectsForEmployees(employeeIds.flatMap(employeeId => sourceFiles.map(file => ({
+    employeeId,
+    sourceKey: file.r2Key,
+    target: { ...file, r2Key: r2Service.generatePayrollSupplementKey(employeeId, keyExt(file.r2Key)) },
+  }))));
+  return new Map(employeeIds.map(id => [id, copies.get(id) ?? []]));
 };

@@ -20,6 +20,11 @@ import {
   type IPayrollBatchItem,
   type PayrollBatchOutcome,
 } from './payroll/payroll-document-batch.service.js';
+import {
+  copiedThenUploaded,
+  lockDeductionCopyFiles,
+  type IDeductionCopyFiles,
+} from './payroll/payroll-deduction-files.js';
 import type { INewOneTimeSupplementFile } from './payroll/payroll-supplements.service.js';
 
 /** Общие поля удержаний пакета (сумма — у каждого своя). */
@@ -34,6 +39,8 @@ export const addStaffDeductionBatch = async (input: {
   fields: StaffDeductionBatchFields;
   items: readonly IPayrollBatchItem[];
   files: readonly INewOneTimeSupplementFile[];
+  /** «Копировать»: файлы исходного удержания — строки на те же объекты R2 (проверяются под блокировкой ключа). */
+  copied?: IDeductionCopyFiles | null;
   audit?: StaffDeductionAuditFn<[IStaffDeduction]>;
 }): Promise<PayrollBatchOutcome<IStaffDeduction, StaffDeductionBatchStop> | StaffDeductionRefMissing> => (
   withStaffDeductionRefMissing(() => runPayrollBatch<IStaffDeduction, StaffDeductionBatchStop>(
@@ -47,6 +54,8 @@ export const addStaffDeductionBatch = async (input: {
       const resolved = await resolveDeductionViolation(client, { ...input.fields, amount: 0 });
       if (typeof resolved === 'string') throw new PayrollBatchStop<StaffDeductionBatchStop>(resolved);
       const violation: IStaffDeductionViolation = resolved;
+      await lockDeductionCopyFiles(client, input.copied ?? null);
+      const files = copiedThenUploaded(input.copied ?? null, input.files);
       const rows: IStaffDeduction[] = [];
       // По возрастанию id — тот же порядок, что у остальных пакетов (одиночное удержание сотрудника не блокирует).
       for (const item of [...input.items].sort((a, b) => a.employeeId - b.employeeId)) {
@@ -55,7 +64,7 @@ export const addStaffDeductionBatch = async (input: {
           item.employeeId,
           { ...input.fields, amount: item.amount },
           violation,
-          input.files,
+          files,
           input.operationId,
         );
         await input.audit?.(client, created);

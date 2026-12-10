@@ -300,7 +300,9 @@ export const staffDeductionsController = {
   list,
   searchEmployees,
   add,
-  addBatch: createStaffDeductionBatchHandler({ canWrite: canWriteDeduction, logPrefix: 'staffDeductions' }),
+  addBatch: createStaffDeductionBatchHandler({
+    canWrite: canWriteDeduction, canSee: canSeeDeductionEmployee, logPrefix: 'staffDeductions',
+  }),
   update,
   remove,
   fileUrl,
@@ -313,7 +315,7 @@ export const staffDeductionsController = {
   plannedAdd: planned.add,
   // Окно на нескольких (миграция 405): право на каждого — то же, что у одиночного.
   plannedAddBatch: createPlannedDeductionBatchHandler({
-    source: 'staff', canWrite: canWriteDeduction, logPrefix: 'staffPlannedDeductions',
+    source: 'staff', canWrite: canWriteDeduction, canSee: planned.canSee, logPrefix: 'staffPlannedDeductions',
   }),
   plannedUpdate: planned.update,
   plannedRemove: planned.remove,
