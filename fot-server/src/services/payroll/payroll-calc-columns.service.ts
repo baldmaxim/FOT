@@ -34,6 +34,7 @@ import { lastDayOfMonth } from './payroll-payslip.rules.js';
 import { centsToAmount, toCents } from './payroll-summary.attribution.js';
 import { getTermsForPeriod, type IPayrollTerms } from './payroll-terms.service.js';
 import { PAYOUT_LINE_MONTH_SQL } from './payroll-1c-payouts.parser.js';
+import { FSS_SOURCE_LINE_SQL, fssSalaryLinesSql } from './payroll-fss.sql.js';
 
 /** Больше месяцев — расчёт ФОТ не идёт (каждый месяц — отдельный расчёт порции), столбцы ФОТ пусты. */
 export const CALC_COLUMNS_MAX_MONTHS = 12;
@@ -400,14 +401,22 @@ export const cardPayoutsJoinSql = (monthsParam: string): string => `
                 ) card ON TRUE`;
 
 /**
- * LATERAL списка «Расчётов»: прямые выплаты ФСС (миграция 356) сотрудника page.employee_id за месяцы (date[] первых
- * чисел; NULL — все), на руки, NUMERIC текстом; нет — null. Справочно: в «Сумму», «Остаток» и «Выплаты на карту» не
- * входит (решение пользователя 10.11.2026 — как 1С).
+ * LATERAL списка «Расчётов» (миграции 356, 411) сотрудника page.employee_id за месяцы (date[] первых чисел; NULL — все),
+ * NUMERIC текстом; нет — null:
+ *  - fss_payments — «Выплаты ФСС (1С)»: что выплатил СФР по строкам 1С действующих реестров, на руки, по периоду
+ *    реестра; справочно — в «Сумму», «Остаток» и «Выплаты на карту» не входит (решение 10.11.2026);
+ *  - fss_salary — «ФСС в ЗП»: строки с галочкой «Отражать в ЗП» по месяцу отражения (payroll-fss.sql.ts); вычитается из
+ *    «Остатка к выплате» (решение 11.12.2026).
  */
 export const fssPaymentsJoinSql = (monthsParam: string): string => `
                 LEFT JOIN LATERAL (
-                  SELECT SUM(f.amount)::text AS fss_payments
-                    FROM payroll_fss_payments f
-                   WHERE f.employee_id = page.employee_id
-                     AND (${monthsParam}::date[] IS NULL OR f.period_month = ANY(${monthsParam}::date[]))
-                ) fss ON TRUE`;
+                  SELECT SUM(p.source_amount)::text AS fss_payments
+                    FROM payroll_fss_payments p
+                    JOIN payroll_fss_registries r ON r.id = p.registry_id
+                   WHERE ${FSS_SOURCE_LINE_SQL} AND p.employee_id = page.employee_id
+                     AND (${monthsParam}::date[] IS NULL OR r.period_month = ANY(${monthsParam}::date[]))
+                ) fss ON TRUE
+                LEFT JOIN LATERAL (
+                  SELECT SUM(s.amount::numeric)::text AS fss_salary
+                    FROM (${fssSalaryLinesSql('p.employee_id = page.employee_id', monthsParam)}) s
+                ) fss_salary ON TRUE`;

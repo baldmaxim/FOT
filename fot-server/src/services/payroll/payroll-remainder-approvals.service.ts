@@ -5,7 +5,9 @@
  *
  * Отправка не верит экрану: остаток пересчитывается тем же путём, что у 1С (listPayrollRemainder без ворот), и
  * отмечается, только если строка готова к оплате, остаток больше нуля и равен тому, что видел бухгалтер. Запись —
- * после снимка: изменилось что-то между ними — net/paid отметки уже не совпадут, и ворота её не пропустят.
+ * после снимка: изменилось что-то между ними — net/paid/fss отметки уже не совпадут, и ворота её не пропустят.
+ * «ФСС в ЗП» (миграция 411) хранится отдельно от выплат: галочку в реестре ФСС сняли или поставили — отметка не действует,
+ * вернули те же суммы — снова действует (она ровно на них).
  */
 import { execute, query } from '../../config/postgres.js';
 import { centsToAmount, toCents } from './payroll-summary.attribution.js';
@@ -34,6 +36,7 @@ export interface IApprovalAccepted {
   amount: string;
   net: string;
   paid: string;
+  fss: string;
 }
 
 export interface IApprovalRejected {
@@ -53,6 +56,7 @@ export interface IRemainderApprovalItem {
   amount: string;
   net: string;
   paid: string;
+  fss: string;
   approved_at: string;
   approved_by_name: string | null;
 }
@@ -78,6 +82,7 @@ export const decideApprovals = (requested: readonly IApprovalRequestRow[], page:
         amount: centsToAmount(toCents(row.remainder)),
         net: centsToAmount(toCents(diag.net)),
         paid: centsToAmount(toCents(diag.paid)),
+        fss: centsToAmount(toCents(diag.fss)),
       });
     }
   }
@@ -85,11 +90,11 @@ export const decideApprovals = (requested: readonly IApprovalRequestRow[], page:
 };
 
 const UPSERT_SQL = `
-  INSERT INTO payroll_remainder_approvals (employee_id, month, amount, net, paid, approved_by, approved_at)
-  SELECT u.employee_id, $1::date, u.amount, u.net, u.paid, $2::uuid, now()
-    FROM unnest($3::int[], $4::numeric[], $5::numeric[], $6::numeric[]) AS u(employee_id, amount, net, paid)
+  INSERT INTO payroll_remainder_approvals (employee_id, month, amount, net, paid, fss, approved_by, approved_at)
+  SELECT u.employee_id, $1::date, u.amount, u.net, u.paid, u.fss, $2::uuid, now()
+    FROM unnest($3::int[], $4::numeric[], $5::numeric[], $6::numeric[], $7::numeric[]) AS u(employee_id, amount, net, paid, fss)
   ON CONFLICT (employee_id, month) DO UPDATE
-     SET amount = EXCLUDED.amount, net = EXCLUDED.net, paid = EXCLUDED.paid,
+     SET amount = EXCLUDED.amount, net = EXCLUDED.net, paid = EXCLUDED.paid, fss = EXCLUDED.fss,
          approved_by = EXCLUDED.approved_by, approved_at = EXCLUDED.approved_at`;
 
 /** «К выплате»: пересчитать присланных и отметить годных (повторная отправка перезаписывает отметку). */
@@ -112,6 +117,7 @@ export const approveRemainders = async (
       outcome.accepted.map(row => row.amount),
       outcome.accepted.map(row => row.net),
       outcome.accepted.map(row => row.paid),
+      outcome.accepted.map(row => row.fss),
     ]);
   }
   return outcome;
@@ -129,7 +135,7 @@ export const revokeRemainderApprovals = async (month: string, employeeIds: reado
 /** Отметки месяца — пометки «к выплате» / «изменился» под «Остатком» на экране. */
 export const listRemainderApprovals = async (month: string): Promise<IRemainderApprovalItem[]> => {
   const rows = await query<IRemainderApprovalItem>(
-    `SELECT a.employee_id, a.amount::text AS amount, a.net::text AS net, a.paid::text AS paid,
+    `SELECT a.employee_id, a.amount::text AS amount, a.net::text AS net, a.paid::text AS paid, a.fss::text AS fss,
             to_char(a.approved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS approved_at,
             up.full_name AS approved_by_name
        FROM payroll_remainder_approvals a

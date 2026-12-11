@@ -83,6 +83,11 @@ export interface IRemainderRowInput {
    * её база ведомости в ФОТ не шлёт, остаток был бы всей «Суммой»).
    */
   organizationConnected?: boolean;
+  /**
+   * «ФСС в ЗП» месяца (миграция 411): строки реестров прямых выплат ФСС с галочкой «Отражать в ЗП», NUMERIC текстом;
+   * undefined — 0. Отдельно от ведомостей: проверки отпускных, больничных и увольнения по ведомостям его не видят.
+   */
+  fss?: string;
 }
 
 export interface IRemainderRowResult {
@@ -93,6 +98,8 @@ export interface IRemainderRowResult {
   /** Для сверки (диагностический скрипт), в ответ 1С не уходит: «Сумма» ФОТ и все выплаты месяца. */
   net: string | null;
   paid: string;
+  /** «ФСС в ЗП» месяца — вычитается из остатка вместе с выплатами. */
+  fss: string;
 }
 
 const sumCents = (amounts: readonly string[]): number => amounts.reduce((sum, amount) => sum + toCents(amount), 0);
@@ -142,16 +149,19 @@ const closedReasons = (
 export interface IRemainderApproval {
   net: string;
   paid: string;
+  /** «ФСС в ЗП» в момент отправки (миграция 411; у прежних отметок 0). */
+  fss: string;
 }
 
 /**
- * Ворота «К выплате» для 1С: положительный готовый остаток отдаётся, только если есть отметка и «Сумма» и выплаты с
- * тех пор те же до копейки; иначе not_approved (изменился — отправить заново). 0,00 и минус — без отметки: платить
+ * Ворота «К выплате» для 1С: положительный готовый остаток отдаётся, только если есть отметка и «Сумма», выплаты и
+ * «ФСС в ЗП» с тех пор те же до копейки; иначе not_approved (изменился — отправить заново). 0,00 и минус — без отметки: платить
  * нечего, а 0,00 после «Премий» — шаг проверки 1С «мои "Премии" учтены».
  */
 export const approvalGate = (row: IRemainderRowResult, approval: IRemainderApproval | null): IRemainderRowResult => {
   if (!row.ready || row.remainder === null || toCents(row.remainder) <= 0) return row;
-  if (approval && row.net !== null && toCents(approval.net) === toCents(row.net) && toCents(approval.paid) === toCents(row.paid)) {
+  if (approval && row.net !== null && toCents(approval.net) === toCents(row.net) && toCents(approval.paid) === toCents(row.paid)
+    && toCents(approval.fss) === toCents(row.fss)) {
     return row;
   }
   return { ...row, ready: false, reasons: ['not_approved'], remainder: null };
@@ -170,21 +180,28 @@ export interface IRemainderHashInput {
   remainder: string | null;
   net: string | null;
   paid: string;
+  /** «ФСС в ЗП»; undefined или 0 — в хеш не входит. */
+  fss?: string;
 }
 
 const centsOrNull = (amount: string | null): number | null => (amount === null ? null : toCents(amount));
 
 /**
  * Хеш строки остатка (sha256, hex): готовность, причины, остаток и его суммы — «Сумма» ФОТ и все выплаты месяца, в
- * копейках ("100.5" и "100.50" — одно). Меняется любая из них — меняется хеш: 1С по нему видит, что строка уже не та,
- * которую она взяла. Объект табелирования и список ведомостей не входят: важны деньги.
+ * копейках ("100.5" и "100.50" — одно), и «ФСС в ЗП», если не 0. Меняется любая из них — меняется хеш: 1С по нему
+ * видит, что строка уже не та, которую она взяла. «ФСС в ЗП» 0 в хеш не входит — хеши строк, взятых до реестров ФСС
+ * (миграция 411), не меняются. Объект табелирования и список ведомостей не входят: важны деньги.
  */
-export const remainderContentHash = (input: IRemainderHashInput): string => createHash('sha256')
-  .update(JSON.stringify([
-    input.employeeId, input.month, input.ready, [...input.reasons],
-    centsOrNull(input.remainder), centsOrNull(input.net), toCents(input.paid),
-  ]))
-  .digest('hex');
+export const remainderContentHash = (input: IRemainderHashInput): string => {
+  const fssCents = input.fss === undefined ? 0 : toCents(input.fss);
+  return createHash('sha256')
+    .update(JSON.stringify([
+      input.employeeId, input.month, input.ready, [...input.reasons],
+      centsOrNull(input.remainder), centsOrNull(input.net), toCents(input.paid),
+      ...(fssCents !== 0 ? [fssCents] : []),
+    ]))
+    .digest('hex');
+};
 
 /**
  * Состояние строки для 1С. lastExport — последнее подтверждение сотрудника за месяц; consumed — его ведомость «Премии»
@@ -225,14 +242,16 @@ export const remainderRow = (input: IRemainderRowInput): IRemainderRowResult => 
   if (input.gph) reasons.add('gph');
 
   const paidCents = sumCents(input.payouts.map(payout => payout.amount));
+  const fssCents = input.fss === undefined ? 0 : toCents(input.fss);
   const ordered = [...reasons].sort((a, b) => REASON_ORDER.get(a)! - REASON_ORDER.get(b)!);
   const ready = ordered.length === 0 && input.net !== null;
   return {
     ready,
     reasons: ready || ordered.length > 0 ? ordered : ['unknown_amount'],
-    remainder: ready ? centsToAmount(toCents(input.net as string) - paidCents) : null,
+    remainder: ready ? centsToAmount(toCents(input.net as string) - paidCents - fssCents) : null,
     net: input.net,
     paid: centsToAmount(paidCents),
+    fss: centsToAmount(fssCents),
   };
 };
 

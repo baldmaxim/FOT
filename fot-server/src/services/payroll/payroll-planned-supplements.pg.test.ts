@@ -156,7 +156,8 @@ const makeRes = () => {
 describe.skipIf(!PG_URL)('плановая доплата на PostgreSQL', () => {
   beforeAll(async () => {
     await pg.pool!.query(`
-      DROP TABLE IF EXISTS payroll_fss_payments, payroll_1c_payout_imports, payroll_1c_payout_lines, payroll_1c_payout_documents,
+      DROP TABLE IF EXISTS payroll_fss_journal, payroll_fss_payments, payroll_fss_registries, payroll_remainder_approvals,
+        payroll_remainder_exports, data_api_keys, payroll_1c_payout_imports, payroll_1c_payout_lines, payroll_1c_payout_documents,
         employee_hr_profiles, employee_assignments, employee_dismissal_events, skud_daily_summary, attendance_adjustments,
         employee_dormitory_stays, payroll_compensation_stops, payroll_one_time_supplements, payroll_rate_values, payroll_rates,
         payroll_paid_amounts, payroll_planned_supplements, payroll_settings, payroll_item_types,
@@ -252,6 +253,11 @@ describe.skipIf(!PG_URL)('плановая доплата на PostgreSQL', () =
     await pg.pool!.query(migration('366_payroll_1c_payouts_sm_inn.sql'));
     await pg.pool!.query(migration('367_payroll_payouts_brigade_sheet.sql'));
     await pg.pool!.query(migration('356_payroll_fss_payments.sql'));
+    // Реестры ФСС (411): «Выплаты ФСС (1С)» и «ФСС в ЗП»; заглушки таблиц, которые 411 дополняет.
+    await pg.pool!.query(`CREATE TABLE data_api_keys (id uuid PRIMARY KEY);
+      CREATE TABLE payroll_remainder_approvals (employee_id integer, month date, net numeric, paid numeric, amount numeric);
+      CREATE TABLE payroll_remainder_exports (employee_id integer, month date, net numeric, paid numeric, remainder numeric)`);
+    await pg.pool!.query(migration('411_payroll_fss_registries.sql'));
     // 402: удалённые доплаты и удержания — колонки deleted_* и created_by_name.
     await applyMigration402((sql, params) => pg.pool!.query(sql, params));
     await applyMigration405((sql, params) => pg.pool!.query(sql, params));
@@ -553,12 +559,29 @@ describe.skipIf(!PG_URL)('плановая доплата на PostgreSQL', () =
         (4, 1, 'k1', 'Борисов А.А.',   1000,    2,    'auto_id_all'),
         (5, 1, 'k1', 'Борисов А.А.',   9999,    2,    'auto_id_all'),
         (6, 1, 'k1', 'Дмитриев Д.Д.',  777,     5,    'auto_id_all');
-      INSERT INTO payroll_fss_payments (registry_guid, registry_number, registry_date, period_month, registry_hash, line_no,
-                                        full_name_1c, amount_gross, ndfl, amount, employee_id, resolution_reason) VALUES
-        ('41b95081-c17b-11f1-8596-00505686eaee', '70', '2026-09-30', '2026-09-01', repeat('a', 64), 1, 'Борисов А.А.', 3655.34, 475, 3180.34, 2, 'т'),
-        ('41b95081-c17b-11f1-8596-00505686eaee', '70', '2026-09-30', '2026-09-01', repeat('a', 64), 2, 'Борисов А.А.', 1000, 130, 870, 2, 'т'),
-        ('41b95081-c17b-11f1-8596-00505686eaee', '70', '2026-09-30', '2026-09-01', repeat('a', 64), 3, 'Неизвестный Н.', 500, 65, 435, NULL, 'т'),
-        ('51b95081-c17b-11f1-8596-00505686eaee', '71', '2026-10-30', '2026-10-01', repeat('b', 64), 1, 'Борисов А.А.', 99, 0, 99, 2, 'т');
+      INSERT INTO payroll_fss_registries (id, registry_guid, registry_number, registry_date, period_month, organization_inn,
+                                          origin, state, inactive_reason) VALUES
+        (1, '41b95081-c17b-11f1-8596-00505686eaee', '70', '2026-09-30', '2026-09-01', '7736255508', 'file', 'active', NULL),
+        (2, '51b95081-c17b-11f1-8596-00505686eaee', '71', '2026-10-30', '2026-10-01', '7736255508', 'api', 'active', NULL),
+        (3, '61b95081-c17b-11f1-8596-00505686eaee', '72', '2026-09-30', '2026-09-01', '7736255508', 'api', 'cancelled', 'deletion_mark');
+      INSERT INTO payroll_fss_payments (id, registry_id, registry_guid, registry_number, registry_date, period_month, registry_hash,
+                                        line_no, line_kind, root_line_id, full_name_1c, amount_gross, ndfl, amount,
+                                        source_amount_gross, source_ndfl, source_amount, employee_id, resolution_reason,
+                                        reflect_in_salary, reflect_month) VALUES
+        (1, 1, '41b95081-c17b-11f1-8596-00505686eaee', '70', '2026-09-30', '2026-09-01', repeat('a', 64), 1, '1c', NULL,
+         'Борисов А.А.', 3655.34, 475, 3180.34, 3655.34, 475, 3180.34, 2, 'т', false, '2026-09-01'),
+        (2, 1, '41b95081-c17b-11f1-8596-00505686eaee', '70', '2026-09-30', '2026-09-01', repeat('a', 64), 2, '1c', NULL,
+         'Борисов А.А.', 1000, 130, 870, 1000, 130, 870, 2, 'т', true, '2026-09-01'),
+        (3, 1, '41b95081-c17b-11f1-8596-00505686eaee', '70', '2026-09-30', '2026-09-01', repeat('a', 64), 3, '1c', NULL,
+         'Неизвестный Н.', 500, 65, 435, 500, 65, 435, NULL, 'т', true, '2026-09-01'),
+        (4, 1, '41b95081-c17b-11f1-8596-00505686eaee', '70', '2026-09-30', '2026-09-01', repeat('a', 64), 4, 'copy', 1,
+         'Борисов А.А.', 1150, 150, 1000.10, NULL, NULL, NULL, 2, 'т', true, '2026-09-01'),
+        (5, 1, '41b95081-c17b-11f1-8596-00505686eaee', '70', '2026-09-30', '2026-09-01', repeat('a', 64), 5, 'copy', NULL,
+         'Борисов А.А.', 500, 0, 500, NULL, NULL, NULL, 2, 'т', true, '2026-09-01'),
+        (6, 2, '51b95081-c17b-11f1-8596-00505686eaee', '71', '2026-10-30', '2026-10-01', repeat('b', 64), 1, '1c', NULL,
+         'Борисов А.А.', 99, 0, 99, 99, 0, 99, 2, 'т', true, '2026-09-01'),
+        (7, 3, '61b95081-c17b-11f1-8596-00505686eaee', '72', '2026-09-30', '2026-09-01', repeat('c', 64), 1, '1c', NULL,
+         'Борисов А.А.', 700, 0, 700, 700, 0, 700, 2, 'т', true, '2026-09-01');
     `);
     const res = makeRes();
     await payrollTermsController.list({
@@ -581,11 +604,15 @@ describe.skipIf(!PG_URL)('плановая доплата на PostgreSQL', () =
         { method: 'Увольнения', amount: '1000.00' },
       ],
     });
-    // ФСС — на руки за выбранный месяц, два листка одной суммой; октябрь и строка без сотрудника не попадают.
+    // ФСС — на руки за выбранный месяц, два листка одной суммой; октябрь, снятый в 1С реестр, копии и строка без
+    // сотрудника не попадают.
     expect(rows[2]).toMatchObject({ fss_payments: '4050.34' });
+    // «ФСС в ЗП» (411) — строки с галочкой с месяцем отражения сентябрь: строка 1С 870 + копия 1000,10 + октябрьский
+    // реестр, отражённый в сентябре, 99; осиротевшая копия, снятый реестр и строка без сотрудника — нет.
+    expect(rows[2]).toMatchObject({ fss_salary: '1969.10' });
     expect(rows[2]).not.toHaveProperty('card_payouts_raw');
     expect(rows[2]).not.toHaveProperty('card_payouts');
-    expect(rows[1]).toMatchObject({ paid_vacation: null, card_payouts_by_method: null, fss_payments: null });
+    expect(rows[1]).toMatchObject({ paid_vacation: null, card_payouts_by_method: null, fss_payments: null, fss_salary: null });
 
     // Месяцы ведомостей — только у штата в охвате: уволенный (октябрь) не даёт месяц.
     expect(await listPayouts1cMonths({ contractorRootId: null, departmentIds: null })).toEqual(['2026-08', '2026-09']);

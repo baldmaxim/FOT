@@ -8,6 +8,7 @@ import { publicDismissalsController } from '../controllers/public-dismissals.con
 import { publicEmployeesController } from '../controllers/public-employees.controller.js';
 import { PAYOUTS_BODY_LIMIT, payoutsBodyErrorHandler, publicPayoutsController } from '../controllers/public-payouts.controller.js';
 import { publicPayrollRemainderController } from '../controllers/public-payroll-remainder.controller.js';
+import { FSS_BODY_LIMIT, fssBodyErrorHandler, publicFssController } from '../controllers/public-fss.controller.js';
 import { publicPortalAccountsController } from '../controllers/public-portal-accounts.controller.js';
 import { dataApiLimiter } from '../middleware/dataApiRateLimit.js';
 import { noStore } from '../middleware/noStore.js';
@@ -55,6 +56,13 @@ router.post(
 );
 router.post('/payroll/payouts/cancel', publicPayoutsController.cancel);
 router.use('/payroll/payouts', payoutsBodyErrorHandler);
+// Реестры прямых выплат ФСС из 1С: XML «зп_документы_31» до 10 МБ (право allow_payroll_fss_import; миграция 411).
+router.post(
+  '/payroll/fss',
+  express.raw({ type: ['application/xml', 'text/xml'], limit: FSS_BODY_LIMIT }),
+  publicFssController.post,
+);
+router.use('/payroll/fss', fssBodyErrorHandler);
 // «Остаток к выплате» для 1С: премия к выплате по сотруднику месяца (право allow_payroll_remainder_read).
 router.get('/payroll/remainder', publicPayrollRemainderController.list);
 // 1С записала ведомость «Премии» и подтверждает взятые остатки (то же право; миграция 394).

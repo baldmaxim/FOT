@@ -1497,10 +1497,14 @@ describe('payrollTermsController.list: «К выплате» и «Удержан
     expect(sql).toMatch(/FILTER \(WHERE pa\.item_code = 'vacation'\)\)::text AS paid_vacation/);
     // Месяц строки выплаты: перенос строки (367), иначе месяц ведомости.
     expect(sql).toMatch(/COALESCE\(l\.period_month, d\.period_month\) = ANY\(\$13::date\[\]\)/);
-    // Прямые выплаты ФСС — своим LATERAL за те же месяцы, справочно (356).
-    expect(sql).toMatch(/SUM\(f\.amount\)::text AS fss_payments\s+FROM payroll_fss_payments f/);
-    expect(sql).toMatch(/f\.period_month = ANY\(\$13::date\[\]\)/);
-    expect(sql).toMatch(/card\.card_payouts_raw, fss\.fss_payments/);
+    // Прямые выплаты ФСС — своим LATERAL за те же месяцы, справочно (356): значения 1С строк 1С действующих реестров (411).
+    expect(sql).toMatch(/SUM\(p\.source_amount\)::text AS fss_payments\s+FROM payroll_fss_payments p/);
+    expect(sql).toMatch(/r\.state = 'active' AND p\.line_kind = '1c'/);
+    expect(sql).toMatch(/r\.period_month = ANY\(\$13::date\[\]\)/);
+    // «ФСС в ЗП» (411) — строки с галочкой по месяцу отражения, вычитаются из «Остатка к выплате» на фронте.
+    expect(sql).toMatch(/AS fss_salary/);
+    expect(sql).toMatch(/p\.reflect_month = ANY\(\$13::date\[\]\)/);
+    expect(sql).toMatch(/card\.card_payouts_raw, fss\.fss_payments,\s+fss_salary\.fss_salary/);
     // Итоги «Начислено» и «Удержано» — NUMERIC строкой; «К выплате» = начислено − удержано считает фронт в копейках.
     expect(sql).toMatch(/\(SUM\(pa\.amount\) FILTER \(WHERE pa\.item_code IN \('contract'.*'loan', 'kpi'.*'deposit', 'day_rate', 'workwear_accrual', 'advance_accrual', 'fine_refund', 'reserve', 'material_aid', 'imprest_overspend', 'salary_extra', 'vacation_compensation'\)\)\)::text AS paid_total/);
     expect(sql).toMatch(/\(SUM\(pa\.amount\) FILTER \(WHERE pa\.item_code IN \('meals'.*'writ_deduction', 'vacation_deduction'.*'bank_fees', 'alimony', 'tmc', 'car_rent', 'property_damage', 'prior_debts'\)\)\)::text AS paid_deductions_total/);

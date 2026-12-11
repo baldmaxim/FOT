@@ -22,6 +22,8 @@ export interface DataApiKeyRow {
   /** Приём увольнений из 1С (POST /payroll/dismissals) — пишет «Оплачено». */
   allow_payroll_dismissal_import: boolean;
   allow_payroll_payouts_import: boolean;
+  /** Приём реестров прямых выплат ФСС из 1С (POST /payroll/fss, миграция 411). */
+  allow_payroll_fss_import: boolean;
   /** Чтение «Остатка к выплате» (GET /payroll/remainder, миграция 390) — 1С по нему платит премии. */
   allow_payroll_remainder_read: boolean;
   /** Чтение учёток портала для auth (GET /portal-accounts, миграция 410) — только вместе с allowed_ips. */
@@ -42,6 +44,7 @@ export interface CreateKeyInput {
   allow_timesheet_ack?: boolean;
   allow_payroll_dismissal_import?: boolean;
   allow_payroll_payouts_import?: boolean;
+  allow_payroll_fss_import?: boolean;
   allow_payroll_remainder_read?: boolean;
   allow_portal_accounts_read?: boolean;
   allowed_ips?: string[] | null;
@@ -89,13 +92,14 @@ const PORTAL_COLS =
   + "THEN ARRAY(SELECT jsonb_array_elements_text(to_jsonb(data_api_keys) -> 'allowed_ips')) END AS allowed_ips";
 
 /**
- * Права приёма увольнений (миграция 372), ведомостей (379) и чтения остатка (390) — через to_jsonb: без колонки
+ * Права приёма увольнений (миграция 372), ведомостей (379), реестров ФСС (411) и чтения остатка (390) — через to_jsonb: без колонки
  * (бэкенд выкачен раньше миграции) поле false, а не ошибка SELECT — иначе проверка любого ключа data-API падала бы в
  * 401 и вставал бы обмен табелями.
  */
 const DISMISSAL_IMPORT_COL =
   "COALESCE((to_jsonb(data_api_keys) ->> 'allow_payroll_dismissal_import')::boolean, false) AS allow_payroll_dismissal_import, "
   + "COALESCE((to_jsonb(data_api_keys) ->> 'allow_payroll_payouts_import')::boolean, false) AS allow_payroll_payouts_import, "
+  + "COALESCE((to_jsonb(data_api_keys) ->> 'allow_payroll_fss_import')::boolean, false) AS allow_payroll_fss_import, "
   + "COALESCE((to_jsonb(data_api_keys) ->> 'allow_payroll_remainder_read')::boolean, false) AS allow_payroll_remainder_read, "
   + PORTAL_COLS;
 
@@ -111,8 +115,8 @@ export const dataApiKeyService = {
       const sql = `INSERT INTO data_api_keys
            (name, description, key_prefix, key_hash, rate_limit_per_minute, allow_timesheet_ack, expires_at, created_by,
             allow_payroll_dismissal_import, allow_payroll_payouts_import, allow_payroll_remainder_read,
-            allow_portal_accounts_read, allowed_ips)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::text[])
+            allow_portal_accounts_read, allowed_ips, allow_payroll_fss_import)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::text[], $14)
          RETURNING id`;
       const params = [
           input.name,
@@ -128,6 +132,7 @@ export const dataApiKeyService = {
           input.allow_payroll_remainder_read ?? false,
           input.allow_portal_accounts_read ?? false,
           input.allowed_ips ?? null,
+          input.allow_payroll_fss_import ?? false,
         ];
       row = client
         ? ((await client.query<{ id: string }>(sql, params)).rows[0] ?? null)
@@ -192,7 +197,7 @@ export const dataApiKeyService = {
   async authenticateRawToken(rawToken: string): Promise<
     | { ok: true; key: {
       id: string; name: string; rate_limit_per_minute: number; allow_timesheet_ack: boolean; allow_payroll_dismissal_import: boolean;
-      allow_payroll_payouts_import: boolean; allow_payroll_remainder_read: boolean;
+      allow_payroll_payouts_import: boolean; allow_payroll_fss_import: boolean; allow_payroll_remainder_read: boolean;
       allow_portal_accounts_read: boolean; allowed_ips: string[] | null;
     } }
     | { ok: false; detail: string }
@@ -203,7 +208,7 @@ export const dataApiKeyService = {
     let row: {
       id: string; name: string; key_hash: string;
       rate_limit_per_minute: number; allow_timesheet_ack: boolean; allow_payroll_dismissal_import?: boolean;
-      allow_payroll_payouts_import?: boolean; allow_payroll_remainder_read?: boolean;
+      allow_payroll_payouts_import?: boolean; allow_payroll_fss_import?: boolean; allow_payroll_remainder_read?: boolean;
       allow_portal_accounts_read?: boolean; allowed_ips?: string[] | null;
       expires_at: string | null; revoked_at: string | null;
     } | null;
@@ -243,6 +248,7 @@ export const dataApiKeyService = {
         allow_timesheet_ack: row.allow_timesheet_ack === true,
         allow_payroll_dismissal_import: row.allow_payroll_dismissal_import === true,
         allow_payroll_payouts_import: row.allow_payroll_payouts_import === true,
+        allow_payroll_fss_import: row.allow_payroll_fss_import === true,
         allow_payroll_remainder_read: row.allow_payroll_remainder_read === true,
         allow_portal_accounts_read: row.allow_portal_accounts_read === true,
         allowed_ips: Array.isArray(row.allowed_ips) ? row.allowed_ips : null,
@@ -254,7 +260,7 @@ export const dataApiKeyService = {
     id: string,
     patch: Partial<Pick<DataApiKeyRow,
       'name' | 'description' | 'rate_limit_per_minute' | 'allow_timesheet_ack' | 'allow_payroll_dismissal_import' | 'allow_payroll_payouts_import'
-      | 'allow_payroll_remainder_read' | 'allow_portal_accounts_read' | 'allowed_ips' | 'expires_at'>>,
+      | 'allow_payroll_fss_import' | 'allow_payroll_remainder_read' | 'allow_portal_accounts_read' | 'allowed_ips' | 'expires_at'>>,
     client?: PoolClient,
   ): Promise<void> {
     const setClauses: string[] = [];
@@ -274,6 +280,8 @@ export const dataApiKeyService = {
       setClauses.push(`allow_payroll_dismissal_import = ${addParam(patch.allow_payroll_dismissal_import)}`);
     if (patch.allow_payroll_payouts_import !== undefined)
       setClauses.push(`allow_payroll_payouts_import = ${addParam(patch.allow_payroll_payouts_import)}`);
+    if (patch.allow_payroll_fss_import !== undefined)
+      setClauses.push(`allow_payroll_fss_import = ${addParam(patch.allow_payroll_fss_import)}`);
     if (patch.allow_payroll_remainder_read !== undefined)
       setClauses.push(`allow_payroll_remainder_read = ${addParam(patch.allow_payroll_remainder_read)}`);
     if (patch.allow_portal_accounts_read !== undefined)

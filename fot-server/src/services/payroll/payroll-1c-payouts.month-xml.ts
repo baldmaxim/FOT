@@ -162,7 +162,7 @@ interface IRawLine {
 
 const ID_FOT_RE = /^[1-9]\d{0,9}$/;
 /** Основание строки и комментарий документа — без управляющих символов, до max знаков (длиннее — ошибка). */
-const plainText = (raw: string | null, max: number, where: string): string | null => {
+export const plainText = (raw: string | null, max: number, where: string): string | null => {
   if (raw === null) return null;
   // eslint-disable-next-line no-control-regex
   const value = raw.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim();
@@ -219,7 +219,7 @@ const flag = (doc: XmlNode, tag: string, where: string): boolean | null => {
 };
 
 /** Ведомость в 1С не действует: «Док_ПометкаУдаления» = true или «Док_Проведен» = false. Нет тегов — действует. */
-const inactiveReason = (doc: XmlNode, where: string): PayoutInactiveReason | null => {
+export const inactiveReason = (doc: XmlNode, where: string): PayoutInactiveReason | null => {
   const deletionMark = flag(doc, 'Док_ПометкаУдаления', where);
   const posted = flag(doc, 'Док_Проведен', where);
   if (deletionMark === true) return 'deletion_mark';

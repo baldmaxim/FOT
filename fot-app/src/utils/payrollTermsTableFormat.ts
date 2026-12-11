@@ -28,6 +28,7 @@ const COL_CLASS: Record<PayrollTableColumn, string> = {
   calc_housing: 'colCalcHousing',
   paid_recalc: 'colCalcSum',
   fss_payments: 'colCalcSum',
+  fss_salary: 'colCalcSum',
   calc_supplements: 'colCalcGroup',
   calc_deductions: 'colCalcGroup',
   calc_net: 'colCalcSum',

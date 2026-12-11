@@ -16,6 +16,7 @@ import { payrollCompensationStopsController } from '../controllers/payroll-compe
 import { deductionSubkindsController } from '../controllers/deduction-subkinds.controller.js';
 import { payrollDeductionsController } from '../controllers/payroll-deductions.controller.js';
 import { payrollDormitoryAllowancesController } from '../controllers/payroll-dormitory-allowances.controller.js';
+import { payrollFssController } from '../controllers/payroll-fss.controller.js';
 import { payrollHousingController } from '../controllers/payroll-housing.controller.js';
 import { payrollLiveCounterController } from '../controllers/payroll-live-counter.controller.js';
 import { payrollOvertimeStopsController } from '../controllers/payroll-overtime-stops.controller.js';
@@ -220,6 +221,17 @@ router.patch('/1c-payouts/documents/:id/lines/:lineNo', paymentsEdit, payroll1cP
 router.post('/1c-payouts/documents/:id/lines', paymentsEdit, payroll1cPayoutsController.addLine);
 router.delete('/1c-payouts/documents/:id/lines/:lineNo', paymentsEdit, payroll1cPayoutsController.deleteLine);
 router.post('/1c-payouts/documents/:id/remove-missing', paymentsEdit, payroll1cPayoutsReconcileController.removeMissing);
+
+// ─── «Реестры ФСС» в «Справочнике» (миграция 411): галочка «Отражать в ЗП» вычитает строку из «Остатка к выплате» ──
+// Права — как у журнала и правки «Ведомостей 1С» (canViewPayouts1cJournal / canEditPayouts1c в контроллере).
+router.get('/fss/capability', paymentsView, payrollFssController.capability);
+router.get('/fss/months', paymentsView, payrollFssController.months);
+router.get('/fss/registries', paymentsView, payrollFssController.list);
+router.get('/fss/registries/:id', paymentsView, payrollFssController.get);
+router.post('/fss/export', paymentsView, payrollFssController.exportTable);
+router.patch('/fss/registries/:id/lines/:lineId', paymentsEdit, payrollFssController.editLine);
+router.post('/fss/registries/:id/lines', paymentsEdit, payrollFssController.copyLine);
+router.delete('/fss/registries/:id/lines/:lineId', paymentsEdit, payrollFssController.deleteLine);
 
 // «К выплате» (391): 1С получает положительный остаток только отправленных. Отметки видит журнал ведомостей, отправляет и
 // снимает правка ведомостей — весь штат (canViewPayouts1cJournal / canEditPayouts1c в контроллере).

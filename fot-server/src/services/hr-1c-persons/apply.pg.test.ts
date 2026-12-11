@@ -146,7 +146,8 @@ d('физлица 1С → «Реквизиты» на PostgreSQL', () => {
     await q(`CREATE TABLE access_pages (key text PRIMARY KEY, label text, group_code text, group_label text, area text, surface text,
                supports_edit boolean, sort_order integer, is_active boolean, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now())`);
     await q(`CREATE TABLE payroll_1c_payout_lines (id serial PRIMARY KEY, employee_id integer, person_id_all uuid, resolution text NOT NULL)`);
-    await q(`CREATE TABLE payroll_fss_payments (id serial PRIMARY KEY, employee_id integer, person_id_all uuid)`);
+    await q(`CREATE TABLE payroll_fss_payments (id serial PRIMARY KEY, employee_id integer, person_id_all uuid,
+               line_kind text NOT NULL DEFAULT '1c', employee_manual boolean NOT NULL DEFAULT false)`);
     for (const f of ['258_hr_citizenships.sql', '259_employee_hr_profiles.sql', '260_hr_drafts_ocr_refs.sql']) await pg.pool!.query(migration(f));
 
     await q(`INSERT INTO user_profiles (id, full_name) VALUES ($1, 'Кадровик')`, [USER]);

@@ -444,7 +444,8 @@ const PAYOUTS_JOIN_SQL = `
                 ) pay ON TRUE`;
 
 const PAID_SELECT_SQL = `paid.paid_total, paid.paid_deductions_total, paid.paid_deductions,
-                     paid.paid_vacation, paid.paid_sick_leave, paid.paid_recalc_prev, card.card_payouts_raw, fss.fss_payments`;
+                     paid.paid_vacation, paid.paid_sick_leave, paid.paid_recalc_prev, card.card_payouts_raw, fss.fss_payments,
+                     fss_salary.fss_salary`;
 
 /**
  * «Расчёты»: итоги «Начислено» и «Удержано» и статьи «Удержано» по месяцам для окна; «К выплате»
@@ -598,6 +599,8 @@ interface IPayrollTermsListRow {
   card_payouts_raw?: ICardPayoutByMethod[] | null;
   /** Только при paid_months: прямые выплаты ФСС за месяцы, на руки (миграция 356); справочно. */
   fss_payments?: string | null;
+  /** Только при paid_months: «ФСС в ЗП» — строки с галочкой по месяцу отражения (миграция 411); вычитается из «Остатка». */
+  fss_salary?: string | null;
   sort_key?: unknown;
   sort_key_text?: string | null;
 }

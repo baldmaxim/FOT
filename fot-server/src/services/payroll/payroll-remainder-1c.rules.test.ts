@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
 import type { IPayrollCalcClosed } from './payroll-calc.service.js';
@@ -51,7 +52,12 @@ const pay = (method: string, amount: string) => ({ method, amount });
 describe('remainderRow — сумма (как calcRemainderAmount экрана)', () => {
   it('«Сумма» минус все ведомости месяца, в копейках', () => {
     const row = remainderRow(input({ payouts: [pay('Аванс', '50000.00'), pay('Зарплата за месяц', '35000.00')] }));
-    expect(row).toEqual({ ready: true, reasons: [], remainder: '35000.00', net: '120000.00', paid: '85000.00' });
+    expect(row).toEqual({ ready: true, reasons: [], remainder: '35000.00', net: '120000.00', paid: '85000.00', fss: '0.00' });
+  });
+
+  it('«ФСС в ЗП» (411) вычитается отдельно от ведомостей: paid прежний, проверки ведомостей его не видят', () => {
+    const row = remainderRow(input({ payouts: [pay('Аванс', '50000.00')], fss: '2584.20' }));
+    expect(row).toEqual({ ready: true, reasons: [], remainder: '67415.80', net: '120000.00', paid: '50000.00', fss: '2584.20' });
   });
 
   it('выплат нет — вся «Сумма»; ноль — 0.00', () => {
@@ -215,22 +221,29 @@ describe('approvalGate — отметка «К выплате»', () => {
   const ready = remainderRow(input({ payouts: [pay('Аванс', '50000.00')] }));
 
   it('отметка с теми же «Суммой» и выплатами — остаток как есть', () => {
-    expect(approvalGate(ready, { net: '120000.00', paid: '50000.00' })).toEqual(ready);
-    expect(approvalGate(ready, { net: '120000', paid: '50000.0' }).remainder).toBe('70000.00');
+    expect(approvalGate(ready, { net: '120000.00', paid: '50000.00', fss: '0.00' })).toEqual(ready);
+    expect(approvalGate(ready, { net: '120000', paid: '50000.0', fss: '0.00' }).remainder).toBe('70000.00');
+  });
+
+  it('«ФСС в ЗП» изменилось после отметки — not_approved; вернулось то же — отметка снова действует', () => {
+    const withFss = remainderRow(input({ payouts: [pay('Аванс', '50000.00')], fss: '2584.20' }));
+    expect(approvalGate(withFss, { net: '120000.00', paid: '50000.00', fss: '0.00' })).toMatchObject({ ready: false, reasons: ['not_approved'] });
+    expect(approvalGate(withFss, { net: '120000.00', paid: '50000.00', fss: '2584.20' })).toMatchObject({ ready: true, remainder: '67415.80' });
+    expect(approvalGate(ready, { net: '120000.00', paid: '50000.00', fss: '2584.20' })).toMatchObject({ reasons: ['not_approved'] });
   });
 
   it('нет отметки, изменилась «Сумма» или выплаты — not_approved, суммы нет', () => {
-    const blocked = { ready: false, reasons: ['not_approved'], remainder: null, net: '120000.00', paid: '50000.00' };
+    const blocked = { ready: false, reasons: ['not_approved'], remainder: null, net: '120000.00', paid: '50000.00', fss: '0.00' };
     expect(approvalGate(ready, null)).toEqual(blocked);
-    expect(approvalGate(ready, { net: '119999.99', paid: '50000.00' })).toEqual(blocked);
-    expect(approvalGate(ready, { net: '120000.00', paid: '40000.00' })).toEqual(blocked);
+    expect(approvalGate(ready, { net: '119999.99', paid: '50000.00', fss: '0.00' })).toEqual(blocked);
+    expect(approvalGate(ready, { net: '120000.00', paid: '40000.00', fss: '0.00' })).toEqual(blocked);
   });
 
   it('0,00 и минус — без отметки: платить нечего, 0,00 после «Премий» — проверка 1С', () => {
     const paidOff = remainderRow(input({ payouts: [pay('Аванс', '50000.00'), pay('Премии', '70000.00')] }));
     expect(approvalGate(paidOff, null)).toMatchObject({ ready: true, remainder: '0.00' });
     // Отправили, 1С заплатила: выплаты другие, но остаток 0,00 — отдаётся.
-    expect(approvalGate(paidOff, { net: '120000.00', paid: '50000.00' })).toMatchObject({ ready: true, remainder: '0.00' });
+    expect(approvalGate(paidOff, { net: '120000.00', paid: '50000.00', fss: '0.00' })).toMatchObject({ ready: true, remainder: '0.00' });
     const overpaid = remainderRow(input({ payouts: [pay('Премии', '171000.00')] }));
     expect(approvalGate(overpaid, null)).toMatchObject({ ready: true, remainder: '-51000.00' });
   });
@@ -278,6 +291,16 @@ describe('remainderContentHash — хеш строки для 1С', () => {
     expect(remainderContentHash({ ...base, ready: false, reasons: ['not_approved'], remainder: null })).not.toBe(hash);
     expect(remainderContentHash({ ...base, employeeId: 8 })).not.toBe(hash);
     expect(remainderContentHash({ ...base, month: '2026-11' })).not.toBe(hash);
+  });
+
+  it('«ФСС в ЗП» 0 — хеш прежний (строки, взятые до реестров ФСС, не «changed»); не 0 — другой', () => {
+    const hash = remainderContentHash(base);
+    // Прежняя формула хеша (до 411) — без ФСС.
+    const legacy = createHash('sha256').update(JSON.stringify([7, '2026-10', true, [], 7000000, 12000000, 5000000])).digest('hex');
+    expect(hash).toBe(legacy);
+    expect(remainderContentHash({ ...base, fss: '0.00' })).toBe(hash);
+    expect(remainderContentHash({ ...base, fss: '2584.20', remainder: '67415.80' }))
+      .not.toBe(remainderContentHash({ ...base, remainder: '67415.80' }));
   });
 });
 

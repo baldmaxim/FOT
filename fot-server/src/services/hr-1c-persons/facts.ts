@@ -29,18 +29,20 @@ export const personKeys = (p: IPerson1c): IPersonKeys => ({
 });
 
 const PAYOUT_LINK = `resolution IN ('auto_id_fot', 'auto_id_all', 'confirmed') AND employee_id IS NOT NULL AND person_id_all IS NOT NULL`;
+/** Строки реестров ФСС из 1С с сотрудником по данным 1С: копии и ручной выбор в «Реестрах ФСС» (411) — не связь физлица. */
+const FSS_LINK = `line_kind = '1c' AND NOT employee_manual`;
 
 /** Карточки, связанные с этим id_all (выплаты 1С, больничные, профиль). */
 const LINKED_BY_ID_ALL_SQL = `
   SELECT employee_id FROM payroll_1c_payout_lines WHERE ${PAYOUT_LINK} AND person_id_all = $1::uuid
-  UNION SELECT employee_id FROM payroll_fss_payments WHERE employee_id IS NOT NULL AND person_id_all = $1::uuid
+  UNION SELECT employee_id FROM payroll_fss_payments WHERE ${FSS_LINK} AND employee_id IS NOT NULL AND person_id_all = $1::uuid
   UNION SELECT employee_id FROM employee_hr_profiles WHERE passdesk_id_all = $1::uuid`;
 
 /** Все id_all, с которыми связаны карточки. */
 const ID_ALLS_OF_CARDS_SQL = `
   SELECT employee_id, person_id_all::text AS id_all FROM payroll_1c_payout_lines WHERE ${PAYOUT_LINK} AND employee_id = ANY($1::int[])
   UNION SELECT employee_id, person_id_all::text FROM payroll_fss_payments
-         WHERE employee_id = ANY($1::int[]) AND person_id_all IS NOT NULL
+         WHERE ${FSS_LINK} AND employee_id = ANY($1::int[]) AND person_id_all IS NOT NULL
   UNION SELECT employee_id, passdesk_id_all::text FROM employee_hr_profiles
          WHERE employee_id = ANY($1::int[]) AND passdesk_id_all IS NOT NULL`;
 

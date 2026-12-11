@@ -82,6 +82,8 @@ tags:
     description: Увольнение из 1С ЗУП3 — приказ, компенсация отпуска и выходное пособие (запись в ФОТ).
   - name: payouts
     description: Ведомости выплаты из 1С — зарплата, аванс, отпуска, больничные, увольнения, премии («Выплаты на карту (1С)»).
+  - name: fss
+    description: Реестры прямых выплат ФСС из 1С — справочник ФОТ; в «Остаток» — только строки «Отражать в ЗП».
   - name: remainder
     description: «Остаток к выплате» — премия, которую 1С должна выплатить сотруднику за месяц (по нему 1С формирует «Премии»).
   - name: employees
@@ -1192,6 +1194,107 @@ paths:
           description: '`busy`, `revision_conflict`, `not_api_owned` (ведомость ещё не приходила по API: файл, ведомость бригады, «ЗП к выплате»).'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+  /payroll/fss:
+    post:
+      tags: [fss]
+      operationId: postFssRegistry
+      summary: Реестр прямых выплат ФСС из 1С (XML «Выгрузить в УБ реестр Прямые выплаты ФСС»)
+      description: |
+        Тело — XML `зп_документы_31` (`имя` `РеестрПрямыхВыплатФСС_из_ЗУП_Предст_31_В_ЗУП_УПР`) с тегами `Док_Версия`
+        (обязателен для записи), `Док_ПометкаУдаления`, `Док_Проведен`, `ФизЛицо/ID_FOT`. Один реестр, до 10 МБ и 5000
+        строк; применяется целиком. Право ключа — `allow_payroll_fss_import`. `dry_run=1` — без записи, версия не
+        обязательна. Суммы строк зарплату не уменьшают: из «Остатка к выплате» вычитаются только строки, отмеченные
+        бухгалтером ФОТ «Отражать в ЗП». Реестр с пометкой удаления или непроведённый — `cancelled` (приходит одной
+        шапкой, отметки сняты). Подробно — раздел «Реестры прямых выплат ФСС» API_1C.md.
+      parameters:
+        - name: dry_run
+          in: query
+          schema:
+            type: string
+            enum: ['0', '1', 'true', 'false']
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema:
+              type: string
+      responses:
+        '200':
+          description: Результат по реестру.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    const: true
+                  dry_run:
+                    type: boolean
+                  registry:
+                    type: object
+                    properties:
+                      guid:
+                        type: string
+                      doc_number:
+                        type: string
+                      doc_date:
+                        type: string
+                        format: date
+                      period_month:
+                        type: string
+                        pattern: '^\d{4}-(0[1-9]|1[0-2])$'
+                      organization_inn:
+                        type: string
+                      version:
+                        type: [integer, 'null']
+                      action:
+                        type: string
+                        enum: [new, replace, restore, adopted, unchanged, stale, cancelled]
+                      total:
+                        type: string
+                        description: Сумма «к выплате» (Сумма_Всего_БезНДФЛ_ФСС) строк.
+                      lines:
+                        type: integer
+                      lines_matched:
+                        type: [integer, 'null']
+                      lines_unmatched:
+                        type: [integer, 'null']
+                      unmatched:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            full_name:
+                              type: string
+                            amount:
+                              type: string
+                            reason:
+                              type: string
+                      warnings:
+                        type: array
+                        description: Снятые отметки «Отражать в ЗП» при новой версии или пометке удаления, неоднозначные строки.
+                        items:
+                          type: string
+                      inactive_reason:
+                        type: [string, 'null']
+                        enum: [deletion_mark, unposted, null]
+                      found:
+                        type: boolean
+                        description: Только у `cancelled` — был ли реестр в ФОТ; false — записана только отметка с версией.
+        '400':
+          description: '`invalid_xml`, `version_required`, `empty_body`, `invalid_body`; `retryable: false`.'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: '`busy` (повторить через `Retry-After`), `revision_conflict` (та же версия с любым другим содержимым), `duplicate_conflict` (номер и дата — у другого реестра).'
+        '413':
+          description: '`payload_too_large` — тело больше 10 МБ.'
+        '415':
+          description: '`unsupported_media_type` — нужен application/xml.'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /payroll/remainder:
     get:
       tags: [remainder]
@@ -1199,7 +1302,7 @@ paths:
       summary: «Остаток к выплате» сотрудников месяца — премия к оплате
       description: |
         То же число, что в «Зарплата → Расчёты»: «Сумма» ФОТ (на руки, минус удержания ФОТ) минус все ведомости 1С месяца
-        начисления. Только там, где по нему можно платить (`ready: true`), иначе `remainder: null` и `reasons`. Брать
+        начисления минус «ФСС в ЗП» (`counted_fss`). Только там, где по нему можно платить (`ready: true`), иначе `remainder: null` и `reasons`. Брать
         `export_state: ready` (`ready: true`, `remainder > 0`, ещё не взят) и подтверждать `POST /payroll/remainder/ack`;
         минус — переплата. Положительный остаток — только по сотрудникам, которых
         бухгалтер отправил «К выплате» в «Расчётах» ФОТ и у которых он с тех пор не изменился; иначе `not_approved`.
@@ -2463,7 +2566,7 @@ components:
     PayrollRemainderRow:
       type: object
       required: [employee_id, timesheet_object, month, ready, reasons, remainder, content_hash, export_state, last_export,
-                 counted_payouts]
+                 counted_payouts, counted_fss]
       properties:
         employee_id:
           type: integer
@@ -2549,6 +2652,25 @@ components:
                 type: string
               doc_date:
                 type: [string, 'null']
+              amount:
+                type: string
+        counted_fss:
+          type: array
+          description: |
+            Строки реестров прямых выплат ФСС, вычтенные из остатка: бухгалтер ФОТ отметил «Отражать в ЗП», месяц
+            отражения — этот. Не ведомости: в «Премии» и проверку `paid` не входят. Без отметок — пусто.
+          items:
+            type: object
+            properties:
+              registry_guid:
+                type: string
+              registry_number:
+                type: string
+              registry_date:
+                type: string
+                format: date
+              line_id:
+                type: integer
               amount:
                 type: string
     PayrollRemainderExportState:

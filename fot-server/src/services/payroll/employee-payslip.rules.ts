@@ -8,7 +8,7 @@
  * Выплаты — ведомости 1С за месяц начисления, в ЛК одной строкой на вид («Аванс — 55 000,50»): номеров и дат ведомостей
  * сотрудник не видит (решение 03.12.2026), ведомости одного вида сложены.
  *
- * Сальдо = итог − выплачено, за месяц: у месяца ФОТ итоги берутся из расчёта (calc.accrued/deducted/net) — то же число,
+ * Сальдо = итог − выплачено − «ФСС в ЗП» (строки реестров ФСС с галочкой «Отражать в ЗП», миграция 411), за месяц: у месяца ФОТ итоги берутся из расчёта (calc.accrued/deducted/net) — то же число,
  * что «Остаток к выплате» на «Расчётах». Месяц ФОТ без единой ведомости не «оплачен» — листок «ещё не готов» (иначе
  * сальдо было бы всем начисленным). У месяца 1С сальдо — только при ведомостях. Деньги — в целых копейках, NUMERIC-строки
  * на выходе.
@@ -153,6 +153,7 @@ const finish = (
   deductions: IEmployeePayslipLine[],
   payoutRows: readonly IEmployeePayout1c[],
   totals: IPayslipTotals,
+  fssCents: number,
 ): IEmployeePayslipReady => {
   const payouts = groupPayouts(payoutRows);
   const paidCents = payouts.length > 0 ? sumCents(payouts.map(payout => payout.amount)) : null;
@@ -173,7 +174,7 @@ const finish = (
     net_total: centsToAmount(totals.netCents),
     payouts,
     paid_total: paidCents === null ? null : centsToAmount(paidCents),
-    balance: paidCents === null ? null : centsToAmount(totals.netCents - paidCents),
+    balance: paidCents === null ? null : centsToAmount(totals.netCents - paidCents - fssCents),
     viewed_at: null,
   };
 };
@@ -187,6 +188,7 @@ export const buildPayslipFrom1c = (
   header: IEmployeePayslipHeader,
   paid: readonly IPayrollPaidAmount[],
   payoutRows: readonly IEmployeePayout1c[],
+  fssCents = 0,
 ): IEmployeePayslipReady => {
   const rows = paid
     .filter(row => row.month === header.month && toCents(row.amount) !== 0)
@@ -205,7 +207,7 @@ export const buildPayslipFrom1c = (
     accruedCents,
     deductedCents,
     netCents: accruedCents - deductedCents,
-  });
+  }, fssCents);
 };
 
 /** Пропуски расчёта, при которых листок ФОТ неполон: нет отпускных/больничных/учебных из 1С. */
@@ -271,6 +273,7 @@ export const buildPayslipFromFot = (
   header: IEmployeePayslipHeader,
   calc: IPayrollCalcResult,
   payoutRows: readonly IEmployeePayout1c[],
+  fssCents = 0,
 ): EmployeePayslip => {
   if (payoutRows.length === 0 || calc.net === null) return { state: 'not_ready', month: header.month };
   const accruals = calc.lines
@@ -288,5 +291,5 @@ export const buildPayslipFromFot = (
     accruedCents: toCents(calc.accrued),
     deductedCents: toCents(calc.deducted),
     netCents: toCents(calc.net),
-  });
+  }, fssCents);
 };

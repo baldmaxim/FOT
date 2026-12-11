@@ -48,7 +48,7 @@ describe('столбцы без данных на «Расчётах»', () => {
           timesheet: '250000.00', overtime: '1420.45', overtime_hours: 1, travel: '2730.00', net: '254150.45',
         }),
       }),
-    ])).toEqual(['deductions', 'calc_vacation', 'calc_sick', 'fss_payments', 'paid_recalc', 'calc_deductions']);
+    ])).toEqual(['deductions', 'calc_vacation', 'calc_sick', 'fss_payments', 'fss_salary', 'paid_recalc', 'calc_deductions']);
   });
 
   it('«Выплаты ФСС (1С)»: есть сумма — столбец виден сразу после «Больничных»; нет ни у кого — скрыт', () => {
@@ -56,6 +56,13 @@ describe('столбцы без данных на «Расчётах»', () => {
     expect(keys.indexOf('fss_payments')).toBe(keys.indexOf('calc_sick') + 1);
     expect(empty([row({ fss_payments: '3180.34' }), row({ fss_payments: null })])).not.toContain('fss_payments');
     expect(empty([row({ fss_payments: null }), row()])).toContain('fss_payments');
+  });
+
+  it('«ФСС в ЗП»: сразу после «Выплат ФСС (1С)»; есть сумма с галочкой хоть у одного — виден, иначе скрыт', () => {
+    const keys = PAYROLL_CALC_TABLE_COLUMNS.map(column => column.key);
+    expect(keys.indexOf('fss_salary')).toBe(keys.indexOf('fss_payments') + 1);
+    expect(empty([row({ fss_payments: '7752.60', fss_salary: '2584.20' }), row()])).not.toContain('fss_salary');
+    expect(empty([row({ fss_payments: '7752.60', fss_salary: null }), row()])).toContain('fss_salary');
   });
 
   it('«Остаток» и «Сумма» видны и у строк без итога ФОТ; «Выплаты на карту» не скрываются никогда', () => {
@@ -136,6 +143,16 @@ describe('«Остаток к выплате»', () => {
     const base = { calc: calc({ net: '238076.03' }), card_payouts_by_method: pay('89564.03', '148512.00') };
     expect(calcRemainderAmount(row({ ...base, fss_payments: '13868.04' }))).toBe('0.00');
     expect(calcRemainderAmount(row(base))).toBe('0.00');
+  });
+
+  it('«ФСС в ЗП» (галочка «Отражать в ЗП») вычитается: Агарков, ноябрь — копия на 2 дня из 6', () => {
+    const base = { calc: calc({ net: '120000.00' }), card_payouts_by_method: pay('50000.00'), fss_payments: '7752.60' };
+    expect(calcRemainderAmount(row(base))).toBe('70000.00');
+    expect(calcRemainderAmount(row({ ...base, fss_salary: '2584.20' }))).toBe('67415.80');
+    expect(calcRemainderAmount(row({ ...base, fss_salary: null }))).toBe('70000.00');
+    expect(calcSumAmount(row({ ...base, fss_salary: '2584.20' }), 'calc_net')).toBe('120000.00');
+    // Копейки: 0,30 − 0,10 − 0,20 = 0,00, а не −0,00 или 5,55e-17.
+    expect(calcRemainderAmount(row({ calc: calc({ net: '0.30' }), card_payouts_by_method: pay('0.10'), fss_salary: '0.20' }))).toBe('0.00');
   });
 
   it('единственный вид выплаты тоже вычитается, хотя «Итого» у него нет', () => {

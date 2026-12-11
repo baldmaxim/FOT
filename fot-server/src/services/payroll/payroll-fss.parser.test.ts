@@ -11,11 +11,11 @@ const date = (tag: string, iso: string): string => {
 };
 
 const entry = (options: {
-  name: string; idAll?: string; gross: string; ndfl: string; net: string; from?: string; to?: string; days?: string;
+  name: string; idAll?: string; idFot?: string; gross: string; ndfl: string; net: string; from?: string; to?: string; days?: string;
   extra?: string;
 }): string => `<РеестрФСС>
   <Комментарий>ок</Комментарий>
-  <ФизЛицо><код>1</код><наименование>${options.name}</наименование><ГУИД>x</ГУИД>${options.idAll ? `<id_all>${options.idAll}</id_all>` : ''}
+  <ФизЛицо><код>1</код><наименование>${options.name}</наименование><ГУИД>x</ГУИД>${options.idAll ? `<id_all>${options.idAll}</id_all>` : ''}${options.idFot ? `<ID_FOT>${options.idFot}</ID_FOT>` : ''}
     <ИНН>000000000000</ИНН><СтраховойНомерПФР>000-000-000 00</СтраховойНомерПФР><ПаспортныеДанные><Паспорт><ДокументНомер>1</ДокументНомер></Паспорт></ПаспортныеДанные></ФизЛицо>
   <Сотрудник><код>1</код><наименование>${options.name}</наименование></Сотрудник>
   <БольничныйЛист>Больничный лист 0000-000314 от 15.09.2026</БольничныйЛист>
@@ -43,7 +43,7 @@ const registry = (entries: string[], options: { inn?: string; period?: string; n
 </зп_документы_31>`;
 
 const IVANOV = entry({
-  name: 'Иванов Иван Иванович', idAll: 'D3C9A512-9DC3-11E1-8A6B-000C291D0F69', gross: '9 829,2', ndfl: '1 278',
+  name: 'Иванов Иван Иванович', idAll: 'D3C9A512-9DC3-11E1-8A6B-000C291D0F69', idFot: '1218', gross: '9 829,2', ndfl: '1 278',
   net: '8 551,2', from: '2026-09-12', to: '2026-09-14', days: '3',
 });
 const PETROV = entry({ name: 'Петров Пётр', gross: '16034,13', ndfl: '2084', net: '13950,13' });
@@ -56,15 +56,18 @@ describe('parseFssRegistryXml', () => {
     });
     expect(parsed.lines).toEqual([
       {
-        lineNo: 1, fullName: 'Иванов Иван Иванович', personIdAll: 'd3c9a512-9dc3-11e1-8a6b-000c291d0f69',
+        lineNo: 1, fullName: 'Иванов Иван Иванович', personIdAll: 'd3c9a512-9dc3-11e1-8a6b-000c291d0f69', idFot: 1218,
+        sickLeaveDoc: 'Больничный лист 0000-000314 от 15.09.2026',
         sickLeaveNumber: '910365045582', reason: 'ОбщееЗаболевание', dateFrom: '2026-09-12', dateTo: '2026-09-14', days: 3,
         grossCents: 982920, ndflCents: 127800, amountCents: 855120,
       },
       {
-        lineNo: 2, fullName: 'Петров Пётр', personIdAll: null, sickLeaveNumber: '910365045582', reason: 'ОбщееЗаболевание',
+        lineNo: 2, fullName: 'Петров Пётр', personIdAll: null, idFot: null, sickLeaveDoc: 'Больничный лист 0000-000314 от 15.09.2026',
+        sickLeaveNumber: '910365045582', reason: 'ОбщееЗаболевание',
         dateFrom: null, dateTo: null, days: 4, grossCents: 1603413, ndflCents: 208400, amountCents: 1395013,
       },
     ]);
+    expect(parsed).toMatchObject({ organizationInn: '7736255508', comment: 'Из ЗУП', version: null, inactive: null });
     // Паспорт, ИНН, СНИЛС в результат не попадают.
     expect(JSON.stringify(parsed)).not.toMatch(/000-000-000|000000000000|Паспорт/);
   });
@@ -82,6 +85,22 @@ describe('parseFssRegistryXml', () => {
     const rounded = entry({ name: 'Селиванов О.', gross: '19\u00a0471,26', ndfl: '2\u00a0531', net: '16\u00a0941,26' });
     expect(parseFssRegistryXml(registry([rounded]), '2026-09').lines[0])
       .toMatchObject({ grossCents: 1947126, ndflCents: 253100, amountCents: 1694126 });
+  });
+
+  it('API: месяц — ПериодРегистрации без проверки, версия, СМ, ID_FOT — номер сотрудника', () => {
+    const parsed = parseFssRegistryXml(registry([IVANOV], { period: '2026-11-01', inn: '7705794997', extraRoot: '<Док_Версия>42</Док_Версия>' }));
+    expect(parsed).toMatchObject({ periodMonth: '2026-11-01', organizationInn: '7705794997', version: 42, inactive: null });
+    expect(() => parseFssRegistryXml(registry([IVANOV], { extraRoot: '<Док_Версия>0</Док_Версия>' }))).toThrow(/Док_Версия/);
+    const badId = entry({ name: 'А', idFot: 'abc', gross: '1', ndfl: '0', net: '1' });
+    expect(() => parseFssRegistryXml(registry([badId]))).toThrow(/ID_FOT/);
+  });
+
+  it('пометка удаления или не проведён — только шапка, без строк', () => {
+    const marked = parseFssRegistryXml(registry([], { extraRoot: '<Док_Версия>3</Док_Версия><Док_ПометкаУдаления>true</Док_ПометкаУдаления>' }));
+    expect(marked).toMatchObject({ inactive: 'deletion_mark', version: 3, lines: [] });
+    const unposted = parseFssRegistryXml(registry([IVANOV], { extraRoot: '<Док_Проведен>false</Док_Проведен>' }));
+    expect(unposted).toMatchObject({ inactive: 'unposted', lines: [] });
+    expect(parseFssRegistryXml(registry([IVANOV], { extraRoot: '<Док_Проведен>true</Док_Проведен>' })).inactive).toBeNull();
   });
 
   it('отказ: другой месяц, чужой ИНН, не тот реестр, неизвестный раздел, нет строк, даты наоборот', () => {

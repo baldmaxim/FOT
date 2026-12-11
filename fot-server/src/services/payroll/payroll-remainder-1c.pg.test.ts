@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { Pool } from 'pg';
@@ -75,6 +76,10 @@ import { applyPayoutsApi } from './payroll-1c-payouts.api.service.js';
 import { listPayrollRemainder, listRemainderExports, type IRemainderFilters } from './payroll-remainder-1c.service.js';
 import { ackRemainders } from './payroll-remainder-ack.service.js';
 import { approveRemainders, listRemainderApprovals, revokeRemainderApprovals } from './payroll-remainder-approvals.service.js';
+import { applyFssApi } from './payroll-fss.api.service.js';
+import { copyFssLine, deleteFssCopy, editFssLine } from './payroll-fss.edit.js';
+import type { IFssLineFields } from './payroll-fss.edit.rules.js';
+import { getFssRegistry, listEmployeeFssSalary, listFssRegistries } from './payroll-fss.journal.js';
 
 const read = (name: string) => readFileSync(fileURLToPath(new URL(`../../../../docs/migrations/${name}`, import.meta.url)), 'utf8');
 let raw: Pool | null = null;
@@ -132,7 +137,8 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
   beforeAll(async () => {
     const { Pool: PgPool } = await import('pg');
     raw = new PgPool({ connectionString: PG_URL, max: 3 });
-    await sql(`DROP TABLE IF EXISTS payroll_remainder_exports, payroll_remainder_approvals, payroll_1c_payout_to_pay_superseded, payroll_1c_payout_api_states, payroll_1c_payout_api_batches,
+    await sql(`DROP TABLE IF EXISTS payroll_fss_journal, payroll_fss_payments, payroll_fss_registries,
+                 payroll_remainder_exports, payroll_remainder_approvals, payroll_1c_payout_to_pay_superseded, payroll_1c_payout_api_states, payroll_1c_payout_api_batches,
                  payroll_1c_payout_imports, payroll_1c_payout_lines, payroll_1c_payout_documents, employee_hr_profiles,
                  employee_assignments, employee_dismissal_events, payroll_paid_amounts, skud_daily_summary,
                  attendance_adjustments, employees, org_departments, user_profiles, data_api_keys, skud_objects, schema_migrations CASCADE`);
@@ -160,7 +166,8 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
     await sql(`INSERT INTO skud_objects VALUES ($1, 'ЖК Север', 'Север корпус 2')`, [OBJ]);
     for (const name of ['328_payroll_1c_payouts.sql', '366_payroll_1c_payouts_sm_inn.sql', '367_payroll_payouts_brigade_sheet.sql',
       '379_payroll_1c_payouts_api.sql', '388_payroll_1c_payouts_manual_edit.sql', '389_payroll_1c_payout_lines_added.sql',
-      '391_payroll_remainder_approvals.sql', '394_payroll_remainder_exports.sql', '395_payroll_1c_payout_api_receipts.sql']) {
+      '391_payroll_remainder_approvals.sql', '394_payroll_remainder_exports.sql', '395_payroll_1c_payout_api_receipts.sql',
+      '356_payroll_fss_payments.sql', '411_payroll_fss_registries.sql']) {
       await sql(read(name));
     }
 
@@ -248,7 +255,7 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
       { doc_guid: '55555555-5555-4555-8555-555555555555', doc_version: null, doc_number: '0000-003500', doc_date: '2026-11-20', amount: '1000.00' },
     ]);
     expect(page.diagnostics.get(1)).toEqual({
-      net: '120000.00', paid: '51000.00', payouts: [{ method: 'Аванс', amount: '50000.00' }, { method: 'Премии', amount: '1000.00' }],
+      net: '120000.00', paid: '51000.00', fss: '0.00', payouts: [{ method: 'Аванс', amount: '50000.00' }, { method: 'Премии', amount: '1000.00' }],
     });
     expect(rows.get(2)).toMatchObject({ ready: false, reasons: ['organization_changed'], remainder: null, organization: null });
     expect(rows.get(5)).toMatchObject({ ready: false, reasons: ['not_worked'], organization: { inn: INN_SU10 } });
@@ -277,7 +284,7 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
     for (const id of [5, 8, 9, 10]) expect(rows.get(id)!.timesheet_object).toEqual({ mode: 'skud', object: null });
     expect(Object.keys(rows.get(1)!)).toEqual([
       'employee_id', 'id_all', 'full_name', 'organization', 'timesheet_object', 'month', 'ready', 'reasons', 'remainder',
-      'content_hash', 'export_state', 'last_export', 'counted_payouts',
+      'content_hash', 'export_state', 'last_export', 'counted_payouts', 'counted_fss',
     ]);
   });
 
@@ -323,7 +330,7 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
     expect(await listRemainderApprovals('2026-10')).toEqual([]);
 
     const done = await approveRemainders('2026-10', [{ employee_id: 1, remainder: '69000.00' }], USER);
-    expect(done.accepted).toEqual([{ employee_id: 1, amount: '69000.00', net: '120000.00', paid: '51000.00' }]);
+    expect(done.accepted).toEqual([{ employee_id: 1, amount: '69000.00', net: '120000.00', paid: '51000.00', fss: '0.00' }]);
     expect(await listRemainderApprovals('2026-10')).toEqual([expect.objectContaining({
       employee_id: 1, amount: '69000.00', net: '120000.00', paid: '51000.00', approved_by_name: 'Бухгалтер Ведомостей',
     })]);
@@ -429,7 +436,7 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
     // Без ворот (экран ФОТ) состояние то же: подтверждение — 1С.
     expect((await byId({ employeeIds: [8] })).get(8)!.export_state).toBe('exported');
     expect(await listRemainderExports('2026-10')).toEqual([{
-      employee_id: 8, ...lastExport, net: '100000.00', paid: '20000.00', consumed: false,
+      employee_id: 8, ...lastExport, net: '100000.00', paid: '20000.00', fss: '0.00', consumed: false,
     }]);
 
     // Удержание до проведения ведомости — changed (1С исправляет или не проводит); убрали — снова exported.
@@ -497,5 +504,135 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
     expect(await gated()).toMatchObject({ ready: false, export_state: 'changed' });
     await approveRemainders('2026-10', [{ employee_id: 8, remainder: '3000.00' }], USER);
     expect(await gated()).toMatchObject({ ready: true, remainder: '3000.00', export_state: 'ready' });
+  });
+  // Реестр прямых выплат ФСС (411): из 1С по API — без галочек; копия на часть дней с галочкой «Отражать в ЗП» —
+  // вычитается из остатка для 1С, «К выплате» и подтверждение 1С хранят ФСС; новая версия 1С с другой суммой снимает
+  // галочки; тот же больничный во втором реестре не отмечается; снятый в 1С реестр ничего не вычитает.
+  it('реестр ФСС: приём, копия с галочкой, остаток, «К выплате», подтверждение 1С, новая версия, снятие', async () => {
+    const G_FSS = 'fa000000-0000-4000-8000-000000000000';
+    const G_FSS2 = 'fb000000-0000-4000-8000-000000000000';
+    const DOC = 'Больничный лист 0000-000400 от 02.10.2026';
+    const day = (tag: string, d: number) => `<${tag}><Год>2026</Год><Мес>10</Мес><День>${d}</День></${tag}>`;
+    const fssXml = (input: { guid: string; number: string; version: number; extraRoot?: string; ivanovNet?: string }) => `<?xml version="1.0" encoding="UTF-8"?>
+<зп_документы_31><имя>РеестрПрямыхВыплатФСС_из_ЗУП_Предст_31_В_ЗУП_УПР</имя><версия>1.0</версия>
+<имя_док>Выгрузить_в_уб_ПрямыхВыплатФСС</имя_док><организация_инн>${INN_SU10}</организация_инн><организация_имя>ООО "СУ-10"</организация_имя>
+<Док_Гуид>${input.guid}</Док_Гуид><Док_Номер>${input.number}</Док_Номер><Док_Версия>${input.version}</Док_Версия>
+${day('Док_Дата', 30)}${day('ПериодРегистрации', 1)}${input.extraRoot ?? ''}<РеестрыФСС>
+<РеестрФСС><ФизЛицо><наименование>Иванов Иван Иванович</наименование><ID_FOT>1</ID_FOT></ФизЛицо>
+<БольничныйЛист>${DOC}</БольничныйЛист><НомерЛисткаНетрудоспособности>910000000001</НомерЛисткаНетрудоспособности>
+<Дней_ФСС>6</Дней_ФСС><Сумма_Всего_ФСС>8910,6</Сумма_Всего_ФСС><Сумма_НДФЛ_ФСС>1158</Сумма_НДФЛ_ФСС>
+<Сумма_Всего_БезНДФЛ_ФСС>${input.ivanovNet ?? '7752,6'}</Сумма_Всего_БезНДФЛ_ФСС>${day('ДатаНачалаОплаты', 2)}${day('ДатаОкончанияОплаты', 7)}</РеестрФСС>
+<РеестрФСС><ФизЛицо><наименование>Неизвестный Никто</наименование></ФизЛицо><Дней_ФСС>3</Дней_ФСС>
+<Сумма_Всего_ФСС>1000</Сумма_Всего_ФСС><Сумма_НДФЛ_ФСС>130</Сумма_НДФЛ_ФСС><Сумма_Всего_БезНДФЛ_ФСС>870</Сумма_Всего_БезНДФЛ_ФСС></РеестрФСС>
+</РеестрыФСС></зп_документы_31>`;
+    const fssPost = (body: string) => applyFssApi({ xml: body, keyId: null, dryRun: false });
+    const part = (amount: string, reflect: boolean, cents = Math.round(Number(amount) * 100)): IFssLineFields => ({
+      values: { dateFrom: '2026-10-03', dateTo: '2026-10-04', days: 2, grossCents: 297020, ndflCents: 38600, amountCents: cents },
+      reflect, reflectMonth: '2026-10-01',
+    });
+    const ivanov = async (gate = false) => (await byId({ employeeIds: [1] }, gate)).get(1)!;
+
+    // «Сумма» 130 000 (после «Премий» 69 000 предыдущего теста остаток 10 000).
+    calcState.byEmployee.set(1, closedCalc('130000.00'));
+    const base = await ivanov();
+    expect(base).toMatchObject({ ready: true, counted_fss: [] });
+    const BASE = base.remainder!;
+    const LESS = ((Math.round(Number(BASE) * 100) - 258420) / 100).toFixed(2);
+
+    // Приём из 1С: строки без галочек — остаток и хеш строки для 1С прежние.
+    expect(await fssPost(fssXml({ guid: G_FSS, number: '000000072', version: 1 }))).toMatchObject({
+      action: 'new', lines: 2, lines_matched: 1, lines_unmatched: 1, total: '8622.60',
+    });
+    expect(await ivanov()).toMatchObject({ remainder: BASE, content_hash: base.content_hash, counted_fss: [] });
+    const [registry] = await listFssRegistries(['2026-10']);
+    expect(registry).toMatchObject({ registry_number: '000000072', lines: 2, unmatched_lines: 1, amount: '8622.60', reflected_amount: '0.00' });
+    const opened = (await getFssRegistry(registry.id))!;
+    const root = opened.lines_list.find(line => line.employee_id === 1)!;
+    expect(root).toMatchObject({ line_kind: '1c', amount: '7752.60', source_amount: '7752.60', reflect_in_salary: false, counted: false });
+
+    // Копия на 2 дня из 6 с галочкой: «ФСС в ЗП» 2 584,20 — остаток меньше на неё; повтор после обрыва — та же копия.
+    const op = randomUUID();
+    const copy = await copyFssLine({
+      registryId: registry.id, fromLineId: root.id, operationId: op, expectedRevision: opened.revision, fields: part('2584.20', true), userId: USER,
+    });
+    expect(copy).toMatchObject({ action: 'edited', revision: opened.revision + 1 });
+    expect(await copyFssLine({
+      registryId: registry.id, fromLineId: root.id, operationId: op, expectedRevision: opened.revision, fields: part('2584.20', true), userId: USER,
+    })).toEqual({ action: 'unchanged', revision: copy.revision, changes: [], line_id: copy.line_id });
+    const withFss = await ivanov();
+    expect(withFss).toMatchObject({ ready: true, remainder: LESS });
+    expect(withFss.counted_fss).toEqual([{
+      registry_guid: G_FSS, registry_number: '000000072', registry_date: '2026-10-30', line_id: copy.line_id, amount: '2584.20',
+    }]);
+    expect(await listEmployeeFssSalary(1, '2026-10')).toEqual([expect.objectContaining({ days: 2, amount: '2584.20' })]);
+
+    // Лимит группы при копии копии и другом месяце: 2 584,20 + 5 168,41 > 7 752,60; ровно 5 168,40 — можно (без галочки).
+    await expect(copyFssLine({
+      registryId: registry.id, fromLineId: copy.line_id, operationId: randomUUID(), expectedRevision: copy.revision,
+      fields: { ...part('5168.41', true), reflectMonth: '2026-11-01' }, userId: USER,
+    })).rejects.toThrow(/больше, чем «к выплате» по 1С 7752,60/);
+    // Чужая ревизия — 409; строку 1С удалить нельзя.
+    await expect(editFssLine({
+      registryId: registry.id, lineId: root.id, expectedRevision: opened.revision, fields: part('1.00', false), userId: USER,
+    })).rejects.toMatchObject({ status: 409 });
+    await expect(deleteFssCopy({ registryId: registry.id, lineId: root.id, expectedRevision: copy.revision, userId: USER }))
+      .rejects.toMatchObject({ status: 400 });
+
+    // «К выплате» хранит ФСС: сняли галочку — отметка не действует, вернули — снова действует.
+    expect((await approveRemainders('2026-10', [{ employee_id: 1, remainder: LESS }], USER)).accepted)
+      .toEqual([expect.objectContaining({ employee_id: 1, amount: LESS, net: '130000.00', fss: '2584.20' })]);
+    expect(await ivanov(true)).toMatchObject({ ready: true, remainder: LESS });
+    const untick = await editFssLine({
+      registryId: registry.id, lineId: copy.line_id, expectedRevision: copy.revision, fields: part('2584.20', false), userId: USER,
+    });
+    expect(untick).toMatchObject({ action: 'edited', changes: ['не отражать в ЗП'] });
+    expect(await ivanov(true)).toMatchObject({ ready: false, reasons: ['not_approved'] });
+    const retick = await editFssLine({
+      registryId: registry.id, lineId: copy.line_id, expectedRevision: untick.revision, fields: part('2584.20', true), userId: USER,
+    });
+    const gated = await ivanov(true);
+    expect(gated).toMatchObject({ ready: true, remainder: LESS, export_state: 'ready' });
+
+    // Тот же больничный во втором реестре отметить нельзя.
+    await fssPost(fssXml({ guid: G_FSS2, number: '000000075', version: 1 }));
+    const second = (await getFssRegistry((await listFssRegistries(['2026-10'])).find(item => item.guid === G_FSS2)!.id))!;
+    const secondRoot = second.lines_list.find(line => line.employee_id === 1)!;
+    await expect(editFssLine({
+      registryId: second.id, lineId: secondRoot.id, expectedRevision: second.revision,
+      fields: { ...part('7752.60', true), values: { ...part('7752.60', true).values, dateFrom: '2026-10-02', dateTo: '2026-10-07', days: 6 } },
+      userId: USER,
+    })).rejects.toThrow(/уже отражён в зарплате в реестре № 000000072 от 30\.10\.2026/);
+
+    // 1С взяла остаток — подтверждение хранит ФСС.
+    expect((await ackRemainders({
+      month: '2026-10', docGuid: 'fc000000-0000-4000-8000-000000000000', documentRef: 'ПР-90',
+      rows: [{ employee_id: 1, remainder: LESS, content_hash: gated.content_hash }], keyId: null,
+    })).accepted).toHaveLength(1);
+    expect(await sql(`SELECT fss::text AS fss FROM payroll_remainder_exports WHERE employee_id = 1 AND doc_guid = $1`,
+      ['fc000000-0000-4000-8000-000000000000'])).toEqual([{ fss: '2584.20' }]);
+
+    // Новая версия 1С: сумма Иванова другая — значения 1С, галочки строки и копии сняты, ⚠; остаток прежний — changed.
+    const replaced = await fssPost(fssXml({ guid: G_FSS, number: '000000072', version: 2, ivanovNet: '7752,7' }));
+    expect(replaced).toMatchObject({ action: 'replace', warnings: [expect.stringMatching(/суммы.*галочки .* сняты/)] });
+    expect(await ivanov()).toMatchObject({ remainder: BASE, counted_fss: [] });
+    expect(await ivanov(true)).toMatchObject({ export_state: 'changed' });
+    const afterReplace = (await getFssRegistry(registry.id))!;
+    expect(afterReplace.warnings).toEqual(replaced.warnings);
+    expect(afterReplace.lines_list.find(line => line.id === copy.line_id)).toMatchObject({ reflect_in_salary: false, orphan: false });
+
+    // Отметили снова, потом 1С сняла реестр (пометка удаления): вычета нет, опоздавшая версия 2 — stale.
+    const current = (await getFssRegistry(registry.id))!;
+    await editFssLine({
+      registryId: registry.id, lineId: copy.line_id, expectedRevision: current.revision, fields: part('2584.20', true), userId: USER,
+    });
+    expect((await ivanov()).remainder).toBe(LESS);
+    expect(await fssPost(fssXml({ guid: G_FSS, number: '000000072', version: 3, extraRoot: '<Док_ПометкаУдаления>true</Док_ПометкаУдаления>' })))
+      .toMatchObject({ action: 'cancelled', found: true });
+    expect(await ivanov()).toMatchObject({ remainder: BASE, counted_fss: [] });
+    expect((await fssPost(fssXml({ guid: G_FSS, number: '000000072', version: 2, ivanovNet: '7752,7' }))).action).toBe('stale');
+    await expect(editFssLine({
+      registryId: registry.id, lineId: copy.line_id, expectedRevision: current.revision + 2, fields: part('2584.20', false), userId: USER,
+    })).rejects.toThrow(/снят в 1С/);
+    void retick;
   });
 });

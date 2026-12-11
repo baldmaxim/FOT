@@ -175,7 +175,7 @@ describe('authenticateRawToken', () => {
     expect(result).toEqual({
       ok: true,
       key: { id: 'key-1', name: 'тест', rate_limit_per_minute: 60, allow_timesheet_ack: false, allow_payroll_dismissal_import: false, allow_payroll_payouts_import: false,
-        allow_payroll_remainder_read: false, allow_portal_accounts_read: false, allowed_ips: null },
+        allow_payroll_fss_import: false, allow_payroll_remainder_read: false, allow_portal_accounts_read: false, allowed_ips: null },
     });
     expect(pgExecute.mock.calls[0][0]).toMatch(/UPDATE data_api_keys SET last_used_at/);
   });

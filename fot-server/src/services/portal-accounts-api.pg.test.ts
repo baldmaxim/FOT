@@ -179,7 +179,8 @@ d('учётки портала для auth (миграция 410) — PostgreSQL
         last_used_at timestamptz, allow_timesheet_ack boolean NOT NULL DEFAULT false,
         allow_payroll_dismissal_import boolean NOT NULL DEFAULT false,
         allow_payroll_payouts_import boolean NOT NULL DEFAULT false,
-        allow_payroll_remainder_read boolean NOT NULL DEFAULT false);
+        allow_payroll_remainder_read boolean NOT NULL DEFAULT false,
+        allow_payroll_fss_import boolean NOT NULL DEFAULT false);
       CREATE TABLE data_api_key_tables (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(), key_id uuid NOT NULL REFERENCES data_api_keys(id) ON DELETE CASCADE,
         table_name text NOT NULL, allowed_fields text[] NOT NULL, UNIQUE (key_id, table_name));

@@ -34,6 +34,7 @@ interface IReportRow {
   organization: string;
   net: number;
   paid: number;
+  fss: number;
   remainder: number;
   byMethod: string;
 }
@@ -51,11 +52,12 @@ async function main(): Promise<void> {
     '../src/services/payroll/payroll-remainder-1c.service.js');
   const columns = await load<typeof import('../src/services/payroll/payroll-calc-columns.service.js')>(
     '../src/services/payroll/payroll-calc-columns.service.js');
+  const fssSql = await load<typeof import('../src/services/payroll/payroll-fss.sql.js')>('../src/services/payroll/payroll-fss.sql.js');
   // Экранный путь фиксирует бригаду закрытого месяца (запись) — на роли только для чтения это будет видно ошибкой.
   const screenReq = { user: { id: 'check-payroll-remainder' } } as unknown as import('../src/types/index.js').AuthenticatedRequest;
   let screenChecked = 0;
   const screenMismatches: string[] = [];
-  /** Остаток экрана: calc.net (preliminary) − Σ «Выплат на карту» по способам, в копейках. */
+  /** Остаток экрана: calc.net (preliminary) − Σ «Выплат на карту» по способам − «ФСС в ЗП», в копейках. */
   const screenRemainders = async (ids: number[]): Promise<Map<number, number | null>> => {
     const calc = await columns.getCalcColumns(ids, [month], screenReq, undefined, { preliminary: true });
     const payouts = await pg.query<{ employee_id: number; amount: string }>(
@@ -66,6 +68,10 @@ async function main(): Promise<void> {
     );
     const paid = new Map<number, number>();
     for (const row of payouts) paid.set(Number(row.employee_id), (paid.get(Number(row.employee_id)) ?? 0) + cents(row.amount));
+    const fss = await pg.query<{ employee_id: number; amount: string }>(
+      fssSql.fssSalaryLinesSql('p.employee_id = ANY($1::int[])', '$2'), [ids, [`${month}-01`]],
+    );
+    for (const row of fss) paid.set(Number(row.employee_id), (paid.get(Number(row.employee_id)) ?? 0) + cents(row.amount));
     return new Map(ids.map(id => {
       const net = calc.get(id)?.net ?? null;
       return [id, net === null ? null : cents(net) - (paid.get(id) ?? 0)];
@@ -117,6 +123,7 @@ async function main(): Promise<void> {
           organization: row.organization?.name ?? '',
           net: cents(diag.net),
           paid: cents(diag.paid),
+          fss: cents(diag.fss),
           remainder,
           byMethod: [...methods].map(([method, amount]) => `${method} ${rub(amount)}`).join('; ') || 'выплат нет',
         });
@@ -169,6 +176,7 @@ async function main(): Promise<void> {
         org: row.organization,
         remainder: row.remainder / 100,
         why: `«Сумма» ФОТ ${rub(row.net)} − выплачено 1С ${rub(row.paid)} (${row.byMethod})`
+          + (row.fss !== 0 ? ` − ФСС в ЗП ${rub(row.fss)}` : '')
           + (row.remainder < 0 ? ' — переплата' : ' — не доплачено'),
       });
     }

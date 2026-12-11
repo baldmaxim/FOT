@@ -12,6 +12,8 @@ export interface DataApiKeyContext {
   allow_payroll_dismissal_import: boolean;
   /** Разрешено ли ключу присылать ведомости выплаты из 1С (POST /payroll/payouts, /payroll/payouts/cancel). */
   allow_payroll_payouts_import: boolean;
+  /** Разрешено ли ключу присылать реестры прямых выплат ФСС из 1С (POST /payroll/fss, миграция 411). */
+  allow_payroll_fss_import: boolean;
   /** Разрешено ли ключу читать «Остаток к выплате» (GET /payroll/remainder) — по нему 1С платит премии. */
   allow_payroll_remainder_read: boolean;
   /** Чтение учёток портала для auth (GET /portal-accounts, миграция 410). */

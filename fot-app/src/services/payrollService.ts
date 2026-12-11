@@ -188,6 +188,11 @@ export interface IPayrollTermsRow {
   paid_recalc_prev?: string | null;
   /** Только при paid_months: прямые выплаты ФСС (СФР) за месяцы, на руки; справочно, в «Сумму» и «Остаток» не входят. */
   fss_payments?: string | null;
+  /**
+   * Только при paid_months: «ФСС в ЗП» — строки реестров ФСС с галочкой «Отражать в ЗП» по месяцу отражения (миграция
+   * 411), NUMERIC строкой; вычитается из «Остатка к выплате», в «Сумму» не входит. null — нет; нет у старого бэкенда.
+   */
+  fss_salary?: string | null;
   /** «Расчёты»: перечислено по ведомостям 1С за месяцы, по способам выплаты; null — ведомостей нет. */
   card_payouts_by_method?: IPayrollCardPayoutByMethod[] | null;
   /** «Расчёты»: столбцы по расчёту ФОТ закрытого табеля; нет поля — сервер не считал (старый бэкенд, «весь период»). */
@@ -443,6 +448,18 @@ export interface IPayrollPayslipInfo {
   calc?: PayrollCalc;
   /** Графики месяца по дням — справочно; нет у старого бэкенда. */
   schedules?: IPayslipSchedule[];
+  /** «ФСС в ЗП» месяца — строки реестров ФСС с галочкой «Отражать в ЗП» (миграция 411); нет у старого бэкенда. */
+  fss_salary?: IPayslipFssLine[];
+}
+
+/** Строка «ФСС в ЗП» листка: реестр, период больничного, дни, сумма к выплате (NUMERIC строкой). */
+export interface IPayslipFssLine {
+  registry_number: string;
+  registry_date: string;
+  date_from: string | null;
+  date_to: string | null;
+  days: number | null;
+  amount: string;
 }
 
 /** График месяца в листке: имя и дни (YYYY-MM-DD, по — включительно). */

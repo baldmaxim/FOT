@@ -160,7 +160,7 @@ describe('decideApprovals', () => {
   const page = {
     rows: [row(1), row(2, { remainder: '100.10' }), row(3, { ready: false, reasons: ['gph'], remainder: null }), row(4, { remainder: '0.00' }),
       row(5, { remainder: '-5.00' })],
-    diagnostics: new Map([1, 2, 3, 4, 5].map(id => [id, { net: '300.1', paid: '200.1', payouts: [] }])),
+    diagnostics: new Map([1, 2, 3, 4, 5].map(id => [id, { net: '300.1', paid: '200.1', fss: '0', payouts: [] }])),
     snapshotAt: '', unmatched: [], nextAfterId: null,
   } as unknown as IRemainderPage;
 
@@ -169,7 +169,7 @@ describe('decideApprovals', () => {
       { employee_id: 1, remainder: '100.00' }, { employee_id: 2, remainder: '100.00' }, { employee_id: 3, remainder: '5.00' },
       { employee_id: 4, remainder: '0.00' }, { employee_id: 5, remainder: '-5.00' }, { employee_id: 6, remainder: '1.00' },
     ], page)).toEqual({
-      accepted: [{ employee_id: 1, amount: '100.00', net: '300.10', paid: '200.10' }],
+      accepted: [{ employee_id: 1, amount: '100.00', net: '300.10', paid: '200.10', fss: '0.00' }],
       rejected: [
         { employee_id: 2, reasons: ['changed'], remainder: '100.10' },
         { employee_id: 3, reasons: ['gph'], remainder: null },

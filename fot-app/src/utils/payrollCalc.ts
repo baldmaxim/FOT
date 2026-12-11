@@ -365,10 +365,16 @@ export const payslipDeductionRows = (
 };
 
 /**
- * «Остаток» (с НДФЛ) — итог ФОТ минус перечисленное по ведомостям 1С, в копейках; минус — переплата. Итога нет или
+ * «Остаток» (с НДФЛ) — итог ФОТ минус перечисленное по ведомостям 1С и «ФСС в ЗП» (строки реестров ФСС с галочкой,
+ * NUMERIC строками), в копейках — как «Остаток к выплате» «Расчётов» и 1С; минус — переплата. Итога нет или
  * перечисления не загрузились ('error') — null: нельзя показать весь ФОТ остатком.
  */
-export const payslipRemainder = (calc: PayrollCalc | undefined, transferred: number | 'error'): number | null => {
+export const payslipRemainder = (
+  calc: PayrollCalc | undefined,
+  transferred: number | 'error',
+  fss: ReadonlyArray<{ amount: string }> = [],
+): number | null => {
   if (!isCalcCounted(calc) || calc.net === null || transferred === 'error') return null;
-  return (Math.round(Number(calc.net) * 100) - Math.round(transferred * 100)) / 100;
+  const fssCents = fss.reduce((sum, line) => sum + Math.round(Number(line.amount) * 100), 0);
+  return (Math.round(Number(calc.net) * 100) - Math.round(transferred * 100) - fssCents) / 100;
 };

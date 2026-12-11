@@ -21,8 +21,10 @@ export interface IPayoutApiLineTarget {
   warning: string | null;
 }
 
-/** Сотрудники строк одной ведомости (месяц — её ПериодРегистрации). Только чтение. */
-export const resolvePayoutApiLines = async (doc: IPayoutApiDocument): Promise<IPayoutApiLineTarget[]> => {
+/** Сотрудники строк одной ведомости или реестра ФСС (месяц — её ПериодРегистрации). Только чтение. */
+export const resolvePayoutApiLines = async (
+  doc: Pick<IPayoutApiDocument, 'periodMonth' | 'lines'>,
+): Promise<IPayoutApiLineTarget[]> => {
   const idFots = [...new Set(doc.lines.map(line => line.idFot).filter((id): id is number => id !== null))];
   const names = [...new Set(doc.lines.map(line => normalizePayoutName(line.fullName)))];
   const [matches, byIdFot, earlierRows] = await Promise.all([

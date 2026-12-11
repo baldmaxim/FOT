@@ -21,10 +21,13 @@ export const REMAINDER_APPROVAL_MARK_LABELS: Record<RemainderApprovalMark, strin
 };
 
 const cents = (amount: string): number => Math.round(Number(amount) * 100);
+/** «ФСС в ЗП» строки и отметки в копейках: нет — 0 (до миграции 411 ФСС не вычиталась). */
+const fssCents = (amount: string | null | undefined): number => cents(amount ?? '0');
 
 /**
- * Пометка строки: отметка есть, а остаток на экране больше нуля — совпадает ли он с отправленным («Сумма» и остаток
- * те же — значит, и выплаты те же). 0,00 и минус — без пометки: после «Премий» платить уже нечего.
+ * Пометка строки: отметка есть, а остаток на экране больше нуля — совпадает ли он с отправленным («Сумма», «ФСС в ЗП» и
+ * остаток те же — значит, и выплаты те же, как проверяет сервер). 0,00 и минус — без пометки: после «Премий» платить
+ * уже нечего.
  */
 export const remainderApprovalMark = (
   row: IPayrollTermsRow,
@@ -34,7 +37,9 @@ export const remainderApprovalMark = (
   const remainder = calcRemainderAmount(row);
   const net = row.calc?.net;
   if (remainder === null || net === null || net === undefined || cents(remainder) <= 0) return null;
-  return cents(net) === cents(approval.net) && cents(remainder) === cents(approval.amount) ? 'approved' : 'changed';
+  const same = cents(net) === cents(approval.net) && cents(remainder) === cents(approval.amount)
+    && fssCents(row.fss_salary) === fssCents(approval.fss);
+  return same ? 'approved' : 'changed';
 };
 
 /** 1С взяла или выплатила остаток, а он потом изменился. */
@@ -62,7 +67,8 @@ export const remainderMarkText = (
   if (!exported.consumed) {
     // «К выплате» действует (1С видит остаток) и суммы те же, что при подтверждении.
     const same = approvalMark === 'approved' && remainder !== null && net !== null
-      && cents(net) === cents(exported.net) && cents(remainder) === cents(exported.remainder);
+      && cents(net) === cents(exported.net) && cents(remainder) === cents(exported.remainder)
+      && fssCents(row.fss_salary) === fssCents(exported.fss);
     return same ? `1С взяла${ref}` : REMAINDER_EXPORT_CHANGED_LABEL;
   }
   if (remainder !== null && cents(remainder) === 0) return `выплачено 1С${ref}`;

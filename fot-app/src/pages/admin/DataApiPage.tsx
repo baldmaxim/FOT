@@ -288,6 +288,8 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
   const [allowDismissals, setAllowDismissals] = useState(apiKey.allow_payroll_dismissal_import === true);
   // Приём ведомостей выплаты из 1С (миграция 379): суммы — «Выплаты на карту (1С)» «Расчётов».
   const [allowPayouts, setAllowPayouts] = useState(apiKey.allow_payroll_payouts_import === true);
+  // Приём реестров прямых выплат ФСС из 1С (миграция 411): «Справочник» → «Реестры ФСС», в зарплату — по галочке.
+  const [allowFss, setAllowFss] = useState(apiKey.allow_payroll_fss_import === true);
   // Чтение «Остатка к выплате» (миграция 390): 1С по нему платит премии — включают после сверки с 1С.
   const [allowRemainder, setAllowRemainder] = useState(apiKey.allow_payroll_remainder_read === true);
   // Учётки портала для auth и разрешённые IP (миграция 410): ключ с правом меняется только с кодом 2FA.
@@ -389,6 +391,9 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
       }
       if (allowPayouts !== (apiKey.allow_payroll_payouts_import === true)) {
         await dataApiService.updateKey(apiKey.id, { allow_payroll_payouts_import: allowPayouts, ...withCode });
+      }
+      if (allowFss !== (apiKey.allow_payroll_fss_import === true)) {
+        await dataApiService.updateKey(apiKey.id, { allow_payroll_fss_import: allowFss, ...withCode });
       }
       if (allowRemainder !== (apiKey.allow_payroll_remainder_read === true)) {
         await dataApiService.updateKey(apiKey.id, { allow_payroll_remainder_read: allowRemainder, ...withCode });
@@ -536,6 +541,20 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
                       <div className={styles.muted}>
                         Зарплата, аванс, отпуска, больничные, увольнения, премии — в «Выплаты на карту (1С)» «Расчётов»
                         и в «Остаток к выплате».
+                      </div>
+                    </span>
+                  </label>
+                  <label className={styles.permissionRow}>
+                    <input
+                      type="checkbox"
+                      checked={allowFss}
+                      onChange={e => setAllowFss(e.target.checked)}
+                      className={styles.permissionCheck}
+                    />
+                    <span>
+                      Разрешить приём реестров прямых выплат ФСС из 1С (POST /payroll/fss)
+                      <div className={styles.muted}>
+                        Реестры — в «Справочник» → «Реестры ФСС». Зарплату уменьшают только строки с галочкой «Отражать в ЗП».
                       </div>
                     </span>
                   </label>
@@ -859,6 +878,7 @@ export const DataApiPage: FC = () => {
                         : <span className={styles.muted}>—</span>}
                       {key.allow_payroll_dismissal_import && <span className={styles.tag}>Увольнения</span>}
                       {key.allow_payroll_payouts_import && <span className={styles.tag}>Ведомости</span>}
+                      {key.allow_payroll_fss_import && <span className={styles.tag}>ФСС</span>}
                       {key.allow_payroll_remainder_read && <span className={styles.tag}>Остаток</span>}
                       {key.allow_portal_accounts_read && <span className={styles.tag}>Учётки</span>}
                       {(key.allowed_ips?.length ?? 0) > 0 && (

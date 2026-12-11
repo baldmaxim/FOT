@@ -66,11 +66,13 @@ export const PAYROLL_CALC_HEADER_TITLES: Partial<Record<PayrollTableColumn, stri
   calc_housing: `${CALC_SOURCE}: квартира или доплата за общежитие`,
   paid_recalc: 'Из 1С, в «Сумму» не входит',
   fss_payments: 'Из 1С: больничные с 4-го дня, СФР платит напрямую, на руки; в «Сумму» и «Остаток» не входят',
+  fss_salary: 'Строки реестров ФСС с галочкой «Отражать в ЗП» («Справочник» → «Реестры ФСС») по месяцу отражения; '
+    + 'вычитаются из «Остатка к выплате», в «Сумму» не входят',
   calc_supplements: `${CALC_SOURCE}: проезд, проживание, плановая и разовая доплаты; выходное пособие — из документа `
     + 'увольнения 1С (заменяет разовую доплату «Выходное пособие при увольнении»)',
   calc_deductions: 'Расчёт ФОТ: удержания «Справочника»',
-  calc_remainder: 'Сколько осталось доплатить: «Сумма» минус «Выплаты на карту». Выплат нет — вся «Сумма»; '
-    + 'минус — выплачено больше расчёта',
+  calc_remainder: 'Сколько осталось доплатить: «Сумма» минус «Выплаты на карту» и «ФСС в ЗП». Выплат нет — вся '
+    + '«Сумма»; минус — выплачено больше расчёта',
   calc_net: 'Автоматический расчёт ФОТ, без НДФЛ — как «Сумма» в «Табель → Зарплата»: начислено по табелю '
     + '+ отпускные и больничные (1С) + доплаты − удержания (ФОТ). У ГПХ — выплаты на карту (1С) за месяц, '
     + 'выплат нет — расчёт ФОТ',
@@ -211,14 +213,17 @@ export const cardPayoutsTotal = (lines: readonly ICardPayoutLine[]): string | nu
 };
 
 /**
- * «Остаток к выплате»: «Сумма» минус все ведомости выплаты тех же месяцев, в копейках, NUMERIC строкой. Выплат нет —
- * вся «Сумма»; итог ФОТ неизвестен — null. cardPayoutsTotal здесь не годится: при одном виде выплаты он null.
+ * «Остаток к выплате»: «Сумма» минус все ведомости выплаты тех же месяцев и «ФСС в ЗП» (строки реестров ФСС с
+ * галочкой), в копейках, NUMERIC строкой — как остаток для 1С. Выплат нет — вся «Сумма»; итог ФОТ неизвестен — null.
+ * cardPayoutsTotal здесь не годится: при одном виде выплаты он null.
  */
 export const calcRemainderAmount = (row: IPayrollTermsRow): string | null => {
   const net = row.calc?.net;
   if (!present(net)) return null;
   const paid = sumAmounts(cardPayoutLines(row.card_payouts_by_method).map(line => line.amount)) ?? '0.00';
-  return ((Math.round(Number(net) * 100) - Math.round(Number(paid) * 100)) / 100).toFixed(2);
+  const fss = row.fss_salary ?? '0.00';
+  const cents = Math.round(Number(net) * 100) - Math.round(Number(paid) * 100) - Math.round(Number(fss) * 100);
+  return (cents / 100).toFixed(2);
 };
 
 /** Сумма столбца ФОТ строки, NUMERIC строкой; нет — null. «Начислено по табелю» и «Доплаты» — сумма группы. */
@@ -245,8 +250,8 @@ export const formatCalcRate = (rate: IPayrollCalcColumns['rate']): string => {
  */
 const SUM_COLUMNS: ReadonlySet<PayrollTableColumn> = new Set<PayrollTableColumn>([
   'deductions', 'calc_remainder', 'calc_rate', 'calc_timesheet', 'calc_timesheet_base', 'calc_overtime', 'calc_travel',
-  'calc_vacation', 'calc_sick', 'calc_housing', 'paid_recalc', 'fss_payments', 'calc_supplements', 'calc_deductions',
-  'calc_net',
+  'calc_vacation', 'calc_sick', 'calc_housing', 'paid_recalc', 'fss_payments', 'fss_salary', 'calc_supplements',
+  'calc_deductions', 'calc_net',
 ]);
 
 /**
@@ -263,6 +268,7 @@ const hasColumnData = (row: IPayrollTermsRow, column: PayrollTableColumn): boole
     case 'calc_net': return 'calc' in row;
     case 'paid_recalc': return present(row.paid_recalc_prev);
     case 'fss_payments': return present(row.fss_payments);
+    case 'fss_salary': return present(row.fss_salary);
     default: return isCalcSumColumn(column) && present(calcSumAmount(row, column));
   }
 };

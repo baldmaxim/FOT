@@ -306,6 +306,8 @@ export const AUDIT_ACTIONS = {
   PAYROLL_1C_PAYOUTS_IMPORTED: 'PAYROLL_1C_PAYOUTS_IMPORTED',
   // Правка ведомости в «Ведомостях 1С» (миграция 388): документ, строка, что изменилось (было → стало), ревизия.
   PAYROLL_1C_PAYOUT_EDITED: 'PAYROLL_1C_PAYOUT_EDITED',
+  // Правка реестра ФСС в «Справочнике» (миграция 411): реестр, строка, что изменилось (галочка, суммы, копия), ревизия.
+  PAYROLL_FSS_EDITED: 'PAYROLL_FSS_EDITED',
   // «К выплате» на «Расчётах» (миграция 391): месяц, отмеченные сотрудники и суммы; снятие — месяц и сотрудники.
   PAYROLL_REMAINDER_APPROVED: 'PAYROLL_REMAINDER_APPROVED',
   PAYROLL_REMAINDER_APPROVAL_REVOKED: 'PAYROLL_REMAINDER_APPROVAL_REVOKED',

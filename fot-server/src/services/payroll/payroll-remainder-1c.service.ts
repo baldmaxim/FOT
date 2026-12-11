@@ -20,6 +20,10 @@
  *
  * Подтверждения 1С (миграция 394) — тоже в снимке порции: по последнему подтверждению сотрудника за месяц и хешу строки
  * — export_state (remainderExportState); ведомость подтверждения «пришла», если её ГУИД среди учтённых ведомостей.
+ *
+ * «ФСС в ЗП» (миграция 411) — строки реестров прямых выплат ФСС с галочкой «Отражать в ЗП», месяц отражения — этот
+ * месяц (тот же фрагмент, что у экрана, payroll-fss.sql.ts): вычитаются из остатка отдельно от ведомостей, в ответе —
+ * counted_fss.
  */
 import { query, queryOne, runInReadOnlySnapshot } from '../../config/postgres.js';
 import { getContractorRootId } from '../../config/contractor.js';
@@ -32,6 +36,8 @@ import { loadObjectMeta, timesheetObjectFromMode } from '../timesheet-version-ob
 import { gphMonths, payoutLinesSql, sumCalcColumns } from './payroll-calc-columns.service.js';
 import { getPayoutForEmployees, type IPayoutMetrics } from './payroll-calc.service.js';
 import { PAYOUT_LINE_MONTH_SQL } from './payroll-1c-payouts.parser.js';
+import { fssSalaryLinesSql } from './payroll-fss.sql.js';
+import { centsToAmount, toCents } from './payroll-summary.attribution.js';
 import { lastDayOfMonth } from './payroll-payslip.rules.js';
 import {
   payrollCalcStaffWhereSql,
@@ -95,6 +101,15 @@ export interface ICountedPayout {
   amount: string;
 }
 
+/** Строка реестра ФСС с галочкой «Отражать в ЗП», вычтенная из остатка (миграция 411). */
+export interface ICountedFss {
+  registry_guid: string;
+  registry_number: string;
+  registry_date: string;
+  line_id: number;
+  amount: string;
+}
+
 export interface IRemainderApiRow {
   employee_id: number;
   id_all: string | null;
@@ -113,6 +128,8 @@ export interface IRemainderApiRow {
   /** Последнее подтверждение 1С за месяц или null. */
   last_export: IRemainderLastExport | null;
   counted_payouts: ICountedPayout[];
+  /** Строки реестров ФСС, вычтенные из остатка; пусто — ФСС в этом месяце зарплату не уменьшает. */
+  counted_fss: ICountedFss[];
 }
 
 /** Последнее подтверждение 1С: какой остаток взят и в какую ведомость «Премии». */
@@ -127,6 +144,7 @@ interface IExportRow extends IRemainderLastExport {
   employee_id: number;
   net: string;
   paid: string;
+  fss: string;
   content_hash: string;
 }
 
@@ -155,6 +173,7 @@ export interface IRemainderOptions {
 export interface IRemainderDiagnostics {
   net: string | null;
   paid: string;
+  fss: string;
   payouts: IRemainderPayout[];
 }
 
@@ -246,7 +265,7 @@ const PAYOUTS_SQL = `
    ORDER BY l.employee_id, d.doc_date, d.doc_number, d.id`;
 
 const APPROVALS_SQL = `
-  SELECT employee_id, net::text AS net, paid::text AS paid
+  SELECT employee_id, net::text AS net, paid::text AS paid, fss::text AS fss
     FROM payroll_remainder_approvals
    WHERE month = $1::date AND employee_id = ANY($2::int[])`;
 
@@ -257,11 +276,24 @@ const APPROVALS_SQL = `
  */
 const LAST_EXPORTS_SQL = `
   SELECT DISTINCT ON (x.employee_id) x.employee_id, x.doc_guid::text AS doc_guid, x.document_ref,
-         x.remainder::text AS remainder, x.net::text AS net, x.paid::text AS paid, x.content_hash,
+         x.remainder::text AS remainder, x.net::text AS net, x.paid::text AS paid, x.fss::text AS fss, x.content_hash,
          to_char(x.acked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS acked_at
     FROM payroll_remainder_exports x
    WHERE x.month = $1::date AND ($2::int[] IS NULL OR x.employee_id = ANY($2::int[]))
    ORDER BY x.employee_id, x.acked_at DESC, x.doc_guid`;
+
+/** «ФСС в ЗП» месяца по сотрудникам ($1 — id, $2 — date[] месяца). */
+const FSS_SQL = `${fssSalaryLinesSql('p.employee_id = ANY($1::int[])', '$2')}
+   ORDER BY p.employee_id, r.registry_date, r.registry_number, p.line_no`;
+
+interface IFssRow {
+  employee_id: number;
+  amount: string;
+  line_id: string;
+  registry_guid: string;
+  registry_number: string;
+  registry_date: string;
+}
 
 const UNMATCHED_SQL = `
   SELECT d.doc_guid::text AS doc_guid, d.doc_number, to_char(d.doc_date, 'YYYY-MM-DD') AS doc_date,
@@ -325,11 +357,12 @@ export const listPayrollRemainder = async (
     const calcs = await getPayoutForEmployees(ids, month, null, metrics, { fixBrigades: false, strictSources: true });
     const terms = await getTermsForPeriod(ids, monthStart, monthEnd);
     const payoutRows = ids.length === 0 ? [] : await query<IPayoutRow>(PAYOUTS_SQL, [ids, [monthStart]]);
+    const fssRows = ids.length === 0 ? [] : await query<IFssRow>(FSS_SQL, [ids, [monthStart]]);
     const unmatchedRows = await query<IUnmatchedPayoutMeta>(UNMATCHED_SQL, [monthStart]);
     const approvals = new Map<number, IRemainderApproval>();
     if (options.requireApproval && ids.length > 0) {
       const approvalRows = await query<IRemainderApproval & { employee_id: number }>(APPROVALS_SQL, [monthStart, ids]);
-      for (const row of approvalRows) approvals.set(Number(row.employee_id), { net: row.net, paid: row.paid });
+      for (const row of approvalRows) approvals.set(Number(row.employee_id), { net: row.net, paid: row.paid, fss: row.fss });
     }
     const lastExports = new Map<number, IExportRow>();
     if (ids.length > 0) {
@@ -345,6 +378,11 @@ export const listPayrollRemainder = async (
       const id = Number(row.employee_id);
       payoutsByEmployee.set(id, [...(payoutsByEmployee.get(id) ?? []), row]);
     }
+    const fssByEmployee = new Map<number, IFssRow[]>();
+    for (const row of fssRows) {
+      const id = Number(row.employee_id);
+      fssByEmployee.set(id, [...(fssByEmployee.get(id) ?? []), row]);
+    }
     const unmatchedLines: IUnmatchedPayoutLine[] = unmatchedRows.map(row => ({
       full_name_1c: row.full_name_1c,
       person_id_all: row.person_id_all,
@@ -359,6 +397,8 @@ export const listPayrollRemainder = async (
       const payouts = payoutsByEmployee.get(employeeId) ?? [];
       const codes = person.org_codes ?? [];
       const byDocument = payouts.map((payout): IRemainderPayout => ({ method: payout.method, amount: payout.amount }));
+      const fssLines = fssByEmployee.get(employeeId) ?? [];
+      const fss = centsToAmount(fssLines.reduce((sum, line) => sum + toCents(line.amount), 0));
       const computed = remainderRow({
         calc,
         net: columns.net,
@@ -371,12 +411,14 @@ export const listPayrollRemainder = async (
         payoutIdConflict: payouts.some(payout => payout.id_conflict === true),
         dismissedInMonth: person.dismissed_in_month === true,
         organizationConnected: codes.length !== 1 || REMAINDER_CONNECTED_ORGANIZATIONS.has(codes[0]),
+        fss,
       });
       const result = options.requireApproval ? approvalGate(computed, approvals.get(employeeId) ?? null) : computed;
-      diagnostics.set(employeeId, { net: result.net, paid: result.paid, payouts: byDocument });
+      diagnostics.set(employeeId, { net: result.net, paid: result.paid, fss: result.fss, payouts: byDocument });
       const counted = payouts.filter(payout => Number(payout.amount) !== 0);
       const contentHash = remainderContentHash({
         employeeId, month, ready: result.ready, reasons: result.reasons, remainder: result.remainder, net: result.net, paid: result.paid,
+        fss: result.fss,
       });
       const lastExport = lastExports.get(employeeId) ?? null;
       const consumed = lastExport !== null && counted.some(payout => payout.doc_guid === lastExport.doc_guid);
@@ -408,6 +450,15 @@ export const listPayrollRemainder = async (
             doc_date: payout.doc_date,
             amount: payout.amount,
           })),
+        counted_fss: fssLines
+          .filter(line => toCents(line.amount) !== 0)
+          .map(line => ({
+            registry_guid: line.registry_guid,
+            registry_number: line.registry_number,
+            registry_date: line.registry_date,
+            line_id: Number(line.line_id),
+            amount: line.amount,
+          })),
       };
     });
 
@@ -427,6 +478,8 @@ export interface IRemainderExportItem extends IRemainderLastExport {
   /** «Сумма» и выплаты месяца при подтверждении — экран сравнивает со своими. */
   net: string;
   paid: string;
+  /** «ФСС в ЗП» при подтверждении (миграция 411; у прежних 0). */
+  fss: string;
   /** Ведомость «Премии» этого подтверждения уже учтена в ФОТ. */
   consumed: boolean;
 }
@@ -448,6 +501,7 @@ export const listRemainderExports = async (month: string): Promise<IRemainderExp
       remainder: row.remainder,
       net: row.net,
       paid: row.paid,
+      fss: row.fss,
       acked_at: row.acked_at,
       consumed: counted.has(`${Number(row.employee_id)}|${row.doc_guid}`),
     }));

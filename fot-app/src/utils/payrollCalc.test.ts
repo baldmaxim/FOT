@@ -447,6 +447,13 @@ describe('листок: «Остаток»', () => {
     expect(payslipRemainder(closed({ net: '100000.00' }), 100_000.01)).toBe(-0.01);
   });
 
+  it('«ФСС в ЗП» вычитается, как в «Расчётах» и 1С: Агарков, копия на 2 дня из 6; без строк — как раньше', () => {
+    expect(payslipRemainder(closed({ net: '120000.00' }), 50_000, [{ amount: '2584.20' }])).toBe(67_415.8);
+    expect(payslipRemainder(closed({ net: '120000.00' }), 50_000, [])).toBe(70_000);
+    expect(payslipRemainder(preliminary({ net: '0.30' }), 0.1, [{ amount: '0.10' }, { amount: '0.10' }])).toBe(0);
+    expect(payslipRemainder(closed(), 'error', [{ amount: '1.00' }])).toBeNull();
+  });
+
   it('ведомости не загрузились, итог неизвестен или расчёта нет — остатка нет', () => {
     expect(payslipRemainder(closed(), 'error')).toBeNull();
     expect(payslipRemainder(preliminary({ net: null }), 0)).toBeNull();

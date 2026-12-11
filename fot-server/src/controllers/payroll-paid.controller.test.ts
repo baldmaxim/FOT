@@ -21,6 +21,10 @@ const payslip = vi.hoisted(() => ({ getPayslipInfo: vi.fn() }));
 
 vi.mock('../services/payroll/payroll-payslip.service.js', () => payslip);
 
+const fss = vi.hoisted(() => ({ listEmployeeFssSalary: vi.fn(async () => [] as unknown[]) }));
+
+vi.mock('../services/payroll/payroll-fss.journal.js', () => fss);
+
 import { payrollPaidController } from './payroll-paid.controller.js';
 
 const makeRes = () => {
@@ -144,7 +148,8 @@ describe('Расчётный листок месяца', () => {
     await payrollPaidController.getPayslip(makeReq({ query: { month: '2026-07' } } as Partial<AuthenticatedRequest>), res);
 
     expect(res.statusCode).toBe(200);
-    expect(res.body.data).toEqual(info);
+    expect(res.body.data).toEqual({ ...info, fss_salary: [] });
+    expect(fss.listEmployeeFssSalary).toHaveBeenCalledWith(42, '2026-07');
     expect(payslip.getPayslipInfo).toHaveBeenCalledWith(
       42, '2026-07', expect.objectContaining({ user: expect.any(Object) }), { preliminary: false },
     );
@@ -164,6 +169,21 @@ describe('Расчётный листок месяца', () => {
 
     expect(res.statusCode).toBe(200);
     expect(payslip.getPayslipInfo).toHaveBeenCalledWith(42, '2026-09', expect.anything(), { preliminary: expected });
+  });
+
+  it('«ФСС в ЗП» месяца — в ответе листка (вычитается из «Остатка»)', async () => {
+    payslip.getPayslipInfo.mockResolvedValue({ month: '2026-11' });
+    const line = {
+      registry_number: '000000072', registry_date: '2026-11-30', date_from: '2026-10-31', date_to: '2026-11-01', days: 2,
+      amount: '2584.20',
+    };
+    fss.listEmployeeFssSalary.mockResolvedValueOnce([line]);
+    const res = makeRes();
+
+    await payrollPaidController.getPayslip(makeReq({ query: { month: '2026-11' } } as Partial<AuthenticatedRequest>), res);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.data).toEqual({ month: '2026-11', fss_salary: [line] });
   });
 
   it('без доступа к сотруднику — 403, табель не собирается', async () => {

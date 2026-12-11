@@ -20,7 +20,7 @@ import {
 /** Столбцы сумм «Расчётов» с сортировкой и фильтром на клиенте. */
 const AMOUNT_VIEW_KEYS: ReadonlySet<PayrollTableColumn> = new Set<PayrollTableColumn>([
   'calc_net', 'calc_remainder', 'card_payouts', 'deductions', 'calc_rate', 'calc_timesheet', 'calc_vacation',
-  'calc_sick', 'fss_payments', 'paid_recalc', 'calc_supplements', 'calc_deductions',
+  'calc_sick', 'fss_payments', 'fss_salary', 'paid_recalc', 'calc_supplements', 'calc_deductions',
 ]);
 
 export const isPayrollAmountViewColumn = (key: string): key is PayrollTableColumn => (

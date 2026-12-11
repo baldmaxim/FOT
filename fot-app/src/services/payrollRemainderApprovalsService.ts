@@ -12,6 +12,8 @@ export interface IRemainderApproval {
   amount: string;
   net: string;
   paid: string;
+  /** «ФСС в ЗП» месяца при отправке (миграция 411); нет у старого бэкенда — 0. */
+  fss?: string;
   approved_at: string;
   approved_by_name: string | null;
 }
@@ -27,6 +29,8 @@ export interface IRemainderExport {
   remainder: string;
   net: string;
   paid: string;
+  /** «ФСС в ЗП» при подтверждении (миграция 411); нет у старого бэкенда — 0. */
+  fss?: string;
   acked_at: string;
   consumed: boolean;
 }

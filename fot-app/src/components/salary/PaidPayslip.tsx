@@ -2,6 +2,7 @@ import type { FC } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
 import { payslipQueryOptions } from '../../hooks/usePayrollPaid';
+import type { IPayslipFssLine } from '../../services/payrollService';
 import type { IEmployeePayout1c } from '../../services/payroll1cPayoutsService';
 import { PAYOUT_ORIGIN_LABELS, payoutOrganizationLabel } from '../../utils/payroll1cJournal';
 import { isCalcCounted, payslipRemainder } from '../../utils/payrollCalc';
@@ -30,6 +31,20 @@ const formatTotal = (value: number | null): string => (value === null ? '—' : 
 /** YYYY-MM-DD → ДД.ММ.ГГГГ. */
 const formatDocDate = (date: string): string => date.split('-').reverse().join('.');
 
+/** Сумма «ФСС в ЗП» листка в копейках → рубли; строк нет — null. */
+const payslipFssTotal = (lines: readonly IPayslipFssLine[]): number | null => (
+  lines.length === 0 ? null : lines.reduce((sum, line) => sum + Math.round(Number(line.amount) * 100), 0) / 100
+);
+
+/** Период больничного строки реестра: «31.10–05.11.2026 · 2 дн.»; чего нет — того не пишем. */
+const fssPeriodText = (line: IPayslipFssLine): string => {
+  const period = line.date_from && line.date_to
+    ? `${formatDocDate(line.date_from)}–${formatDocDate(line.date_to)}`
+    : '';
+  const days = line.days === null ? '' : `${line.days} дн.`;
+  return [period, days].filter(Boolean).join(' · ');
+};
+
 /**
  * Выбранный месяц вкладки «Зарплата» — расчётный листок, порядок как в «Условиях» (расчёт над выплаченным):
  *  - «Расчёт ФОТ» по табелю, закрыт он или нет (PayslipCalcSection) — с формулами и столбцом «1С»: в нём все статьи
@@ -39,7 +54,8 @@ const formatDocDate = (date: string): string => date.split('-').reverse().join('
  *  - долги прошлых месяцев из ведомости бригады (PayslipDebtSection) — расшифровка строки «Погашение долгов»;
  *  - «Перечислено (1С)» — ведомости выплаты за месяц начисления (дата ведомости бывает уже в следующем месяце): вид,
  *    организация, откуда пришла, комментарий ведомости и основание строк;
- *  - «Остаток» — итог ФОТ минус перечисленное: НДФЛ в итоге ФОТ не вычтен, поэтому он сидит в остатке.
+ *  - «ФСС в ЗП» — строки реестров ФСС с галочкой «Отражать в ЗП» по месяцу отражения («Справочник» → «Реестры ФСС»);
+ *  - «Остаток» — итог ФОТ минус перечисленное и «ФСС в ЗП»: НДФЛ в итоге ФОТ не вычтен, поэтому он сидит в остатке.
  */
 export const PaidPayslip: FC<IPaidPayslipProps> = ({
   employeeId, month, amounts, totals, transfers, transferred, transfersFailed,
@@ -49,7 +65,9 @@ export const PaidPayslip: FC<IPaidPayslipProps> = ({
   const rateLines = payslipRateLines(info?.rate_allowances);
   const calc = info?.calc;
   const hasPaid = totals.accrued !== null || totals.deducted !== null;
-  const remainder = payslipRemainder(calc, transfersFailed ? 'error' : transferred ?? 0);
+  const fssLines = info?.fss_salary ?? [];
+  const remainder = payslipRemainder(calc, transfersFailed ? 'error' : transferred ?? 0, fssLines);
+  const fssTotal = payslipFssTotal(fssLines);
 
   return (
     <div className={styles.payslip}>
@@ -146,6 +164,45 @@ export const PaidPayslip: FC<IPaidPayslipProps> = ({
                   <tr>
                     <th scope="row" colSpan={2}>Всего перечислено</th>
                     <td className={styles.num}>{formatTotal(transferred)}</td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        </section>
+      )}
+
+      {fssLines.length > 0 && (
+        <section className={styles.part} aria-label="ФСС в ЗП">
+          <p className={styles.partTitle}>ФСС в ЗП</p>
+          <div className={styles.scroll}>
+            <table className={styles.table}>
+              <colgroup>
+                <col />
+                <col className={styles.sumCol} />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th scope="col">Реестр прямых выплат</th>
+                  <th scope="col" className={styles.num}>Сумма</th>
+                </tr>
+              </thead>
+              <tbody>
+                {fssLines.map((line, index) => (
+                  <tr key={`${line.registry_number}-${line.registry_date}-${index}`}>
+                    <th scope="row" className={styles.kind}>
+                      <span className={styles.kindName}>№ {line.registry_number} от {formatDocDate(line.registry_date)}</span>
+                      {fssPeriodText(line) && <span className={styles.kindNote}>{fssPeriodText(line)}</span>}
+                    </th>
+                    <td className={styles.num}>{formatPaidAmount(Number(line.amount))}</td>
+                  </tr>
+                ))}
+              </tbody>
+              {fssLines.length > 1 && (
+                <tfoot>
+                  <tr>
+                    <th scope="row">Всего ФСС в ЗП</th>
+                    <td className={styles.num}>{formatTotal(fssTotal)}</td>
                   </tr>
                 </tfoot>
               )}

@@ -141,7 +141,8 @@ const setProfile = (employeeId: number, month: string, objectKey: string) => {
 describe.skipIf(!PG_URL)('«Расчёты»: группы отделов и объект месяца на PostgreSQL', () => {
   beforeAll(async () => {
     await pg.pool!.query(`
-      DROP TABLE IF EXISTS payroll_fss_payments, payroll_1c_payout_imports, payroll_1c_payout_lines, payroll_1c_payout_documents,
+      DROP TABLE IF EXISTS payroll_fss_journal, payroll_fss_payments, payroll_fss_registries, payroll_remainder_approvals,
+        payroll_remainder_exports, data_api_keys, payroll_1c_payout_imports, payroll_1c_payout_lines, payroll_1c_payout_documents,
         employee_hr_profiles, employee_assignments, employee_dismissal_events, skud_daily_summary, attendance_adjustments,
         employee_dormitory_stays, payroll_compensation_stops, payroll_rate_values, payroll_rates,
         payroll_paid_amounts, payroll_planned_supplements, payroll_settings, payroll_item_types,
@@ -235,6 +236,11 @@ describe.skipIf(!PG_URL)('«Расчёты»: группы отделов и о�
     await pg.pool!.query(migration('367_payroll_payouts_brigade_sheet.sql'));
     // «Выплаты ФСС» (356) — список «Расчётов» читает таблицу.
     await pg.pool!.query(migration('356_payroll_fss_payments.sql'));
+    // Реестры ФСС (411): столбцы «Выплаты ФСС (1С)» и «ФСС в ЗП»; заглушки таблиц, которые 411 дополняет.
+    await pg.pool!.query(`CREATE TABLE data_api_keys (id uuid PRIMARY KEY);
+      CREATE TABLE payroll_remainder_approvals (employee_id integer, month date, net numeric, paid numeric, amount numeric);
+      CREATE TABLE payroll_remainder_exports (employee_id integer, month date, net numeric, paid numeric, remainder numeric)`);
+    await pg.pool!.query(migration('411_payroll_fss_registries.sql'));
 
     // Акимов: Химки в сентябре, Мытищи в октябре.
     setProfile(1, '2026-09', KHIMKI);

@@ -11,6 +11,7 @@ import { getPaidAmounts } from '../services/payroll/payroll-paid.service.js';
 import { listDismissalOrders } from '../services/payroll/payroll-1c-dismissals.service.js';
 import { getPaidDebts } from '../services/payroll/payroll-paid-debts.service.js';
 import { getPayslipInfo } from '../services/payroll/payroll-payslip.service.js';
+import { listEmployeeFssSalary } from '../services/payroll/payroll-fss.journal.js';
 import { canReadPayrollEmployee } from '../services/payroll/payroll-scope.service.js';
 
 const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Ожидается месяц YYYY-MM');
@@ -89,8 +90,12 @@ const getPayslip = async (req: AuthenticatedRequest, res: Response): Promise<voi
       return;
     }
     const { month, preliminary } = payslipQuerySchema.parse(req.query);
-    const data = await getPayslipInfo(employeeId, month, req, { preliminary: preliminary === '1' });
-    res.json({ success: true, data });
+    const [info, fssSalary] = await Promise.all([
+      getPayslipInfo(employeeId, month, req, { preliminary: preliminary === '1' }),
+      // «ФСС в ЗП» (миграция 411) — вычитается из «Остатка» листка, как в «Расчётах».
+      listEmployeeFssSalary(employeeId, month),
+    ]);
+    res.json({ success: true, data: { ...info, fss_salary: fssSalary } });
   } catch (err) {
     if (err instanceof z.ZodError) {
       res.status(400).json({ success: false, error: err.errors[0]?.message ?? 'Некорректные данные' });

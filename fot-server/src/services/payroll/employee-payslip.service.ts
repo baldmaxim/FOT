@@ -22,6 +22,8 @@ import { loadEmployeePeriods, type IPayrollPeriod } from './payroll-employee-per
 import { assembleMonthBasis, loadMonthBasisSources } from './payroll-month-basis.service.js';
 import { getPaidAmounts } from './payroll-paid.service.js';
 import { listEmployeePayouts1c } from './payroll-1c-payouts.service.js';
+import { listEmployeeFssSalary } from './payroll-fss.journal.js';
+import { toCents } from './payroll-summary.attribution.js';
 import { loadPayslipSchedules, splitWorkedDays } from './payroll-payslip.service.js';
 import { lastDayOfMonth, type IPayslipWorkedDays } from './payroll-payslip.rules.js';
 import { getTermsForPeriod } from './payroll-terms.service.js';
@@ -156,24 +158,29 @@ export const buildEmployeePayslip = async (
   if (!employee) return null;
   const period = await loadPeriod(employeeId, month);
 
+  // «ФСС в ЗП» месяца — в сальдо, как в «Остатке к выплате».
+  const fssCents = async (): Promise<number> => (await listEmployeeFssSalary(employeeId, month))
+    .reduce((sum, line) => sum + toCents(line.amount), 0);
   let payslip: EmployeePayslip;
   if (source === '1c') {
-    const [paid, payouts, workedDays] = await Promise.all([
+    const [paid, payouts, workedDays, fss] = await Promise.all([
       getPaidAmounts(employeeId, month, month),
       listEmployeePayouts1c(employeeId, month, month),
       loadWorkedDays(employeeId, month, period),
+      fssCents(),
     ]);
     if (paid.length === 0) return null;
     const header: IEmployeePayslipHeader = { month, ...employee, period, worked_days: workedDays };
-    payslip = buildPayslipFrom1c(header, paid, payouts);
+    payslip = buildPayslipFrom1c(header, paid, payouts, fss);
   } else {
     if (!period) return null;
     const [closed, gph] = await Promise.all([loadClosedBasis(employeeId, month, period), isGphMonth(employeeId, month)]);
     if (!closed || gph) return { state: 'not_ready', month };
-    const [calcs, payouts, schedules] = await Promise.all([
+    const [calcs, payouts, schedules, fss] = await Promise.all([
       getPayoutForEmployees([employeeId], month, req, undefined, { fixBrigades: false }),
       listEmployeePayouts1c(employeeId, month, month),
       loadPayslipSchedules(employeeId, month),
+      fssCents(),
     ]);
     const calc = calcs.get(employeeId);
     if (!calc || calc.state !== 'closed' || !isFotCalcComplete(calc)) return { state: 'not_ready', month };
@@ -184,7 +191,7 @@ export const buildEmployeePayslip = async (
       worked_days: calc.worked_days,
       schedules,
     };
-    payslip = buildPayslipFromFot(header, calc, payouts);
+    payslip = buildPayslipFromFot(header, calc, payouts, fss);
   }
   if (payslip.state !== 'ready') return payslip;
   return { ...payslip, viewed_at: await loadPayslipViewedAt(employeeId, month) };

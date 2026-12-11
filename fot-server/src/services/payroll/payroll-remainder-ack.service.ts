@@ -56,6 +56,8 @@ export interface IRemainderAckDecision {
   remainder: string;
   net: string;
   paid: string;
+  /** «ФСС в ЗП» (миграция 411). */
+  fss: string;
   content_hash: string;
 }
 
@@ -93,6 +95,7 @@ export const decideRemainderAcks = (
         remainder: row.remainder as string,
         net: diag.net as string,
         paid: diag.paid,
+        fss: diag.fss,
         content_hash: row.content_hash,
       });
     }
@@ -103,12 +106,13 @@ export const decideRemainderAcks = (
 // Повтор той же ведомости с тем же хешем не сдвигает дату подтверждения.
 const UPSERT_SQL = `
   INSERT INTO payroll_remainder_exports
-         (employee_id, month, doc_guid, document_ref, remainder, net, paid, content_hash, data_api_key_id, acked_at)
-  SELECT u.employee_id, $1::date, $2::uuid, $3, u.remainder, u.net, u.paid, u.content_hash, $4::uuid, now()
-    FROM unnest($5::int[], $6::numeric[], $7::numeric[], $8::numeric[], $9::text[])
-         AS u(employee_id, remainder, net, paid, content_hash)
+         (employee_id, month, doc_guid, document_ref, remainder, net, paid, fss, content_hash, data_api_key_id, acked_at)
+  SELECT u.employee_id, $1::date, $2::uuid, $3, u.remainder, u.net, u.paid, u.fss, u.content_hash, $4::uuid, now()
+    FROM unnest($5::int[], $6::numeric[], $7::numeric[], $8::numeric[], $9::text[], $10::numeric[])
+         AS u(employee_id, remainder, net, paid, content_hash, fss)
   ON CONFLICT (employee_id, month, doc_guid) DO UPDATE
      SET document_ref = EXCLUDED.document_ref, remainder = EXCLUDED.remainder, net = EXCLUDED.net, paid = EXCLUDED.paid,
+         fss = EXCLUDED.fss,
          data_api_key_id = EXCLUDED.data_api_key_id,
          acked_at = CASE WHEN payroll_remainder_exports.content_hash = EXCLUDED.content_hash
                          THEN payroll_remainder_exports.acked_at ELSE EXCLUDED.acked_at END,
@@ -142,6 +146,7 @@ export const ackRemainders = async (input: {
       accept.map(row => row.net),
       accept.map(row => row.paid),
       accept.map(row => row.content_hash),
+      accept.map(row => row.fss),
     ]);
     const ackedAt = new Map(written.map(row => [Number(row.employee_id), row.acked_at]));
     for (const row of accept) {

@@ -44,6 +44,8 @@ vi.mock('./payroll-month-basis.service.js', () => ({
   }),
 }));
 vi.mock('../timesheet-export.service.js', () => ({ fetchTimesheetDataForEmployees: vi.fn(async () => ({})) }));
+// «ФСС в ЗП» (411) — в стабе схемы реестров ФСС нет: без строк.
+vi.mock('./payroll-fss.journal.js', () => ({ listEmployeeFssSalary: vi.fn(async () => []) }));
 vi.mock('./payroll-payslip.service.js', () => ({
   splitWorkedDays: vi.fn(() => fx.live),
   loadPayslipSchedules: vi.fn(async () => [{ name: 'ОФИС пятидневка', from: '2026-10-01', to: '2026-10-31' }]),

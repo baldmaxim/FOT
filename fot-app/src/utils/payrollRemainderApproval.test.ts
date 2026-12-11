@@ -30,6 +30,19 @@ describe('remainderApprovalMark', () => {
     expect(remainderApprovalMark(row(1, '121000.00', ['51000.00']), approval(1, '70000.00', '120000.00', '50000.00'))).toBe('changed');
   });
 
+  it('«ФСС в ЗП» (галочка в реестре ФСС): та же — к выплате; поставили или сняли после отправки — изменился', () => {
+    const withFss = { ...approval(1, '67415.80', '120000.00', '50000.00'), fss: '2584.20' };
+    expect(remainderApprovalMark(row(1, '120000.00', ['50000.00'], { fss_salary: '2584.20' }), withFss)).toBe('approved');
+    expect(remainderApprovalMark(row(1, '120000.00', ['50000.00']), withFss)).toBe('changed');
+    expect(remainderApprovalMark(row(1, '120000.00', ['50000.00'], { fss_salary: '2584.20' }), approval(1, '70000.00', '120000.00', '50000.00')))
+      .toBe('changed');
+    // Тот же остаток, а выплаты и ФСС поменялись местами — сервер отметку не примет (сравнивает и ФСС).
+    expect(remainderApprovalMark(row(1, '120000.00', ['47415.80'], { fss_salary: '5168.40' }), withFss)).toBe('changed');
+    // Отметка до миграции 411 (без fss) — ФСС 0.
+    expect(remainderApprovalMark(row(1, '120000.00', ['50000.00'], { fss_salary: null }), approval(1, '70000.00', '120000.00', '50000.00')))
+      .toBe('approved');
+  });
+
   it('без отметки, 0,00 после «Премий», минус, не посчитан — без пометки', () => {
     const sent = approval(1, '70000.00', '120000.00', '50000.00');
     expect(remainderApprovalMark(row(1, '120000.00', ['50000.00']), undefined)).toBeNull();
