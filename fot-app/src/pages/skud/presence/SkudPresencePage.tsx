@@ -299,7 +299,10 @@ export const SkudPresencePage: FC = () => {
       )}
 
       {isSingleObjectView && filtered.buckets[0] ? (
-        <ObjectDetailView bucket={filtered.buckets[0]} className={styles.singleObjectView} />
+        // Один объект — в колонке той же сетки: шириной карточки, а не на всю страницу; люди раскрываются внутри.
+        <div className={styles.grid}>
+          <ObjectDetailView bucket={filtered.buckets[0]} className={styles.singleObjectView} />
+        </div>
       ) : (
         <div className={styles.grid}>
           {filtered.buckets.map(bucket => (
