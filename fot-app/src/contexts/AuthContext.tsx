@@ -1,7 +1,7 @@
 /* eslint-disable react-refresh/only-export-components */
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import * as Sentry from '@sentry/react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { ACCOUNT_DISMISSED_EVENT, apiClient, ApiError, getSessionToken, setSessionToken, subscribeSessionToken } from '../api/client';
 import {
   dashboardKeys,
@@ -11,7 +11,7 @@ import {
   timesheetKeys,
 } from '../api/queryKeys';
 import { wsService } from '../services/websocket';
-import { presenceByObjectQueryKey } from '../hooks/useEmployeeDirectory';
+import { presenceByObjectQueryKey, presenceExportFiltersQueryKey } from '../hooks/useEmployeeDirectory';
 import { useRealtimeQueryInvalidation } from '../hooks/useRealtimeQueryInvalidation';
 import type { RoleLabel } from '../services/rolesService';
 import { profileCanEditPage, profileCanViewPage } from '../utils/pageAccess';
@@ -86,6 +86,11 @@ interface AuthContextType extends AuthState {
    * столбца «Зарплата» — после смены назначений прежние суммы не показываются, пока сервер не подтвердит доступ.
    */
   teamSalaryEpoch: number;
+  /**
+   * Эпоха доступа к «Сотрудникам на объектах» (миграция 409): растёт при каждом 'profile:access_changed'. Входит в ключи
+   * экрана и фильтров выгрузки — после снятия объекта прежние данные не показываются, пока сервер не ответит заново.
+   */
+  presenceAccessEpoch: number;
   getRoleLabel: (code: string) => string;
   /**
    * @deprecated Используйте canViewPage/canEditPage или isAdmin.
@@ -95,6 +100,14 @@ interface AuthContextType extends AuthState {
 }
 
 const AuthContext = createContext<AuthContextType | null>(null);
+
+/** Данные «Сотрудников на объектах» и фильтров выгрузки — снять запросы в полёте и убрать из кэша. */
+const dropPresenceQueries = (queryClient: QueryClient): void => {
+  for (const queryKey of [presenceByObjectQueryKey(), presenceExportFiltersQueryKey()]) {
+    void queryClient.cancelQueries({ queryKey });
+    queryClient.removeQueries({ queryKey });
+  }
+};
 
 const initialState: AuthState = {
   user: null,
@@ -112,6 +125,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [roles, setRoles] = useState<RoleLabel[]>([]);
   const [token, setToken] = useState<string | null>(getSessionToken());
   const [teamSalaryEpoch, setTeamSalaryEpoch] = useState(0);
+  const [presenceAccessEpoch, setPresenceAccessEpoch] = useState(0);
   const queryClient = useQueryClient();
 
   useEffect(() => subscribeSessionToken(setToken), []);
@@ -227,6 +241,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Зарплаты своих (миграция 382) — следующей учётке в этой вкладке не достаются и из кэша.
     queryClient.removeQueries({ queryKey: teamSalaryKeys.all });
     setTeamSalaryEpoch(epoch => epoch + 1);
+    dropPresenceQueries(queryClient);
+    setPresenceAccessEpoch(epoch => epoch + 1);
     setRoles([]);
     setState({ ...initialState, loading: false });
   }, [queryClient]);
@@ -315,9 +331,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       void refreshProfileRef.current();
       void queryClient.invalidateQueries({ queryKey: structureKeys.all });
       void queryClient.invalidateQueries({ queryKey: employeesKeys.all });
-      // Приписка сотрудника к объектам изменилась → /skud-presence должен
-      // перетянуть свежий scope (вкл. is_unrestricted и assigned_object_ids).
-      void queryClient.invalidateQueries({ queryKey: presenceByObjectQueryKey() });
+      // Приписка сотрудника к объектам изменилась → /skud-presence перетягивает свежий scope (вкл. is_unrestricted и
+      // assigned_object_ids). Новая эпоха в ключе: прежние данные экрана и фильтров выгрузки не показываются, пока сервер
+      // не ответит заново (на медленной сети снятый объект не висит до ответа).
+      setPresenceAccessEpoch(epoch => epoch + 1);
+      dropPresenceQueries(queryClient);
       // Списки на /timesheet (mode=assigned), админ-панели прямых подчинённых,
       // объектов СКУД и назначений отделов — staleTime до 5 мин, без инвалидации
       // показывают отозванного сотрудника/объект до истечения окна.
@@ -467,6 +485,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     canEditPage,
     canManageAsHrAdmin,
     teamSalaryEpoch,
+    presenceAccessEpoch,
     getRoleLabel,
     hasPermission,
   };

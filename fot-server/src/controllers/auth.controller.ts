@@ -20,7 +20,7 @@ import { pushService } from '../services/push.service.js';
 import type { AuthenticatedRequest, SystemRole, UserProfile, UserProfileResponse } from '../types/index.js';
 import { LOGIN_2FA_ENABLED } from '../config/features.js';
 import { PASSWORD_RESET_TOKEN_TTL_MS } from '../config/password-reset.js';
-import { isAdminAreaPageKey } from '../config/access-control.js';
+import { isAdminAreaPageKey, PAGE_PATHS } from '../config/access-control.js';
 import { DEPUTY_ROLE_DEPARTMENT_PAGES, getRolePageAccess, listDeputyAutoAccessPages } from '../services/access-control.service.js';
 import { getRoleByCode, getRoleById } from '../services/roles-cache.service.js';
 import {
@@ -45,6 +45,8 @@ import {
   STAFF_TAB_PAGES,
 } from '../services/staff-tab-access.service.js';
 import { TIMEKEEPER_ROLE_CODE, expandTimekeeperAccessibleDepartmentIds, loadTimekeeperScopeSnapshot } from '../services/timekeeper-scope.service.js';
+import { loadPresenceViewGrant } from '../services/presence-view-grant.service.js';
+import { isStrictOrgWide } from '../services/presence-view-access.service.js';
 import { verify2FA, useRecoveryCode } from './auth-2fa.controller.js';
 import {
   clearSessionCookies,
@@ -184,6 +186,20 @@ async function buildProfileResponse(
       : role.code === 'hr' || role.all_departments_scope === true,
   });
 
+  // Выдача персонального просмотра «Сотрудники на объектах» (миграция 409) — зеркало гардов маршрута: правка назначений,
+  // экран и «Все объекты» по роли (матрица уже очищена от админ-ключей у роли без админки) и строгий охват «вся
+  // организация» — тот же isStrictOrgWide, что у сервера (company_scope выше при сбое отдаёт 'all').
+  const can_grant_presence_view = (!!role.is_admin || (
+    page_access['/admin/users/access']?.can_edit === true
+    && page_access[PAGE_PATHS.SKUD_PRESENCE]?.can_view === true
+    && page_access[PAGE_PATHS.SKUD_PRESENCE_ALL_OBJECTS]?.can_view === true
+  )) && await isStrictOrgWide({
+    userId: profile.id,
+    isAdmin: !!role.is_admin,
+    roleCode: role.code,
+    allDepartmentsScope: role.all_departments_scope === true,
+  });
+
   // Авто-выдача «руководительских» страниц отключается флагом роли (миграция 221):
   // узкие роли (например «Менеджер МТС») не должны получать «Управление кадрами»
   // только из-за того, что человеку назначен отдел.
@@ -271,6 +287,16 @@ async function buildProfileResponse(
     page_access[STAFF_TAB_PAGES[tab]] = { can_view: true, can_edit: true };
   }
 
+  // Персональный просмотр «Сотрудники на объектах» (миграция 409) — зеркало последней ветки resolveEffectivePageAccess:
+  // только просмотр экрана. Если экран открыт одной галочкой, технические права экрана из роли не действуют (их гарды
+  // требуют экран по роли) — убираем, чтобы фронт не показал «Организации заказчиков».
+  const presenceViewGrant = !role.is_admin && (await loadPresenceViewGrant(profile.employee_id)).granted;
+  if (presenceViewGrant && !page_access[PAGE_PATHS.SKUD_PRESENCE]?.can_view) {
+    page_access[PAGE_PATHS.SKUD_PRESENCE] = { can_view: true, can_edit: false };
+    delete page_access[PAGE_PATHS.SKUD_PRESENCE_ALL_OBJECTS];
+    delete page_access[PAGE_PATHS.SKUD_PRESENCE_CUSTOMER_ORGS];
+  }
+
   // «Приём на работу» (миграция 399) — зеркало ветки в resolveEffectivePageAccess: ключ решает только флаг и охват
   // (отдел кадров, кадровый админ, админ, галочка ИТ, участник бланка), роль его не даёт; только просмотр.
   const onboardingScope = await resolveOnboardingScope({
@@ -289,7 +315,7 @@ async function buildProfileResponse(
   // человеку на роли только с личным кабинетом иначе в них не попасть. Админ-ключи роли выше режутся по-прежнему
   // только флагом роли. Галочка «Приём на работу» впускает только при включённом флаге.
   const has_admin_access = roleHasAdminArea || payrollSectionAccess
-    || staffTabGrants.some(tab => tab !== 'onboarding') || onboardingScope === 'it';
+    || staffTabGrants.some(tab => tab !== 'onboarding') || onboardingScope === 'it' || presenceViewGrant;
 
   const response: UserProfileResponse = {
     id: profile.id,
@@ -322,6 +348,7 @@ async function buildProfileResponse(
     has_team_salary_access,
     staff_tab_role_edit: staffTabFlags.roleEdit,
     can_grant_staff_tabs: staffTabFlags.canGrant,
+    can_grant_presence_view,
     // Кнопки «Перевести в неактивные» / «Вернуть в активные» (миграция 381): флаг учётки, не роль.
     can_manage_staff_inactive: profile.can_manage_staff_inactive === true,
     is_weekend_responsible,

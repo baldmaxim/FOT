@@ -5,7 +5,8 @@ import jwt from 'jsonwebtoken';
 
 /**
  * Гейт кнопки «Организации заказчиков» (GET/PUT /api/skud/presence-customer-orgs, миграция 398):
- * открывает правка ключа /skud-presence/customer-orgs; его просмотр и правка «Настроек СКУД» — 403.
+ * открывает правка ключа /skud-presence/customer-orgs вместе с экраном по роли; его просмотр и правка «Настроек СКУД» —
+ * 403. Без экрана по роли (в том числе при одной персональной галочке экрана, миграция 409) — 403.
  * Роутер настоящий, контроллеры — заглушки со счётчиком вызовов.
  */
 
@@ -40,10 +41,14 @@ vi.mock('../services/access-control.service.js', async () => {
       req: { user: { is_admin?: boolean } },
       page: string,
       action: 'view' | 'edit',
+      options: { presenceGrant?: boolean } = {},
     ) => {
       if (req.user.is_admin) return true;
       if (h.grants.has(`${page}:edit`)) return true;
-      return action === 'view' && h.grants.has(`${page}:view`);
+      if (action === 'view' && h.grants.has(`${page}:view`)) return true;
+      // Персональная галочка открывает только просмотр экрана и не входит в «экран по роли».
+      return page === '/skud-presence' && action === 'view' && options.presenceGrant !== false
+        && h.grants.has('presence-view-grant');
     }),
   };
 });
@@ -95,11 +100,27 @@ d('/skud-presence/customer-orgs — кнопка «Организации зак
     h.grants.clear();
   });
 
-  it.each(METHODS)('правка ключа (не админ): %s → 200', async (method) => {
+  it.each(METHODS)('правка ключа и экран по роли (не админ): %s → 200', async (method) => {
     h.grants.add('/skud-presence/customer-orgs:edit');
+    h.grants.add('/skud-presence:view');
     const res = await send(method);
     expect(res.status).toBe(200);
     expect(h.calls).toEqual([`customerOrgs.${method === 'get' ? 'list' : 'save'}`]);
+  });
+
+  it.each(METHODS)('правка ключа без экрана по роли: %s → 403', async (method) => {
+    h.grants.add('/skud-presence/customer-orgs:edit');
+    const res = await send(method);
+    expect(res.status).toBe(403);
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it.each(METHODS)('правка ключа и экран только персональной галочкой: %s → 403', async (method) => {
+    h.grants.add('/skud-presence/customer-orgs:edit');
+    h.grants.add('presence-view-grant');
+    const res = await send(method);
+    expect(res.status).toBe(403);
+    expect(h.calls).toHaveLength(0);
   });
 
   it.each(METHODS)('только просмотр ключа: %s → 403', async (method) => {

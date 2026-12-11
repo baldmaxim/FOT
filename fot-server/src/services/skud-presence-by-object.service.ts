@@ -115,6 +115,28 @@ export function mergePresenceResponses(
   return { ...assigned, total_online: totalOnline, buckets, scope_mode: 'object_employee' };
 }
 
+/**
+ * Объекты персонального просмотра (миграция 409) — целиком поверх прежнего скоупа: бакеты этих объектов из `base`
+ * (частичные «свои люди» или отфильтрованные по view-отделам) убираются и заменяются целыми из `whole`, поэтому люди
+ * и счётчики не задваиваются. Остальные бакеты `base` — как были. НЕ мутирует вход (оба — ссылки на SWR-кэш).
+ */
+export function replaceWithWholeObjects(
+  base: IPresenceByObjectResponse,
+  whole: IPresenceByObjectResponse,
+  objectIds: readonly string[],
+): IPresenceByObjectResponse {
+  const replaced = new Set(objectIds);
+  const kept = base.buckets.filter(bucket => bucket.object_id === null || !replaced.has(bucket.object_id));
+  const wholeBuckets = whole.buckets
+    .filter(bucket => bucket.object_id !== null && replaced.has(bucket.object_id))
+    .map(({ is_partial: _partial, ...bucket }) => bucket);
+  const buckets = [...kept, ...wholeBuckets].sort((a, b) =>
+    compareByCountThenName(a.online_count, b.online_count, a.object_name, b.object_name),
+  );
+  const totalOnline = buckets.reduce((sum, bucket) => sum + bucket.online_count, 0);
+  return { ...base, total_online: totalOnline, buckets };
+}
+
 const CACHE_TTL_MS = 30_000;
 const CACHE_STALE_MS = 10 * 60_000;
 // SWR-кэш, ключуется по отсортированному списку allowedObjectIds (или '__all__'),

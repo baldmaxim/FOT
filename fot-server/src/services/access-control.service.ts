@@ -2,6 +2,7 @@ import { query } from '../config/postgres.js';
 import {
   DEFAULT_ACCESS_PAGE_CATALOG,
   isPersonalPageKey,
+  PAGE_PATHS,
   type PageCatalogItem,
 } from '../config/access-control.js';
 import { getRoleByCode, getRoleById, invalidateRolesCache } from './roles-cache.service.js';
@@ -18,6 +19,7 @@ import {
 } from './payroll/payroll-access.service.js';
 import { EMPLOYEE_PAYSLIP_PAGE, getRequestEmployeePayslipAccess } from './employee-payslip-access.service.js';
 import { getRequestStaffTabGrant, staffTabByPage } from './staff-tab-access.service.js';
+import { getRequestPresenceViewGrant } from './presence-view-grant.service.js';
 import { getRequestOnboardingScope, HIRING_ONBOARDING_PAGE } from './hiring-onboarding-access.service.js';
 import type { AuthenticatedRequest } from '../types/index.js';
 
@@ -286,7 +288,7 @@ export async function resolveRolePageAccess(
  * которые им и выдаются авто-грантом. Узкие роли отключают авто-выдачу флагом
  * manager_auto_access.
  */
-export async function resolveEffectivePageAccess(
+async function resolvePageAccessWithoutPresenceGrant(
   req: AuthenticatedRequest,
   pagePath: string,
   action: 'view' | 'edit',
@@ -343,6 +345,28 @@ export async function resolveEffectivePageAccess(
     return hasHiringAutoAccess(req.user.employee_id, req.user.is_admin);
   }
   return false;
+}
+
+/** Экран «Сотрудники на объектах»: его единственный ключ, который открывает персональная галочка (миграция 409). */
+const PRESENCE_VIEW_PAGE = PAGE_PATHS.SKUD_PRESENCE;
+
+/**
+ * Эффективная проверка доступа к странице (см. resolvePageAccessWithoutPresenceGrant) плюс персональный просмотр
+ * «Сотрудники на объектах» (миграция 409). Галочка проверяется последней и даёт только view своего ключа: правку,
+ * технические права экрана («Все объекты», «Организации заказчиков») и другие страницы она не открывает.
+ *
+ * options.presenceGrant = false — экран без галочки (по роли, назначениям, админ): от него зависят прежний скоуп
+ * экрана и его технические права (hasBasePresencePageAccess в read-scope-grants.service).
+ */
+export async function resolveEffectivePageAccess(
+  req: AuthenticatedRequest,
+  pagePath: string,
+  action: 'view' | 'edit',
+  options: { presenceGrant?: boolean } = {},
+): Promise<boolean> {
+  if (await resolvePageAccessWithoutPresenceGrant(req, pagePath, action)) return true;
+  if (options.presenceGrant === false || pagePath !== PRESENCE_VIEW_PAGE || action !== 'view') return false;
+  return (await getRequestPresenceViewGrant(req)).granted;
 }
 
 /**

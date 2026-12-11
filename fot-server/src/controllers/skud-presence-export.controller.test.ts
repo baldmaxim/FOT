@@ -11,10 +11,23 @@ const scope = vi.hoisted(() => ({
   objects: { is_unrestricted: true, object_ids: [] as string[] },
   employeeIds: 'all' as Set<number> | 'all',
   viewScope: false,
+  /** Экран по роли (без персональной галочки, миграция 409). */
+  roleView: true,
+  allObjects: false,
+  grant: { granted: false, objectIds: [] as string[] },
 }));
 
 vi.mock('../services/employee-skud-object-access.service.js', () => ({
   resolveAccessibleObjectIdsForRequest: vi.fn(async () => scope.objects),
+}));
+
+vi.mock('../services/read-scope-grants.service.js', () => ({
+  hasBasePresencePageAccess: vi.fn(async () => scope.roleView),
+  hasPresenceAllObjectsGrant: vi.fn(async () => scope.roleView && scope.allObjects),
+}));
+
+vi.mock('../services/presence-view-grant.service.js', () => ({
+  getRequestPresenceViewGrant: vi.fn(async () => scope.grant),
 }));
 
 vi.mock('../services/data-scope.service.js', () => ({
@@ -98,6 +111,9 @@ beforeEach(() => {
   scope.objects = { is_unrestricted: true, object_ids: [] };
   scope.employeeIds = 'all';
   scope.viewScope = false;
+  scope.roleView = true;
+  scope.allObjects = false;
+  scope.grant = { granted: false, objectIds: [] };
   collectMock.mockReset();
   collectMock.mockResolvedValue([day(1)]);
   vi.mocked(resolveAccessibleObjectIdsForRequest).mockClear();
@@ -206,6 +222,99 @@ describe('exportPresenceByObject — visibility', () => {
     expect(collectMock).toHaveBeenCalledWith(expect.objectContaining({
       visibility: expect.objectContaining({ hasObjectViewScope: true }),
     }));
+  });
+});
+
+describe('exportPresenceByObject — персональный просмотр (миграция 409)', () => {
+  const exportDay = async () => {
+    const res = makeRes();
+    await skudPresenceExportController.exportPresenceByObject(
+      req({}, { date_from: '2026-08-04', date_to: '2026-08-04' }), res,
+    );
+    return collectMock.mock.calls[0]?.[0]?.visibility;
+  };
+
+  it('только галочка: её объекты целиком, без своих людей на других объектах', async () => {
+    scope.objects = { is_unrestricted: false, object_ids: ['own-obj'] };
+    scope.employeeIds = new Set([441]);
+    scope.roleView = false;
+    scope.grant = { granted: true, objectIds: ['alia'] };
+
+    expect(await exportDay()).toEqual({
+      isUnrestricted: false,
+      assignedObjectIds: new Set(['alia']),
+      allowedEmployeeIds: new Set(),
+      hasObjectViewScope: false,
+    });
+    expect(hasObjectViewScope).not.toHaveBeenCalled();
+  });
+
+  it('фильтры выгрузки и «Статистика за месяц» — та же visibility только по галочке', async () => {
+    scope.objects = { is_unrestricted: false, object_ids: ['own-obj'] };
+    scope.employeeIds = new Set([441]);
+    scope.roleView = false;
+    scope.grant = { granted: true, objectIds: ['alia'] };
+    const personal = {
+      isUnrestricted: false,
+      assignedObjectIds: new Set(['alia']),
+      allowedEmployeeIds: new Set(),
+      hasObjectViewScope: false,
+    };
+
+    await skudPresenceExportController.getPresenceExportFilters(
+      req({ date_from: '2026-08-04', date_to: '2026-08-04' }), makeRes(),
+    );
+    await skudPresenceExportController.exportPresenceMonthStats(req({}, { month: '2026-09' }), makeRes());
+
+    expect(collectMock).toHaveBeenCalledTimes(2);
+    expect(collectMock.mock.calls[0][0].visibility).toEqual(personal);
+    expect(collectMock.mock.calls[1][0].visibility).toEqual(personal);
+  });
+
+  it('галочка без объектов — пусто, без запасного перехода к своим людям', async () => {
+    scope.objects = { is_unrestricted: false, object_ids: [] };
+    scope.employeeIds = new Set([441]);
+    scope.roleView = false;
+    scope.grant = { granted: true, objectIds: [] };
+
+    expect(await exportDay()).toEqual({
+      isUnrestricted: false,
+      assignedObjectIds: new Set(),
+      allowedEmployeeIds: new Set(),
+      hasObjectViewScope: false,
+    });
+  });
+
+  it('галочка не включает «Все объекты» роли без экрана по роли', async () => {
+    scope.objects = { is_unrestricted: false, object_ids: [] };
+    scope.roleView = false;
+    scope.allObjects = true;
+    scope.grant = { granted: true, objectIds: ['alia'] };
+
+    expect(await exportDay()).toMatchObject({ isUnrestricted: false, assignedObjectIds: new Set(['alia']) });
+  });
+
+  it('экран по роли + галочка: прежняя visibility и объекты галочки целиком', async () => {
+    scope.objects = { is_unrestricted: false, object_ids: ['own-obj'] };
+    scope.employeeIds = new Set([7]);
+    scope.viewScope = true;
+    scope.grant = { granted: true, objectIds: ['alia'] };
+
+    expect(await exportDay()).toEqual({
+      isUnrestricted: false,
+      assignedObjectIds: new Set(['own-obj']),
+      allowedEmployeeIds: new Set([7]),
+      hasObjectViewScope: true,
+      wholeObjectIds: new Set(['alia']),
+    });
+  });
+
+  it('«Все объекты» по роли — все, галочка не сужает', async () => {
+    scope.objects = { is_unrestricted: false, object_ids: [] };
+    scope.allObjects = true;
+    scope.grant = { granted: true, objectIds: ['alia'] };
+
+    expect(await exportDay()).toMatchObject({ isUnrestricted: true, assignedObjectIds: new Set() });
   });
 });
 

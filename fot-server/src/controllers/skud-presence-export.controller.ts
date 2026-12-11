@@ -9,8 +9,7 @@
 import { Response } from 'express';
 import { z } from 'zod';
 import type { AuthenticatedRequest } from '../types/index.js';
-import { resolveAccessibleObjectIdsForRequest } from '../services/employee-skud-object-access.service.js';
-import { hasPresenceAllObjectsGrant } from '../services/read-scope-grants.service.js';
+import { resolvePresenceViewPolicy } from '../services/presence-view-policy.service.js';
 import { resolveAccessibleEmployeeIds, hasObjectViewScope } from '../services/data-scope.service.js';
 import {
   assertExportSize,
@@ -68,19 +67,40 @@ function sendWorkbookBuffer(res: Response, buffer: Buffer, fileName: string): vo
   res.send(buffer);
 }
 
-/** Скоуп страницы — union из четырёх режимов, а не пересечение (см. getPresenceByObject). */
+/**
+ * Скоуп выгрузок — та же политика, что у экрана (presence-view-policy.service). Режим role — прежнее правило выгрузки
+ * без изменений (union из четырёх режимов, а не пересечение) плюс объекты галочки целиком; personal — только объекты
+ * галочки: «свои люди» на других объектах не добавляются (пустое множество сотрудников).
+ */
 async function resolveVisibility(req: AuthenticatedRequest): Promise<IPresenceExportVisibility> {
-  const scope = await resolveAccessibleObjectIdsForRequest(req);
-  // «Сотрудники на объектах — все объекты»: фильтры и Excel видят то же, что экран.
-  const isUnrestricted = scope.is_unrestricted || await hasPresenceAllObjectsGrant(req);
-  const allowedEmployeeIds = await resolveAccessibleEmployeeIds(req);
-  const viewScope = isUnrestricted ? false : await hasObjectViewScope(req);
-  return {
-    isUnrestricted,
-    assignedObjectIds: new Set(isUnrestricted && !scope.is_unrestricted ? [] : scope.object_ids),
-    allowedEmployeeIds,
-    hasObjectViewScope: viewScope,
-  };
+  const policy = await resolvePresenceViewPolicy(req);
+  switch (policy.mode) {
+    case 'all':
+      // «Сотрудники на объектах — все объекты»: фильтры и Excel видят то же, что экран.
+      return {
+        isUnrestricted: true,
+        assignedObjectIds: new Set(),
+        allowedEmployeeIds: await resolveAccessibleEmployeeIds(req),
+        hasObjectViewScope: false,
+      };
+    case 'role':
+      return {
+        isUnrestricted: false,
+        assignedObjectIds: new Set(policy.objectIds),
+        allowedEmployeeIds: await resolveAccessibleEmployeeIds(req),
+        hasObjectViewScope: await hasObjectViewScope(req),
+        // Без галочки visibility прежняя, без поля.
+        ...(policy.extraObjectIds.length > 0 ? { wholeObjectIds: new Set(policy.extraObjectIds) } : {}),
+      };
+    case 'personal':
+    case 'none':
+      return {
+        isUnrestricted: false,
+        assignedObjectIds: new Set(policy.mode === 'personal' ? policy.objectIds : []),
+        allowedEmployeeIds: new Set(),
+        hasObjectViewScope: false,
+      };
+  }
 }
 
 function sendExportError(res: Response, error: PresenceExportError): void {

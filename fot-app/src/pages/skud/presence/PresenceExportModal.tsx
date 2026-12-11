@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useOverlayDismiss } from '../../../hooks/useOverlayDismiss';
 import { useToast } from '../../../contexts/ToastContext';
+import { useAuth } from '../../../contexts/AuthContext';
+import { presenceExportFiltersQueryKey } from '../../../hooks/useEmployeeDirectory';
 import { skudService } from '../../../services/skudService';
 import { triggerBlobDownload } from '../../../utils/download';
 import { presetRange, todayIso, type PresetKey } from '../../../components/feedback/deptStats';
@@ -40,6 +42,8 @@ const pruneSelection = (prev: Set<string>, available: Set<string>): Set<string> 
 export const PresenceExportModal: FC<IPresenceExportModalProps> = ({ onClose }) => {
   const overlayHandlers = useOverlayDismiss(onClose);
   const toast = useToast();
+  // Смена доступа к объектам — новый ключ: список фильтров прежнего доступа не показывается.
+  const { presenceAccessEpoch } = useAuth();
   const today = useMemo(() => todayIso(), []);
   const initial = useMemo(() => presetRange('month', todayIso()), []);
   const monthOptions = useMemo(() => buildMonthOptions(today), [today]);
@@ -70,7 +74,7 @@ export const PresenceExportModal: FC<IPresenceExportModalProps> = ({ onClose }) 
   const periodValid = !!range.from && !!range.to && range.from <= range.to;
 
   const filtersQuery = useQuery({
-    queryKey: ['presence-export-filters', range.from, range.to],
+    queryKey: [...presenceExportFiltersQueryKey(), presenceAccessEpoch, range.from, range.to],
     queryFn: ({ signal }) => skudService.getPresenceExportFilters(range.from, range.to, signal),
     enabled: periodValid,
     staleTime: 60_000,

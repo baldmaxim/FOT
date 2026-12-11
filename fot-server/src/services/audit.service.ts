@@ -339,6 +339,8 @@ export const AUDIT_ACTIONS = {
   EMPLOYEE_TEAM_SALARY_ACCESS_CHANGED: 'EMPLOYEE_TEAM_SALARY_ACCESS_CHANGED',
   // «Проживание»/«Удержания» в назначениях (миграция 351): галочка вкладки поставлена или снята.
   EMPLOYEE_STAFF_TAB_ACCESS_CHANGED: 'EMPLOYEE_STAFF_TAB_ACCESS_CHANGED',
+  // Персональный просмотр «Сотрудники на объектах» (миграция 409): галочка и объекты — до и после, одной записью.
+  EMPLOYEE_PRESENCE_VIEW_ACCESS_CHANGED: 'EMPLOYEE_PRESENCE_VIEW_ACCESS_CHANGED',
   // «Общежитие» (миграция 314): проживание сотрудника — добавлено, изменено (было → стало), удалено.
   DORMITORY_STAY_ADDED: 'DORMITORY_STAY_ADDED',
   DORMITORY_STAY_UPDATED: 'DORMITORY_STAY_UPDATED',

@@ -128,15 +128,19 @@ export const useDashboardPresenceQuery = (
 });
 
 export const presenceByObjectQueryKey = () => ['presence-by-object'] as const;
+/** Фильтры выгрузки «Сотрудники на объектах» (объекты и группы за период). */
+export const presenceExportFiltersQueryKey = () => ['presence-export-filters'] as const;
 
 interface IUsePresenceByObjectQueryOptions {
   enabled?: boolean;
   refetchInterval?: number | false;
+  /** Эпоха доступа (AuthContext.presenceAccessEpoch): смена доступа — новый ключ, прежние данные не показываются. */
+  accessEpoch?: number;
 }
 
 export const usePresenceByObjectQuery = (options?: IUsePresenceByObjectQueryOptions) =>
   useQuery<IPresenceByObjectResponse>({
-    queryKey: presenceByObjectQueryKey(),
+    queryKey: [...presenceByObjectQueryKey(), options?.accessEpoch ?? 0],
     queryFn: ({ signal }) => skudService.getPresenceByObject(signal),
     enabled: options?.enabled ?? true,
     refetchInterval: options?.refetchInterval ?? 30_000,

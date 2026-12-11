@@ -84,6 +84,8 @@ vi.mock('./skud-write.controller.js', () => ({ skudWriteController: {} }));
 vi.mock('./skud-travel.controller.js', () => ({ skudTravelController: {} }));
 
 import { skudController } from './skud.controller.js';
+// Экран «Сотрудники на объектах» обслуживает отдельный контроллер (миграция 409): маршрут ведёт туда.
+import { skudPresenceByObjectController } from './skud-presence-by-object.controller.js';
 
 const FOREIGN_DEPT = 'aaaaaaaa-0000-0000-0000-000000000001';
 const PRESENCE = '/skud-presence';
@@ -124,7 +126,7 @@ describe('«Сотрудники на объектах — все объекты
   it('с базовым ключом и правом → все объекты, scope_mode all', async () => {
     h.grants = new Set([PRESENCE, ALL_OBJECTS]);
     const res = makeRes();
-    await skudController.getPresenceByObject(makeReq(), res as unknown as Response);
+    await skudPresenceByObjectController.getPresenceByObject(makeReq(), res as unknown as Response);
     expect(h.getPresenceByObject).toHaveBeenCalledWith({ allowedObjectIds: 'all' });
     expect(res.body).toMatchObject({ data: { scope_mode: 'all', is_unrestricted: true, assigned_object_ids: [] } });
   });
@@ -132,21 +134,23 @@ describe('«Сотрудники на объектах — все объекты
   it('без права → прежний ограниченный режим (сотрудники скоупа)', async () => {
     h.grants = new Set([PRESENCE]);
     const res = makeRes();
-    await skudController.getPresenceByObject(makeReq(), res as unknown as Response);
+    await skudPresenceByObjectController.getPresenceByObject(makeReq(), res as unknown as Response);
     expect(res.body).toMatchObject({ data: { scope_mode: 'employee', is_unrestricted: false } });
   });
 
   it('право без базового просмотра страницы не действует', async () => {
     h.grants = new Set([ALL_OBJECTS]);
     const res = makeRes();
-    await skudController.getPresenceByObject(makeReq(), res as unknown as Response);
-    expect(res.body).toMatchObject({ data: { scope_mode: 'employee', is_unrestricted: false } });
+    await skudPresenceByObjectController.getPresenceByObject(makeReq(), res as unknown as Response);
+    // Без экрана (ни роли, ни галочки) гард маршрута не пустит; обработчик сам по себе отдаёт пусто, не «все».
+    expect(h.getPresenceByObject).not.toHaveBeenCalledWith({ allowedObjectIds: 'all' });
+    expect(res.body).toMatchObject({ data: { scope_mode: 'object', is_unrestricted: false, assigned_object_ids: [] } });
   });
 
   it('право «Обзора» не расширяет «Сотрудников на объектах» (независимость)', async () => {
     h.grants = new Set([PRESENCE, DASHBOARD, ALL_DEPARTMENTS]);
     const res = makeRes();
-    await skudController.getPresenceByObject(makeReq(), res as unknown as Response);
+    await skudPresenceByObjectController.getPresenceByObject(makeReq(), res as unknown as Response);
     expect(res.body).toMatchObject({ data: { scope_mode: 'employee', is_unrestricted: false } });
   });
 
@@ -249,7 +253,7 @@ describe('администратор — поведение прежнее', () 
   it('«Сотрудники на объектах»: неограниченный скоуп из общего резолвера', async () => {
     h.objectScope = { is_unrestricted: true, object_ids: [] };
     const res = makeRes();
-    await skudController.getPresenceByObject(makeReq({}, true), res as unknown as Response);
+    await skudPresenceByObjectController.getPresenceByObject(makeReq({}, true), res as unknown as Response);
     expect(res.body).toMatchObject({ data: { scope_mode: 'all', is_unrestricted: true } });
   });
 });

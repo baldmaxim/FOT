@@ -53,7 +53,7 @@ const grantRefusal = async (employeeId: number): Promise<string | null> => {
 };
 
 /** Вкладка появляется и пропадает без перезахода. Уникального индекса по employee_id нет — шлём всем учёткам. */
-async function emitAccessChangedForEmployee(employeeId: number): Promise<void> {
+export async function emitAccessChangedForEmployee(employeeId: number): Promise<void> {
   const io = getIo();
   if (!io) return;
   const rows = await query<{ id: string }>('SELECT id FROM user_profiles WHERE employee_id = $1', [employeeId]);

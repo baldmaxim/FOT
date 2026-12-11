@@ -37,7 +37,12 @@ describe('изоляция прав «все объекты», «все отде
         || text.includes("'/staff-control/all-employees'"))
       .map(({ file }) => file)
       .sort();
-    expect(users).toEqual(['config/access-control.ts']);
+    expect(users).toEqual([
+      'config/access-control.ts',
+      // Гард выдачи персонального просмотра «Сотрудники на объектах» (миграция 409): выдаёт только тот, у кого «Все
+      // объекты» по роли. Скоуп данных ключ здесь не расширяет.
+      'routes/admin.routes.ts',
+    ]);
   });
 
   it('read-scope-grants.service импортируют только экраны «Сотрудники на объектах», «Обзор» и скоуп кадров', () => {
@@ -46,10 +51,13 @@ describe('изоляция прав «все объекты», «все отде
       .map(({ file }) => file)
       .sort();
     expect(importers).toEqual([
-      'controllers/skud-presence-export.controller.ts',
+      // Экран «Сотрудники на объектах» (миграция 409): обработчик и гард технических прав экрана.
+      'controllers/skud-presence-by-object.controller.ts',
       'controllers/skud.controller.ts',
       'controllers/structure.controller.ts',
       'services/employee-scope-filter.service.ts',
+      // Политика скоупа экрана и обеих его выгрузок (миграция 409) — выгрузки берут право отсюда.
+      'services/presence-view-policy.service.ts',
     ]);
   });
 

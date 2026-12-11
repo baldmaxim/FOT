@@ -28,9 +28,23 @@ const hasGrantWithBasePage = async (
   return resolveEffectivePageAccess(req, grantPage, 'view');
 };
 
-/** «Сотрудники на объектах — все объекты». */
-export const hasPresenceAllObjectsGrant = (req: AuthenticatedRequest): Promise<boolean> =>
-  hasGrantWithBasePage(req, PAGE_PATHS.SKUD_PRESENCE, PAGE_PATHS.SKUD_PRESENCE_ALL_OBJECTS);
+/**
+ * Экран «Сотрудники на объектах» без персональной галочки (миграция 409): роль, назначения, админ. Галочка открывает
+ * экран только по своим объектам — прежний скоуп экрана и технические права («Все объекты», «Организации заказчиков»)
+ * держатся на этом экране, а не на галочке.
+ */
+export const hasBasePresencePageAccess = (req: AuthenticatedRequest): Promise<boolean> =>
+  resolveEffectivePageAccess(req, PAGE_PATHS.SKUD_PRESENCE, 'view', { presenceGrant: false });
+
+/**
+ * «Сотрудники на объектах — все объекты». Базовый экран — без персональной галочки: она не должна включать техническое
+ * право роли, которое без экрана не действовало.
+ */
+export const hasPresenceAllObjectsGrant = async (req: AuthenticatedRequest): Promise<boolean> => {
+  if (req.user.is_admin) return false;
+  if (!(await hasBasePresencePageAccess(req))) return false;
+  return resolveEffectivePageAccess(req, PAGE_PATHS.SKUD_PRESENCE_ALL_OBJECTS, 'view');
+};
 
 /** «Обзор — все отделы». */
 export const hasDashboardAllDepartmentsGrant = (req: AuthenticatedRequest): Promise<boolean> =>

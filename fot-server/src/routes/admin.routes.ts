@@ -5,6 +5,7 @@ import { timesheetOfficeController } from '../controllers/timesheet-office.contr
 import { timesheetViewAccessController } from '../controllers/timesheet-view-access.controller.js';
 import { brigadeOutputAccessController } from '../controllers/brigade-output-access.controller.js';
 import { staffTabAccessController } from '../controllers/staff-tab-access.controller.js';
+import { presenceViewAccessController } from '../controllers/presence-view-access.controller.js';
 import {
   authenticate,
   requireAnyPageAccess,
@@ -188,6 +189,10 @@ router.put('/employees/:id/deductions-access', requirePageAccess('/admin/users/a
 // Галочка ИТ «Приём на работу» (миграция 399): ключ без правки по роли — выдаёт только админ (is_admin).
 router.get('/employees/:id/onboarding-access', requirePageAccess('/admin/users/access', 'view'), requireRolePageAccess('/staff-control/onboarding', 'edit'), noStore, staffTabAccessController.onboarding.get);
 router.put('/employees/:id/onboarding-access', requirePageAccess('/admin/users/access', 'edit'), requireRolePageAccess('/staff-control/onboarding', 'edit'), staffTabAccessController.onboarding.set);
+// Персональный просмотр «Сотрудники на объектах» (миграция 409): галочка и объекты одним сохранением. Экран и «Все
+// объекты» — ПО РОЛИ: получивший галочку раздавать её не может. Строгий охват «вся организация» проверяет контроллер.
+router.get('/employees/:id/presence-view-access', requirePageAccess('/admin/users/access', 'view'), requireRolePageAccess('/skud-presence', 'view'), requireRolePageAccess('/skud-presence/all-objects', 'view'), noStore, presenceViewAccessController.get);
+router.put('/employees/:id/presence-view-access', requirePageAccess('/admin/users/access', 'edit'), requireRolePageAccess('/skud-presence', 'view'), requireRolePageAccess('/skud-presence/all-objects', 'view'), presenceViewAccessController.set);
 
 // «Режим табелирования» в «Управлении кадрами»: «Офис» отделу или сотруднику с блокировкой
 // выбора объекта (миграция 291). Отдельное право — только администратор и кадровый админ.

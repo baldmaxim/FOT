@@ -136,6 +136,7 @@ const makeRes = () => {
 type StaffProfile = {
   page_access: PageAccess;
   has_admin_access: boolean;
+  can_grant_presence_view: boolean;
   staff_tab_role_edit: { dormitory: boolean; deductions: boolean; onboarding: boolean };
   can_grant_staff_tabs: { dormitory: boolean; deductions: boolean; onboarding: boolean };
 };
@@ -154,15 +155,27 @@ const ADMIN_ALL = { dormitory: true, deductions: true, onboarding: true };
 /** Флаг бланков приёма (миграция 399) и профиль — по тексту SQL. */
 const onboardingFlag = { on: false };
 
-/** Ответы базы: галочки сотрудника 501 и ограничение админа по компании. */
-const db = (opts: { grants?: string[]; companyRoots?: string[]; grantsFail?: boolean } = {}) => {
+/** Ответы базы: галочки сотрудника 501, персональный просмотр (миграция 409) и ограничение админа по компании. */
+const db = (opts: {
+  grants?: string[];
+  companyRoots?: string[];
+  grantsFail?: boolean;
+  presence?: boolean;
+  presenceFail?: boolean;
+  companyFail?: boolean;
+} = {}) => {
   pgQuery.mockImplementation((async (sql: string) => {
     const text = String(sql);
+    if (text.includes('employee_presence_objects')) {
+      if (opts.presenceFail) throw new Error('relation "employee_presence_objects" does not exist');
+      return [{ granted: opts.presence === true, object_ids: opts.presence ? ['alia'] : [] }];
+    }
     if (text.includes('FROM employee_staff_tab_access')) {
       if (opts.grantsFail) throw new Error('relation does not exist');
       return (opts.grants ?? []).map(tab => ({ tab }));
     }
     if (text.includes('FROM user_company_access')) {
+      if (opts.companyFail) throw new Error('connection terminated');
       return (opts.companyRoots ?? []).map(id => ({ company_root_id: id }));
     }
     return [];
@@ -313,5 +326,115 @@ describe('/auth/me: галочка «Приём на работу» (мигра�
     onboardingFlag.on = true;
     const on = await loadProfile();
     expect(on.page_access[KEY]).toEqual({ can_view: true, can_edit: false });
+  });
+});
+
+describe('/auth/me: персональный просмотр «Сотрудники на объектах» (миграция 409)', () => {
+  const PRESENCE = '/skud-presence';
+  const ALL_OBJECTS = '/skud-presence/all-objects';
+  const CUSTOMER_ORGS = '/skud-presence/customer-orgs';
+  const USERS_ACCESS = '/admin/users/access';
+
+  it('офисный сотрудник с галочкой: экран только на просмотр и вход в админку, других страниц нет', async () => {
+    db({ presence: true });
+    const profile = await loadProfile();
+    expect(profile.page_access).toEqual({
+      '/employee': { can_view: true, can_edit: true },
+      [PRESENCE]: { can_view: true, can_edit: false },
+    });
+    expect(profile.has_admin_access).toBe(true);
+    expect(profile.can_grant_presence_view).toBe(false);
+  });
+
+  it('без галочки — экрана и входа в админку нет', async () => {
+    const profile = await loadProfile();
+    expect(profile.page_access[PRESENCE]).toBeUndefined();
+    expect(profile.has_admin_access).toBe(false);
+  });
+
+  it('экран только галочкой: технические права роли экрана убираются', async () => {
+    mocked.getRoleById.mockResolvedValue(SECURITY_ROLE);
+    mocked.getRolePageAccess.mockResolvedValue({
+      [ALL_OBJECTS]: { can_view: true, can_edit: false },
+      [CUSTOMER_ORGS]: { can_view: true, can_edit: true },
+    });
+    db({ presence: true });
+    const profile = await loadProfile();
+    expect(profile.page_access[PRESENCE]).toEqual({ can_view: true, can_edit: false });
+    expect(profile.page_access[ALL_OBJECTS]).toBeUndefined();
+    expect(profile.page_access[CUSTOMER_ORGS]).toBeUndefined();
+  });
+
+  it('экран по роли + галочка: права роли не меняются', async () => {
+    mocked.getRoleById.mockResolvedValue(SECURITY_ROLE);
+    const roleAccess = {
+      [PRESENCE]: { can_view: true, can_edit: false },
+      [ALL_OBJECTS]: { can_view: true, can_edit: false },
+      [CUSTOMER_ORGS]: { can_view: true, can_edit: true },
+    };
+    mocked.getRolePageAccess.mockResolvedValue({ ...roleAccess });
+    db({ presence: true });
+    const profile = await loadProfile();
+    expect(profile.page_access).toMatchObject(roleAccess);
+  });
+
+  it('база недоступна (таблица до миграции) — галочки нет, профиль отдаётся', async () => {
+    db({ presenceFail: true });
+    const profile = await loadProfile();
+    expect(profile.page_access[PRESENCE]).toBeUndefined();
+    expect(profile.has_admin_access).toBe(false);
+  });
+
+  it('выдаёт администратор без ограничения по компании', async () => {
+    mocked.getRoleById.mockResolvedValue(ADMIN_ROLE);
+    mocked.getRolePageAccess.mockResolvedValue({});
+    expect((await loadProfile()).can_grant_presence_view).toBe(true);
+  });
+
+  it('администратор компании — не выдаёт; сбой чтения ограничения — тоже не выдаёт', async () => {
+    mocked.getRoleById.mockResolvedValue(ADMIN_ROLE);
+    mocked.getRolePageAccess.mockResolvedValue({});
+    db({ companyRoots: ['root-1'] });
+    expect((await loadProfile()).can_grant_presence_view).toBe(false);
+    db({ companyFail: true });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect((await loadProfile()).can_grant_presence_view).toBe(false);
+    warn.mockRestore();
+    error.mockRestore();
+  });
+
+  it('кадровый админ: правка назначений, экран и «Все объекты» по роли, вся организация — выдаёт', async () => {
+    mocked.getRoleById.mockResolvedValue(HR_ADMIN_ROLE);
+    mocked.getRolePageAccess.mockResolvedValue({
+      [USERS_ACCESS]: { can_view: true, can_edit: true },
+      [PRESENCE]: { can_view: true, can_edit: false },
+      [ALL_OBJECTS]: { can_view: true, can_edit: false },
+    });
+    expect((await loadProfile()).can_grant_presence_view).toBe(true);
+  });
+
+  it('без любого из условий роли — не выдаёт', async () => {
+    mocked.getRoleById.mockResolvedValue(HR_ADMIN_ROLE);
+    const full = {
+      [USERS_ACCESS]: { can_view: true, can_edit: true },
+      [PRESENCE]: { can_view: true, can_edit: false },
+      [ALL_OBJECTS]: { can_view: true, can_edit: false },
+    };
+    for (const missing of [USERS_ACCESS, PRESENCE, ALL_OBJECTS]) {
+      const access: PageAccess = { ...full };
+      delete access[missing];
+      mocked.getRolePageAccess.mockResolvedValue(access);
+      expect((await loadProfile()).can_grant_presence_view, missing).toBe(false);
+    }
+    // Отдел безопасности: экран и «Все объекты» есть, правки назначений и охвата «вся организация» нет.
+    mocked.getRoleById.mockResolvedValue(SECURITY_ROLE);
+    mocked.getRolePageAccess.mockResolvedValue({ [PRESENCE]: full[PRESENCE], [ALL_OBJECTS]: full[ALL_OBJECTS] });
+    expect((await loadProfile()).can_grant_presence_view).toBe(false);
+  });
+
+  it('галочка не даёт права её выдавать', async () => {
+    db({ presence: true });
+    expect((await loadProfile()).can_grant_presence_view).toBe(false);
   });
 });

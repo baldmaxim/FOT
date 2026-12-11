@@ -24,12 +24,14 @@ import { useOverlayDismiss } from '../../hooks/useOverlayDismiss';
 import { useTimesheetViewEmployeesDraft } from '../../hooks/useTimesheetViewEmployeesDraft';
 import { useBrigadeOutputAccessDraft } from '../../hooks/useBrigadeOutputAccessDraft';
 import { useStaffTabAccessDraft } from '../../hooks/useStaffTabAccessDraft';
+import { usePresenceViewAccessDraft } from '../../hooks/usePresenceViewAccessDraft';
 import { useAuth } from '../../contexts/AuthContext';
 import { formatDate } from '../../utils/formatMoney';
 import { createFioMatcher, withFioFallback, type FioSearchMode } from '../../utils/fioSearch';
 import { TimesheetViewEmployeesTab } from './TimesheetViewEmployeesTab';
 import { BrigadeOutputAccessTab } from './BrigadeOutputAccessTab';
 import { StaffTabAccessTab } from './StaffTabAccessTab';
+import { PresenceViewAccessTab } from './PresenceViewAccessTab';
 import styles from '../../pages/admin/Admin.module.css';
 
 const AUTO_EXPAND_ALL_THRESHOLD = 40;
@@ -49,11 +51,11 @@ interface IEmployeeAssignmentPanelProps {
 }
 
 type Tab = 'department' | 'brigade' | 'person' | 'object' | 'weekend' | 'timesheet_view' | 'brigade_output'
-  | 'dormitory_access' | 'deductions_access' | 'onboarding_access';
+  | 'dormitory_access' | 'deductions_access' | 'onboarding_access' | 'presence_access';
 
 const ALL_TABS: readonly Tab[] = [
   'department', 'brigade', 'person', 'object', 'weekend', 'timesheet_view', 'brigade_output',
-  'dormitory_access', 'deductions_access', 'onboarding_access',
+  'dormitory_access', 'deductions_access', 'onboarding_access', 'presence_access',
 ];
 
 /** Вкладки из одной галочки: строка поиска им не нужна. */
@@ -118,14 +120,18 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
   const canGrantDeductions = profile?.can_grant_staff_tabs?.deductions === true;
   // «Приём на работу» (миграция 399): галочка ИТ — бланки приёма без зарплаты, только просмотр.
   const canGrantOnboarding = profile?.can_grant_staff_tabs?.onboarding === true;
+  // «Сотрудники на объектах» (миграция 409): экран и «Все объекты» по роли + правка назначений + вся организация.
+  const canGrantPresenceView = profile?.can_grant_presence_view === true;
   const tabAllowed = useCallback(
     (tab: Tab) => allowedTabs.includes(tab)
       && (tab !== 'weekend' || isAdmin)
       && (tab !== 'brigade_output' || canGrantBrigadeOutput)
       && (tab !== 'dormitory_access' || canGrantDormitory)
       && (tab !== 'deductions_access' || canGrantDeductions)
-      && (tab !== 'onboarding_access' || canGrantOnboarding),
-    [allowedTabs, isAdmin, canGrantBrigadeOutput, canGrantDormitory, canGrantDeductions, canGrantOnboarding],
+      && (tab !== 'onboarding_access' || canGrantOnboarding)
+      && (tab !== 'presence_access' || canGrantPresenceView),
+    [allowedTabs, isAdmin, canGrantBrigadeOutput, canGrantDormitory, canGrantDeductions, canGrantOnboarding,
+      canGrantPresenceView],
   );
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -218,6 +224,10 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
     tab: 'onboarding',
     employeeId: employee?.employee_id ?? null,
     enabled: isOpen && tabAllowed('onboarding_access'),
+  });
+  const presenceAccess = usePresenceViewAccessDraft({
+    employeeId: employee?.employee_id ?? null,
+    enabled: isOpen && tabAllowed('presence_access'),
   });
 
   const initialDepartmentIds = useMemo(
@@ -398,7 +408,8 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
     || !numbersEqual(draftWeekendEmpIds, initialWeekendEmpIds);
   const hasChanges = hasDepartmentChanges || hasViewOnlyChanges || hasDeputyChanges || hasDirectChanges
     || hasObjectChanges || hasWeekendChanges || timesheetView.hasChanges || brigadeOutput.hasChanges
-    || dormitoryAccess.hasChanges || deductionsAccess.hasChanges || onboardingAccess.hasChanges;
+    || dormitoryAccess.hasChanges || deductionsAccess.hasChanges || onboardingAccess.hasChanges
+    || presenceAccess.hasChanges;
 
   const handleRequestClose = useCallback(() => {
     if (hasChanges) {
@@ -475,6 +486,7 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
     dormitoryAccess.reset();
     deductionsAccess.reset();
     onboardingAccess.reset();
+    presenceAccess.reset();
     setSearchQuery('');
   };
 
@@ -558,6 +570,10 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
       }
       if (onboardingAccess.hasChanges) {
         await onboardingAccess.save();
+      }
+      // 8) «Сотрудники на объектах» — галочка и объекты одним запросом.
+      if (presenceAccess.hasChanges) {
+        await presenceAccess.save();
       }
       toast.success('Назначения сохранены');
       // Панель не закрываем: сбрасываем только поиск, добавленный человек остаётся
@@ -725,6 +741,15 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
               onClick={() => { setActiveTab('onboarding_access'); setSearchQuery(''); }}
             >
               Приём на работу ({onboardingAccess.granted ? 1 : 0})
+            </button>
+          )}
+          {tabAllowed('presence_access') && (
+            <button
+              type="button"
+              className={`${styles.assignmentPanelTab} ${activeTab === 'presence_access' ? styles.assignmentPanelTabActive : ''}`}
+              onClick={() => { setActiveTab('presence_access'); setSearchQuery(''); }}
+            >
+              Сотрудники на объектах ({presenceAccess.granted ? presenceAccess.selectedIds.length : 0})
             </button>
           )}
         </nav>
@@ -903,6 +928,20 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
               onToggle={onboardingAccess.toggle}
               loading={onboardingAccess.isLoading}
               error={onboardingAccess.isError}
+            />
+          )}
+
+          {activeTab === 'presence_access' && (
+            <PresenceViewAccessTab
+              granted={presenceAccess.granted}
+              restorePending={presenceAccess.restorePending}
+              onToggleGranted={presenceAccess.toggleGranted}
+              options={presenceAccess.options}
+              selectedIds={presenceAccess.selectedIds}
+              onToggleObject={presenceAccess.toggleObject}
+              search={searchQuery}
+              loading={presenceAccess.isLoading}
+              error={presenceAccess.isError}
             />
           )}
         </div>

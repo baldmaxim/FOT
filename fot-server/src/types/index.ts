@@ -58,6 +58,19 @@ export interface RolePageAccess {
 /** Вкладки «Управления кадрами», которые выдаются сотруднику персональной галочкой (миграция 351). */
 export type StaffTab = 'dormitory' | 'deductions' | 'onboarding';
 
+/**
+ * Скоуп экрана «Сотрудники на объектах» и его выгрузок (presence-view-policy.service, миграция 409):
+ *  - all      — все объекты (админ, тех-учётка, «Все объекты» по роли);
+ *  - role     — экран по роли: прежний скоуп (objectIds — «Объекты» сотрудника) + объекты галочки целиком;
+ *  - personal — экран только по галочке: её активные объекты целиком, без «своих людей» на других объектах;
+ *  - none     — ни роли, ни галочки (гард маршрута не пустит): пусто.
+ */
+export type PresenceViewPolicy =
+  | { mode: 'all' }
+  | { mode: 'role'; objectIds: string[]; extraObjectIds: string[] }
+  | { mode: 'personal'; objectIds: string[] }
+  | { mode: 'none' };
+
 // Профиль, отправляемый клиенту (зеркало fot-app/src/types/auth.ts::UserProfile).
 // position_type оставлен как алиас role_code для обратной совместимости UI.
 export interface UserProfileResponse {
@@ -117,6 +130,11 @@ export interface UserProfileResponse {
   staff_tab_role_edit?: Record<StaffTab, boolean>;
   /** Может ставить галочки «Проживание»/«Удержания» в назначениях: правка вкладки по роли + охват «вся организация». */
   can_grant_staff_tabs?: Record<StaffTab, boolean>;
+  /**
+   * Может выдавать персональный просмотр «Сотрудники на объектах» (миграция 409): правка назначений, экран и «Все
+   * объекты» по роли, охват «вся организация» — строго (сбой чтения охвата админа компании — false).
+   */
+  can_grant_presence_view?: boolean;
   /** Кнопки «Перевести в неактивные» / «Вернуть в активные» (миграция 381, флаг учётки, выдаётся только SQL). */
   can_manage_staff_inactive?: boolean;
   /** Назначен ответственным за согласование выходных хотя бы по одному таргету. */
@@ -215,6 +233,11 @@ export interface AuthenticatedRequest extends Request {
     __team_salary_department_ids?: string[];
     /** Галочки «Проживание»/«Удержания» в назначениях (миграция 351) — один запрос на HTTP-запрос. */
     __staff_tab_grants?: StaffTab[];
+    /** Персональный просмотр «Сотрудники на объектах» (миграция 409): галочка и активные объекты — один запрос. */
+    __presence_view_grant?: { granted: boolean; objectIds: string[] };
+    /** Скоуп экрана «Сотрудники на объектах» и его отпечаток для ключа кэша — один расчёт на HTTP-запрос. */
+    __presence_view_policy?: PresenceViewPolicy;
+    __presence_view_fingerprint?: string;
     /** Охват бланков приёма (миграция 399) с учётом флага — один расчёт на HTTP-запрос; null — нет доступа. */
     __onboarding_scope?: 'full' | 'it' | 'participant' | null;
     /** Расчётный лист в ЛК (миграция 353): список или «всем» — один запрос на HTTP-запрос. */

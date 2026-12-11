@@ -481,6 +481,88 @@ describe('collectPresenceExport', () => {
         'obj-2': ['Свой Сотрудник'],
       });
     });
+
+    // Персональный просмотр (миграция 409): только объекты галочки, людей скоупа нет — даже сам пользователь на другом
+    // объекте не виден.
+    it('personal — только объект галочки целиком, без своих людей на других объектах', async () => {
+      const days = await collectPresenceExport({
+        dateFrom: '2026-08-04',
+        dateTo: '2026-08-04',
+        visibility: {
+          isUnrestricted: false,
+          assignedObjectIds: new Set(['obj-1']),
+          allowedEmployeeIds: new Set(),
+          hasObjectViewScope: false,
+        },
+      });
+      expect(namesByObject(days)).toEqual({
+        'obj-1': ['Внешний Гость', 'Свой Сотрудник', 'Чужой Сотрудник'],
+      });
+    });
+
+    it('personal без объектов — пусто', async () => {
+      const days = await collectPresenceExport({
+        dateFrom: '2026-08-04',
+        dateTo: '2026-08-04',
+        visibility: {
+          isUnrestricted: false,
+          assignedObjectIds: new Set(),
+          allowedEmployeeIds: new Set(),
+          hasObjectViewScope: false,
+        },
+      });
+      expect(namesByObject(days)).toEqual({});
+    });
+
+    it('экран по роли + объект галочки под view-скоупом — объект целиком, остальное как было', async () => {
+      const days = await collectPresenceExport({
+        dateFrom: '2026-08-04',
+        dateTo: '2026-08-04',
+        visibility: {
+          isUnrestricted: false,
+          assignedObjectIds: new Set(['obj-1']),
+          allowedEmployeeIds: new Set([1]),
+          hasObjectViewScope: true,
+          wholeObjectIds: new Set(['obj-1']),
+        },
+      });
+      expect(namesByObject(days)).toEqual({
+        'obj-1': ['Внешний Гость', 'Свой Сотрудник', 'Чужой Сотрудник'],
+        'obj-2': ['Свой Сотрудник'],
+      });
+    });
+
+    it('экран по роли + новый объект галочки — он целиком, свои люди на прочих как было', async () => {
+      const days = await collectPresenceExport({
+        dateFrom: '2026-08-04',
+        dateTo: '2026-08-04',
+        visibility: {
+          isUnrestricted: false,
+          assignedObjectIds: new Set(),
+          allowedEmployeeIds: new Set([1]),
+          hasObjectViewScope: false,
+          wholeObjectIds: new Set(['obj-2']),
+        },
+      });
+      expect(namesByObject(days)).toEqual({
+        'obj-1': ['Свой Сотрудник'],
+        'obj-2': ['Свой Сотрудник', 'Чужой Сотрудник'],
+      });
+    });
+  });
+
+  it('объекты галочки — в ключе; без них ключ прежний', () => {
+    const base = {
+      isUnrestricted: false,
+      assignedObjectIds: new Set(['obj-1']),
+      allowedEmployeeIds: new Set([1]),
+      hasObjectViewScope: true,
+    };
+    const plain = buildCacheKey('2026-08-01', '2026-08-02', base);
+    expect(buildCacheKey('2026-08-01', '2026-08-02', { ...base, wholeObjectIds: new Set() })).toBe(plain);
+    const whole = buildCacheKey('2026-08-01', '2026-08-02', { ...base, wholeObjectIds: new Set(['obj-2']) });
+    expect(whole).not.toBe(plain);
+    expect(buildCacheKey('2026-08-01', '2026-08-02', { ...base, wholeObjectIds: new Set(['obj-1']) })).not.toBe(whole);
   });
 
   it('кэширует датасет по fingerprint и не ходит в БД повторно', async () => {

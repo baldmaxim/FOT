@@ -2,6 +2,11 @@ import { Router } from 'express';
 import multer from 'multer';
 import { skudController } from '../controllers/skud.controller.js';
 import { skudPresenceCustomerOrgsController } from '../controllers/skud-presence-customer-orgs.controller.js';
+import {
+  attachPresenceViewFingerprint,
+  requireBasePresencePageAccess,
+  skudPresenceByObjectController,
+} from '../controllers/skud-presence-by-object.controller.js';
 import { authenticate, requireAnyPageAccess, requirePageAccess, requireCritical2FA } from '../middleware/auth.js';
 import { importLimiter } from '../middleware/rateLimit.js';
 import { registerCache, invalidateCaches } from '../middleware/cacheResponse.js';
@@ -10,6 +15,7 @@ import { serverTiming } from '../middleware/serverTiming.js';
 import { invalidatePresenceCache } from '../services/skud-presence.service.js';
 import { invalidatePresenceByObjectCache } from '../services/skud-presence-by-object.service.js';
 import { invalidateDashboardCache } from '../services/skud-dashboard.service.js';
+import type { AuthenticatedRequest } from '../types/index.js';
 
 // req.user.id обязателен в ключах: иначе ответ, прогретый одним пользователем
 // (например, админом без department_id → данные по всем отделам), отдавался бы
@@ -30,9 +36,11 @@ const dashboardPresenceCache = registerCache(
   5_000,
 );
 
+// Отпечаток скоупа (attachPresenceViewFingerprint, миграция 409) в ключе: снятый объект или смена отделов дают другой
+// ключ сразу на любом экземпляре — прежний ответ не выдаётся и в пределах TTL.
 const presenceByObjectCache = registerCache(
   'skud-presence-by-object',
-  (req) => `presence-by-object:${req.user.id}`,
+  (req) => `presence-by-object:${req.user.id}:${(req as AuthenticatedRequest).user.__presence_view_fingerprint ?? '-'}`,
   5_000,
 );
 
@@ -367,15 +375,18 @@ router.post(
 // «Организации заказчиков» экрана «Сотрудники на объектах» (миграция 397): какие подрядные организации
 // показывать отдельной строкой. Только показ; отмечает тот, у кого правка отдельного права
 // «Сотрудники на объектах — Организации заказчиков» в «Ролях» (миграция 398), «Настройки СКУД» не нужны.
+// Право действует только вместе с экраном по роли: персональная галочка экрана (миграция 409) его не включает.
 router.get(
   '/presence-customer-orgs',
   requirePageAccess('/skud-presence/customer-orgs', 'edit'),
+  requireBasePresencePageAccess,
   noStore,
   skudPresenceCustomerOrgsController.list
 );
 router.put(
   '/presence-customer-orgs',
   requirePageAccess('/skud-presence/customer-orgs', 'edit'),
+  requireBasePresencePageAccess,
   requireCritical2FA,
   noStore,
   skudPresenceCustomerOrgsController.save
@@ -422,8 +433,9 @@ router.get(
   requirePageAccess('/skud-presence', 'view'),
   noStore,
   serverTiming('skud_presence_by_object'),
+  attachPresenceViewFingerprint,
   presenceByObjectCache,
-  skudController.getPresenceByObject
+  skudPresenceByObjectController.getPresenceByObject
 );
 
 // GET /api/skud/presence-by-object/export-filters - объекты/отделы для модалки выгрузки

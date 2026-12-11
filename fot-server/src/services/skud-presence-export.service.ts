@@ -62,6 +62,11 @@ export interface IPresenceExportVisibility {
   assignedObjectIds: Set<string>;
   allowedEmployeeIds: Set<number> | 'all';
   hasObjectViewScope: boolean;
+  /**
+   * Объекты персонального просмотра (миграция 409) при экране по роли: на них виден каждый, как на объекте без
+   * view-отделов, — объект целиком поверх прежнего скоупа. Пусто или нет — прежнее правило без изменений.
+   */
+  wholeObjectIds?: Set<string>;
 }
 
 export interface IPresenceExportEmployee {
@@ -210,6 +215,8 @@ export function buildCacheKey(
     visibility.allowedEmployeeIds === 'all'
       ? 'all'
       : [...visibility.allowedEmployeeIds].sort((a, b) => a - b).join(','),
+    // Без объектов галочки ключ прежний.
+    ...(visibility.wholeObjectIds?.size ? [`W:${[...visibility.wholeObjectIds].sort().join(',')}`] : []),
   ].join('|');
   return createHash('sha1').update(fingerprint).digest('hex');
 }
@@ -452,6 +459,7 @@ async function computePresenceExport(
     for (const [objectKey, persons] of objects) {
       const objectId = objectKey === NO_OBJECT_KEY ? null : objectKey;
       const assigned = objectId !== null && visibility.assignedObjectIds.has(objectId);
+      const whole = objectId !== null && (visibility.wholeObjectIds?.has(objectId) ?? false);
 
       const groupAcc = new Map<string, IPresenceExportGroup>();
       let objectTotal = 0;
@@ -462,6 +470,7 @@ async function computePresenceExport(
           && (visibility.allowedEmployeeIds === 'all'
             || visibility.allowedEmployeeIds.has(person.employeeId as number));
         const visible = visibility.isUnrestricted
+          || whole
           || (assigned && (!visibility.hasObjectViewScope || allowedPerson))
           || (allowedPerson && objectId !== null);
         if (!visible) continue;

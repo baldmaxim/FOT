@@ -97,18 +97,23 @@ const filterData = (
   return run('fuzzy');
 };
 
+const bucketKey = (bucket: { object_id: string | null }): string => bucket.object_id ?? '__no_object__';
+
 export const SkudPresencePage: FC = () => {
-  const { data, isLoading, isError, refetch, isFetching } = usePresenceByObjectQuery();
+  // «Организации заказчиков» отмечает тот, у кого правка отдельного права в «Ролях» (сервер проверяет то же).
+  // Эпоха доступа (миграция 409): смена объектов — новый ключ запроса и закрытое окно объекта.
+  const { canEditPage, presenceAccessEpoch } = useAuth();
+  const { data, isLoading, isError, refetch, isFetching } = usePresenceByObjectQuery({ accessEpoch: presenceAccessEpoch });
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const [selectedCompanies, setSelectedCompanies] = useState<Set<string>>(new Set());
   const [selectedObjects, setSelectedObjects] = useState<Set<string>>(new Set());
   const [hideEmpty, setHideEmpty] = useState(false);
-  const [detailsBucket, setDetailsBucket] = useState<IFilteredBucket | null>(null);
+  // Окно объекта хранит ключ объекта и эпоху доступа, бакет берётся из свежих данных: объект пропал из ответа или
+  // доступ сменился — окно закрыто.
+  const [details, setDetails] = useState<{ key: string; epoch: number } | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [customerOrgsOpen, setCustomerOrgsOpen] = useState(false);
-  // «Организации заказчиков» отмечает тот, у кого правка отдельного права в «Ролях» (сервер проверяет то же).
-  const { canEditPage } = useAuth();
   const canEditCustomerOrgs = canEditPage('/skud-presence/customer-orgs');
 
   // Прямой эфир: socket `presence_updated` (как на дашборде) → мгновенный
@@ -171,6 +176,14 @@ export const SkudPresencePage: FC = () => {
     || selectedCompanies.size > 0
     || selectedObjects.size > 0;
   const displayedTotal = isFiltering ? filtered.filteredCount : filtered.totalOnline;
+
+  // Объект есть в свежем ответе — окно открыто (с учётом фильтров, а если они его скрыли — целиком); нет — закрыто.
+  const detailsBucket = details && details.epoch === presenceAccessEpoch
+    ? filtered.buckets.find(bucket => bucketKey(bucket) === details.key)
+      ?? data?.buckets.find(bucket => bucketKey(bucket) === details.key)
+      ?? null
+    : null;
+  const openDetails = (bucket: { object_id: string | null }) => setDetails({ key: bucketKey(bucket), epoch: presenceAccessEpoch });
 
   // Detail-view: ровно 1 приписанный объект (бэк отдаст ровно 1 bucket).
   // Только для чистого объектного режима: при object_employee (union — назначенный
@@ -291,9 +304,9 @@ export const SkudPresencePage: FC = () => {
         <div className={styles.grid}>
           {filtered.buckets.map(bucket => (
             <ObjectCard
-              key={bucket.object_id ?? '__no_object__'}
+              key={bucketKey(bucket)}
               bucket={bucket}
-              onOpenDetails={setDetailsBucket}
+              onOpenDetails={openDetails}
             />
           ))}
         </div>
@@ -302,7 +315,7 @@ export const SkudPresencePage: FC = () => {
       {detailsBucket && (
         <ObjectDetailsModal
           bucket={detailsBucket}
-          onClose={() => setDetailsBucket(null)}
+          onClose={() => setDetails(null)}
         />
       )}
 
