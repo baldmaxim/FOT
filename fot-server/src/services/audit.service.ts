@@ -178,6 +178,8 @@ export const AUDIT_ACTIONS = {
   DATA_API_KEY_REVOKED: 'DATA_API_KEY_REVOKED',
   DATA_API_KEY_DELETED: 'DATA_API_KEY_DELETED',
   DATA_API_KEY_TABLES_UPDATED: 'DATA_API_KEY_TABLES_UPDATED',
+  // Чтение учёток портала ключом auth (миграция 410): начало обхода, снимок id и отказы. Не удаляется вместе с ключом.
+  DATA_API_PORTAL_ACCOUNTS_READ: 'DATA_API_PORTAL_ACCOUNTS_READ',
   // Проверки newdb.net (РКЛ / патент)
   NEWDB_SETTINGS_UPDATED: 'NEWDB_SETTINGS_UPDATED',
   NEWDB_CHECK_RUN: 'NEWDB_CHECK_RUN',
@@ -431,6 +433,23 @@ export const auditService = {
     } catch (error) {
       console.error('Audit log failed:', error);
     }
+  },
+
+  /** Как log, но ошибку не глотает: «нет записи — нет действия» там, где след обязателен (выдача учёток портала). */
+  async logStrict(entry: AuditEntry): Promise<void> {
+    await execute(
+      `INSERT INTO audit_logs (user_id, action, entity_type, entity_id, details, ip_address, user_agent)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)`,
+      [
+        entry.user_id || null,
+        entry.action,
+        entry.entity_type || null,
+        entry.entity_id || null,
+        entry.details ? JSON.stringify(entry.details) : null,
+        entry.ip_address || null,
+        entry.user_agent || null,
+      ],
+    );
   },
 
   /**

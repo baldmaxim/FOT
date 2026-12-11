@@ -1,9 +1,16 @@
 import { Response } from 'express';
 import { z } from 'zod';
-import { auditService } from '../services/audit.service.js';
 import { dataApiKeyService } from '../services/data-api-key.service.js';
+import { dataApiKeyChangesService, type IKeyChangeContext } from '../services/data-api-key-changes.service.js';
+import { DataApiKeyChangeError } from '../services/data-api-portal-authority.service.js';
 import { dataApiSchemaService } from '../services/data-api-schema.service.js';
 import type { AuthenticatedRequest } from '../types/index.js';
+import { AllowedIpsError, MAX_ALLOWED_IPS, sanitizeAllowedIps } from '../utils/ip-allowlist.js';
+
+// Разрешённые IP (миграция 410): точные адреса; проверка и приведение — sanitizeAllowedIps, пустой список → null.
+const allowedIpsSchema = z.array(z.string().max(64)).max(MAX_ALLOWED_IPS * 2).nullable().optional();
+// Код 2FA — только для ключа с доступом к учёткам портала (data-api-portal-authority.service.ts).
+const totpCodeSchema = z.string().trim().max(12).optional();
 
 const createKeySchema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -17,7 +24,11 @@ const createKeySchema = z.object({
   allow_payroll_payouts_import: z.boolean().optional(),
   // Чтение «Остатка к выплате» — 1С по нему платит премии, по умолчанию закрыт.
   allow_payroll_remainder_read: z.boolean().optional(),
+  // Учётки портала для auth (миграция 410): только с allowed_ips, ставит админ «вся организация» с кодом 2FA.
+  allow_portal_accounts_read: z.boolean().optional(),
+  allowed_ips: allowedIpsSchema,
   expires_at: z.string().datetime().optional().nullable(),
+  totp_code: totpCodeSchema,
 });
 
 const updateKeySchema = z.object({
@@ -28,7 +39,10 @@ const updateKeySchema = z.object({
   allow_payroll_dismissal_import: z.boolean().optional(),
   allow_payroll_payouts_import: z.boolean().optional(),
   allow_payroll_remainder_read: z.boolean().optional(),
+  allow_portal_accounts_read: z.boolean().optional(),
+  allowed_ips: allowedIpsSchema,
   expires_at: z.string().datetime().nullable().optional(),
+  totp_code: totpCodeSchema,
 });
 
 const updateTablesSchema = z.object({
@@ -36,7 +50,10 @@ const updateTablesSchema = z.object({
     table_name: z.string().min(1),
     allowed_fields: z.array(z.string().min(1)).min(1),
   })).max(200),
+  totp_code: totpCodeSchema,
 });
+
+const purgeKeySchema = z.object({ totp_code: totpCodeSchema }).passthrough();
 
 function handleZodError(error: unknown, res: Response): boolean {
   if (error instanceof z.ZodError) {
@@ -45,6 +62,25 @@ function handleZodError(error: unknown, res: Response): boolean {
   }
   return false;
 }
+
+/** Ошибки изменения ключа (права, 2FA, IP, не найден) — ответ со статусом и кодом. */
+function handleChangeError(error: unknown, res: Response): boolean {
+  if (error instanceof DataApiKeyChangeError) {
+    res.status(error.status).json({ success: false, error: error.message, code: error.code });
+    return true;
+  }
+  if (error instanceof AllowedIpsError) {
+    res.status(400).json({ success: false, error: error.message, code: 'INVALID_ALLOWED_IPS' });
+    return true;
+  }
+  return false;
+}
+
+const changeContext = (req: AuthenticatedRequest, totpCode: string | undefined): IKeyChangeContext => ({
+  req,
+  actor: { userId: req.user.id, isAdmin: req.user.is_admin === true, roleCode: req.user.role_code },
+  totpCode: totpCode ?? null,
+});
 
 export const adminDataApiController = {
   async listKeys(_req: AuthenticatedRequest, res: Response): Promise<void> {
@@ -60,7 +96,7 @@ export const adminDataApiController = {
   async createKey(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const payload = createKeySchema.parse(req.body);
-      const result = await dataApiKeyService.createKey({
+      const result = await dataApiKeyChangesService.createKey(changeContext(req, payload.totp_code), {
         name: payload.name,
         description: payload.description ?? null,
         rate_limit_per_minute: payload.rate_limit_per_minute,
@@ -68,14 +104,9 @@ export const adminDataApiController = {
         allow_payroll_dismissal_import: payload.allow_payroll_dismissal_import,
         allow_payroll_payouts_import: payload.allow_payroll_payouts_import,
         allow_payroll_remainder_read: payload.allow_payroll_remainder_read,
+        allow_portal_accounts_read: payload.allow_portal_accounts_read,
+        allowed_ips: sanitizeAllowedIps(payload.allowed_ips),
         expires_at: payload.expires_at ?? null,
-        created_by: req.user.id,
-      });
-
-      await auditService.logFromRequest(req, req.user.id, 'DATA_API_KEY_CREATED', {
-        entityType: 'data_api_key',
-        entityId: result.id,
-        details: { name: payload.name, prefix: result.prefix },
       });
 
       res.status(201).json({
@@ -89,6 +120,7 @@ export const adminDataApiController = {
       });
     } catch (error) {
       if (handleZodError(error, res)) return;
+      if (handleChangeError(error, res)) return;
       console.error('Data API createKey error:', error);
       res.status(500).json({ success: false, error: 'Failed to create API key' });
     }
@@ -97,23 +129,15 @@ export const adminDataApiController = {
   async updateKey(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const { id } = req.params;
-      const payload = updateKeySchema.parse(req.body);
-      const existing = await dataApiKeyService.getKey(id);
-      if (!existing) {
-        res.status(404).json({ success: false, error: 'API key not found' });
-        return;
-      }
-
-      await dataApiKeyService.updateKey(id, payload);
-      await auditService.logFromRequest(req, req.user.id, 'DATA_API_KEY_UPDATED', {
-        entityType: 'data_api_key',
-        entityId: id,
-        details: payload,
+      const { totp_code: totpCode, allowed_ips: allowedIps, ...rest } = updateKeySchema.parse(req.body);
+      await dataApiKeyChangesService.updateKey(changeContext(req, totpCode), id, {
+        ...rest,
+        ...(allowedIps !== undefined ? { allowed_ips: sanitizeAllowedIps(allowedIps) } : {}),
       });
-
       res.json({ success: true });
     } catch (error) {
       if (handleZodError(error, res)) return;
+      if (handleChangeError(error, res)) return;
       console.error('Data API updateKey error:', error);
       res.status(500).json({ success: false, error: 'Failed to update API key' });
     }
@@ -122,22 +146,10 @@ export const adminDataApiController = {
   async revokeKey(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const { id } = req.params;
-      const existing = await dataApiKeyService.getKey(id);
-      if (!existing) {
-        res.status(404).json({ success: false, error: 'API key not found' });
-        return;
-      }
-      if (existing.revoked_at) {
-        res.json({ success: true, message: 'Already revoked' });
-        return;
-      }
-      await dataApiKeyService.revokeKey(id);
-      await auditService.logFromRequest(req, req.user.id, 'DATA_API_KEY_REVOKED', {
-        entityType: 'data_api_key',
-        entityId: id,
-      });
-      res.json({ success: true });
+      const revoked = await dataApiKeyChangesService.revokeKey(changeContext(req, undefined), id);
+      res.json(revoked ? { success: true } : { success: true, message: 'Already revoked' });
     } catch (error) {
+      if (handleChangeError(error, res)) return;
       console.error('Data API revokeKey error:', error);
       res.status(500).json({ success: false, error: 'Failed to revoke API key' });
     }
@@ -151,28 +163,12 @@ export const adminDataApiController = {
   async deleteKey(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const { id } = req.params;
-      const existing = await dataApiKeyService.getKey(id);
-      if (!existing) {
-        res.status(404).json({ success: false, error: 'API key not found' });
-        return;
-      }
-      const isExpired = !!existing.expires_at && new Date(existing.expires_at).getTime() <= Date.now();
-      if (!existing.revoked_at && !isExpired) {
-        res.status(400).json({
-          success: false,
-          error: 'Удалить можно только отозванный или истёкший ключ — сначала отзовите его',
-        });
-        return;
-      }
-
-      await dataApiKeyService.deleteKey(id);
-      await auditService.logFromRequest(req, req.user.id, 'DATA_API_KEY_DELETED', {
-        entityType: 'data_api_key',
-        entityId: id,
-        details: { name: existing.name, key_prefix: existing.key_prefix },
-      });
+      const { totp_code: totpCode } = purgeKeySchema.parse(req.body ?? {});
+      await dataApiKeyChangesService.purgeKey(changeContext(req, totpCode), id);
       res.json({ success: true });
     } catch (error) {
+      if (handleZodError(error, res)) return;
+      if (handleChangeError(error, res)) return;
       console.error('Data API deleteKey error:', error);
       res.status(500).json({ success: false, error: 'Failed to delete API key' });
     }
@@ -198,11 +194,6 @@ export const adminDataApiController = {
     try {
       const { id } = req.params;
       const payload = updateTablesSchema.parse(req.body);
-      const existing = await dataApiKeyService.getKey(id);
-      if (!existing) {
-        res.status(404).json({ success: false, error: 'API key not found' });
-        return;
-      }
 
       // Дополнительная защита: даже если кто-то пошлёт запрос вручную мимо UI,
       // отсекаем чувствительные таблицы и поля.
@@ -222,15 +213,11 @@ export const adminDataApiController = {
         }
       }
 
-      await dataApiKeyService.replaceKeyTables(id, payload.tables);
-      await auditService.logFromRequest(req, req.user.id, 'DATA_API_KEY_TABLES_UPDATED', {
-        entityType: 'data_api_key',
-        entityId: id,
-        details: { tables_count: payload.tables.length },
-      });
+      await dataApiKeyChangesService.replaceKeyTables(changeContext(req, payload.totp_code), id, payload.tables);
       res.json({ success: true });
     } catch (error) {
       if (handleZodError(error, res)) return;
+      if (handleChangeError(error, res)) return;
       console.error('Data API updateKeyTables error:', error);
       res.status(500).json({ success: false, error: 'Failed to update key tables' });
     }

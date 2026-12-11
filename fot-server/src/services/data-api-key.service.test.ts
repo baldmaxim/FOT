@@ -175,9 +175,19 @@ describe('authenticateRawToken', () => {
     expect(result).toEqual({
       ok: true,
       key: { id: 'key-1', name: 'тест', rate_limit_per_minute: 60, allow_timesheet_ack: false, allow_payroll_dismissal_import: false, allow_payroll_payouts_import: false,
-        allow_payroll_remainder_read: false },
+        allow_payroll_remainder_read: false, allow_portal_accounts_read: false, allowed_ips: null },
     });
     expect(pgExecute.mock.calls[0][0]).toMatch(/UPDATE data_api_keys SET last_used_at/);
+  });
+
+  it('право на учётки и разрешённые IP (миграция 410) — из строки ключа, через to_jsonb', async () => {
+    const { plaintext_token, row } = makeRow({ allow_portal_accounts_read: true, allowed_ips: ['213.171.26.249'] });
+    pgQueryOne.mockResolvedValueOnce(row);
+    pgExecute.mockResolvedValueOnce(1);
+
+    const result = await dataApiKeyService.authenticateRawToken(plaintext_token);
+    expect(result).toMatchObject({ ok: true, key: { allow_portal_accounts_read: true, allowed_ips: ['213.171.26.249'] } });
+    expect(String(pgQueryOne.mock.calls[0][0])).toContain("to_jsonb(data_api_keys) -> 'allowed_ips'");
   });
 
   it('неизвестный prefix → Invalid token', async () => {

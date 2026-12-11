@@ -11,6 +11,12 @@ const FORBIDDEN_TABLES = new Set<string>([
   'refresh_tokens',
   'push_subscriptions',
   'web_push_subscriptions',
+  // Служебные данные авторизации (миграция 410): профиль учётки целиком (reset_token, token_version, TOTP), ссылки
+  // привязки Telegram, системные настройки с секретами. Учётки для auth — только фиксированным методом
+  // /api/public/v1/portal-accounts. Тот же список при чтении — fot-data-api/app/services/query.py.
+  'user_profiles',
+  'telegram_link_tokens',
+  'system_settings',
 ]);
 
 const FORBIDDEN_TABLE_PREFIXES = ['pg_', 'sql_'];
@@ -33,6 +39,12 @@ const FORBIDDEN_FIELD_NAMES = new Set<string>([
   'refresh_token',
   'access_token',
   'telegram_chat_id',
+  'reset_token',
+  'reset_token_expires',
+  'token_version',
+  'token_hash',
+  'key_hash',
+  'password_enc',
 ]);
 
 const FORBIDDEN_FIELD_PATTERNS: RegExp[] = [
@@ -40,6 +52,10 @@ const FORBIDDEN_FIELD_PATTERNS: RegExp[] = [
   /_encrypted$/i,
   /^secret_/i,
   /_secret$/i,
+  // Любой пароль (password_hash, password_enc, …) и любой токен (reset_token, token_version, …); prompt_tokens и
+  // подобные счётчики — не токены доступа, шаблон их не задевает.
+  /password/i,
+  /(^|_)token(_|$)/i,
 ];
 
 export interface SchemaColumn {

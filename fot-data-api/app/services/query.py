@@ -13,6 +13,7 @@ from fastapi import HTTPException, status
 from psycopg import sql
 
 from app.lib.postgres import fetch_all, fetch_one
+from app.services.forbidden import allowed_fields_only, is_forbidden_table
 
 # Поддерживаемые префиксы query-параметров: значение проверяется по полю,
 # которое явно перечислено в allowed_fields ключа.
@@ -24,7 +25,12 @@ DEFAULT_LIMIT = 100
 
 
 async def get_table_access(api_key_id: str, table_name: str) -> list[str] | None:
-    """Возвращает список allowed_fields для пары ключ/таблица или None."""
+    """Возвращает список allowed_fields для пары ключ/таблица или None.
+
+    Запрещённые таблица и поля (forbidden.py) отбрасываются и из сохранённой выдачи.
+    """
+    if is_forbidden_table(table_name):
+        return None
     row = await fetch_one(
         """
         SELECT allowed_fields
@@ -36,8 +42,8 @@ async def get_table_access(api_key_id: str, table_name: str) -> list[str] | None
     )
     if not row:
         return None
-    fields = row.get("allowed_fields") or []
-    return list(fields) if fields else None
+    fields = allowed_fields_only(list(row.get("allowed_fields") or []))
+    return fields if fields else None
 
 
 async def list_accessible_tables(api_key_id: str) -> list[dict[str, Any]]:
@@ -50,7 +56,14 @@ async def list_accessible_tables(api_key_id: str) -> list[dict[str, Any]]:
         """,
         (api_key_id,),
     )
-    return rows
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        if is_forbidden_table(row["table_name"]):
+            continue
+        fields = allowed_fields_only(list(row.get("allowed_fields") or []))
+        if fields:
+            result.append({"table_name": row["table_name"], "allowed_fields": fields})
+    return result
 
 
 def parse_pagination(query: dict[str, str]) -> tuple[int, int]:

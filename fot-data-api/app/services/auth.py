@@ -16,6 +16,7 @@ from fastapi import HTTPException, Request, status
 
 from app.lib.postgres import execute, fetch_one
 from app.models import ApiKey
+from app.services.ip_allowlist import ip_allowed
 
 _TOKEN_RE = re.compile(r"^fot_([0-9a-f]{16})_([0-9a-f]{48})$")
 
@@ -46,11 +47,13 @@ async def authenticate(request: Request) -> ApiKey:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token format")
     prefix, secret = match.group(1), match.group(2)
 
+    # allowed_ips (миграция 410) — через to_jsonb: до миграции колонки нет, значение NULL — без ограничения.
     row = await fetch_one(
         """
-        SELECT id, name, key_hash, rate_limit_per_minute, expires_at, revoked_at
-          FROM data_api_keys
-         WHERE key_prefix = %s
+        SELECT k.id, k.name, k.key_hash, k.rate_limit_per_minute, k.expires_at, k.revoked_at,
+               to_jsonb(k) -> 'allowed_ips' AS allowed_ips
+          FROM data_api_keys k
+         WHERE k.key_prefix = %s
          LIMIT 1
         """,
         (prefix,),
@@ -78,6 +81,12 @@ async def authenticate(request: Request) -> ApiKey:
         expires_at=expires_at,
     )
     request.state.api_key = api_key
+
+    # Разрешённые IP (миграция 410): задан список — ключ принимается только с этих адресов. request.client.host —
+    # адрес клиента: uvicorn берёт его из X-Forwarded-For nginx (доверяет 127.0.0.1). Отказ пишется в журнал с id ключа.
+    client_host = request.client.host if request.client else None
+    if not ip_allowed(row.get("allowed_ips"), client_host):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="IP not allowed")
 
     # Обновляем last_used_at — best-effort, ошибки игнорируем.
     try:

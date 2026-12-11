@@ -8,7 +8,9 @@ import { publicDismissalsController } from '../controllers/public-dismissals.con
 import { publicEmployeesController } from '../controllers/public-employees.controller.js';
 import { PAYOUTS_BODY_LIMIT, payoutsBodyErrorHandler, publicPayoutsController } from '../controllers/public-payouts.controller.js';
 import { publicPayrollRemainderController } from '../controllers/public-payroll-remainder.controller.js';
+import { publicPortalAccountsController } from '../controllers/public-portal-accounts.controller.js';
 import { dataApiLimiter } from '../middleware/dataApiRateLimit.js';
+import { noStore } from '../middleware/noStore.js';
 
 // Публичная часть data-api на Node (рядом с Python /external/v1): расчётные
 // эндпоинты, которые нельзя отдать через generic-таблицы. Авторизация — data-api
@@ -57,5 +59,11 @@ router.use('/payroll/payouts', payoutsBodyErrorHandler);
 router.get('/payroll/remainder', publicPayrollRemainderController.list);
 // 1С записала ведомость «Премии» и подтверждает взятые остатки (то же право; миграция 394).
 router.post('/payroll/remainder/ack', publicPayrollRemainderController.ack);
+
+// Учётки портала для auth (Keycloak), этап 1 без паролей (миграция 410): право allow_portal_accounts_read + allowed_ips.
+// Cache-Control: no-store на любой ответ — app.ts (до лимитера, отказы) и здесь (страховка поверх общего GET-кеша).
+router.get('/portal-accounts', noStore, publicPortalAccountsController.list);
+// Все id одним снимком — для сверки исчезнувших учёток после полного обхода.
+router.get('/portal-accounts/ids', noStore, publicPortalAccountsController.ids);
 
 export default router;

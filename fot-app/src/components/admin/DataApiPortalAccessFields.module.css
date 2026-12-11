@@ -1,0 +1,39 @@
+/* Право «Учётки портала», разрешённые IP и код 2FA в окнах ключа data-API (миграция 410). */
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+/* Тап-цель ≥ 44 px. */
+.checkRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 44px;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.check {
+  margin-top: 4px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.hint {
+  display: block;
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}

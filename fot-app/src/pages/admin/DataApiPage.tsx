@@ -2,6 +2,14 @@ import { useMemo, useState, type FC } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useToast } from '../../contexts/ToastContext';
 import { useOverlayDismiss } from '../../hooks/useOverlayDismiss';
+import { DataApiPortalAccessFields } from '../../components/admin/DataApiPortalAccessFields';
+import {
+  formatIps,
+  isPortalTotpRequired,
+  isTotpCodeValid,
+  parseIpsText,
+  sameIps,
+} from '../../utils/dataApiPortalAccess';
 import {
   dataApiService,
   type DataApiKey,
@@ -68,15 +76,25 @@ const CreateKeyModal: FC<ICreateModalProps> = ({ onClose, onCreated }) => {
   const [rateLimit, setRateLimit] = useState(60);
   const [allowTimesheetAck, setAllowTimesheetAck] = useState(false);
   const [expiresAt, setExpiresAt] = useState('');
+  // Учётки портала для auth и разрешённые IP (миграция 410).
+  const [allowPortal, setAllowPortal] = useState(false);
+  const [ipsText, setIpsText] = useState('');
+  const [totpCode, setTotpCode] = useState('');
 
   const mutation = useMutation({
-    mutationFn: () => dataApiService.createKey({
-      name: name.trim(),
-      description: description.trim() || null,
-      rate_limit_per_minute: rateLimit,
-      allow_timesheet_ack: allowTimesheetAck,
-      expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
-    }),
+    mutationFn: () => {
+      const ips = parseIpsText(ipsText);
+      return dataApiService.createKey({
+        name: name.trim(),
+        description: description.trim() || null,
+        rate_limit_per_minute: rateLimit,
+        allow_timesheet_ack: allowTimesheetAck,
+        allow_portal_accounts_read: allowPortal,
+        allowed_ips: ips.length > 0 ? ips : null,
+        expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
+        ...(allowPortal ? { totp_code: totpCode.trim() } : {}),
+      });
+    },
     onSuccess: result => {
       toast.success('Ключ создан');
       queryClient.refetchQueries({ queryKey: KEYS_QUERY_KEY });
@@ -92,6 +110,14 @@ const CreateKeyModal: FC<ICreateModalProps> = ({ onClose, onCreated }) => {
     }
     if (rateLimit < 1) {
       toast.error('Лимит запросов в минуту должен быть не меньше 1');
+      return;
+    }
+    if (allowPortal && parseIpsText(ipsText).length === 0) {
+      toast.error('Ключу с доступом к учёткам портала нужен хотя бы один разрешённый IP');
+      return;
+    }
+    if (allowPortal && !isTotpCodeValid(totpCode)) {
+      toast.error('Введите код 2FA — 6 цифр из приложения');
       return;
     }
     mutation.mutate();
@@ -145,6 +171,15 @@ const CreateKeyModal: FC<ICreateModalProps> = ({ onClose, onCreated }) => {
               <span className={styles.muted}> — единственный метод API, который пишет данные</span>
             </span>
           </label>
+          <DataApiPortalAccessFields
+            allowPortal={allowPortal}
+            onAllowPortalChange={setAllowPortal}
+            ipsText={ipsText}
+            onIpsTextChange={setIpsText}
+            needsTotp={allowPortal}
+            totpCode={totpCode}
+            onTotpCodeChange={setTotpCode}
+          />
         </div>
         <div className={styles.formRow}>
           <label>Действует до (необязательно)</label>
@@ -255,6 +290,12 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
   const [allowPayouts, setAllowPayouts] = useState(apiKey.allow_payroll_payouts_import === true);
   // Чтение «Остатка к выплате» (миграция 390): 1С по нему платит премии — включают после сверки с 1С.
   const [allowRemainder, setAllowRemainder] = useState(apiKey.allow_payroll_remainder_read === true);
+  // Учётки портала для auth и разрешённые IP (миграция 410): ключ с правом меняется только с кодом 2FA.
+  const keyHasPortal = apiKey.allow_portal_accounts_read === true;
+  const [allowPortal, setAllowPortal] = useState(keyHasPortal);
+  const [ipsText, setIpsText] = useState(formatIps(apiKey.allowed_ips));
+  const [totpCode, setTotpCode] = useState('');
+  const needsTotp = isPortalTotpRequired(keyHasPortal, allowPortal);
 
   const initialSelection = useMemo(() => {
     const map = new Map<string, Set<string>>();
@@ -324,20 +365,33 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
           table_name,
           allowed_fields: [...fields].sort(),
         }));
-      await dataApiService.updateKeyTables(apiKey.id, payload);
+      const code = needsTotp ? totpCode.trim() : undefined;
+      const withCode = code ? { totp_code: code } : {};
+      // Право на учётки и адреса — первым: неверный код 2FA остановит сохранение до любых изменений.
+      const ips = parseIpsText(ipsText);
+      const portalChanged = allowPortal !== keyHasPortal;
+      const ipsChanged = !sameIps(ips, apiKey.allowed_ips);
+      if (portalChanged || ipsChanged) {
+        await dataApiService.updateKey(apiKey.id, {
+          ...(portalChanged ? { allow_portal_accounts_read: allowPortal } : {}),
+          ...(ipsChanged ? { allowed_ips: ips.length > 0 ? ips : null } : {}),
+          ...withCode,
+        });
+      }
+      await dataApiService.updateKeyTables(apiKey.id, payload, code);
       // Патчим ключ только при фактическом изменении: пустой PATCH создавал бы
       // лишнюю запись в аудите при каждом сохранении доступов.
       if (allowTimesheetAck !== apiKey.allow_timesheet_ack) {
-        await dataApiService.updateKey(apiKey.id, { allow_timesheet_ack: allowTimesheetAck });
+        await dataApiService.updateKey(apiKey.id, { allow_timesheet_ack: allowTimesheetAck, ...withCode });
       }
       if (allowDismissals !== (apiKey.allow_payroll_dismissal_import === true)) {
-        await dataApiService.updateKey(apiKey.id, { allow_payroll_dismissal_import: allowDismissals });
+        await dataApiService.updateKey(apiKey.id, { allow_payroll_dismissal_import: allowDismissals, ...withCode });
       }
       if (allowPayouts !== (apiKey.allow_payroll_payouts_import === true)) {
-        await dataApiService.updateKey(apiKey.id, { allow_payroll_payouts_import: allowPayouts });
+        await dataApiService.updateKey(apiKey.id, { allow_payroll_payouts_import: allowPayouts, ...withCode });
       }
       if (allowRemainder !== (apiKey.allow_payroll_remainder_read === true)) {
-        await dataApiService.updateKey(apiKey.id, { allow_payroll_remainder_read: allowRemainder });
+        await dataApiService.updateKey(apiKey.id, { allow_payroll_remainder_read: allowRemainder, ...withCode });
       }
     },
     onSuccess: () => {
@@ -349,6 +403,18 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
     },
     onError: error => toast.error(error instanceof Error ? error.message : 'Ошибка сохранения'),
   });
+
+  const handleSave = () => {
+    if (allowPortal && parseIpsText(ipsText).length === 0) {
+      toast.error('Ключу с доступом к учёткам портала нужен хотя бы один разрешённый IP');
+      return;
+    }
+    if (needsTotp && !isTotpCodeValid(totpCode)) {
+      toast.error('Введите код 2FA — 6 цифр из приложения');
+      return;
+    }
+    saveMutation.mutate();
+  };
 
   const filteredGroups = useMemo<IGroupedSchema[]>(() => {
     const all = schemaQuery.data ?? [];
@@ -487,6 +553,15 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
                       </div>
                     </span>
                   </label>
+                  <DataApiPortalAccessFields
+                    allowPortal={allowPortal}
+                    onAllowPortalChange={setAllowPortal}
+                    ipsText={ipsText}
+                    onIpsTextChange={setIpsText}
+                    needsTotp={needsTotp}
+                    totpCode={totpCode}
+                    onTotpCodeChange={setTotpCode}
+                  />
                 </div>
                 <div className={styles.bulkBar}>
                   <button type="button" className={styles.btn} onClick={selectFullAccess}>
@@ -502,7 +577,7 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
                   <button
                     type="button"
                     className={`${styles.btn} ${styles.btnPrimary}`}
-                    onClick={() => saveMutation.mutate()}
+                    onClick={handleSave}
                     disabled={saveMutation.isPending}
                   >
                     {saveMutation.isPending ? 'Сохранение…' : 'Сохранить'}
@@ -609,7 +684,7 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
                   <button
                     type="button"
                     className={`${styles.btn} ${styles.btnPrimary}`}
-                    onClick={() => saveMutation.mutate()}
+                    onClick={handleSave}
                     disabled={saveMutation.isPending}
                   >
                     {saveMutation.isPending ? 'Сохранение…' : 'Сохранить'}
@@ -689,8 +764,8 @@ export const DataApiPage: FC = () => {
   });
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => dataApiService.deleteKey(id),
-    onSuccess: (_data, id) => {
+    mutationFn: ({ id, totpCode }: { id: string; totpCode?: string }) => dataApiService.deleteKey(id, totpCode),
+    onSuccess: (_data, { id }) => {
       toast.success('Ключ удалён');
       // Убираем строку из кэша сразу: invalidateQueries сам по себе оставлял
       // удалённый ключ в таблице до ручного обновления страницы.
@@ -711,7 +786,17 @@ export const DataApiPage: FC = () => {
 
   const handleDelete = (key: DataApiKey) => {
     if (!confirm(`Удалить ключ «${key.name}» безвозвратно? Вместе с ним удалятся его доступы и лог запросов.`)) return;
-    deleteMutation.mutate(key.id);
+    if (key.allow_portal_accounts_read) {
+      // Ключ с доступом к учёткам портала удаляется только с кодом 2FA (миграция 410).
+      const code = prompt('Код 2FA — 6 цифр из приложения-аутентификатора') ?? '';
+      if (!isTotpCodeValid(code)) {
+        toast.error('Нужен код 2FA — 6 цифр');
+        return;
+      }
+      deleteMutation.mutate({ id: key.id, totpCode: code.trim() });
+      return;
+    }
+    deleteMutation.mutate({ id: key.id });
   };
 
   return (
@@ -775,6 +860,10 @@ export const DataApiPage: FC = () => {
                       {key.allow_payroll_dismissal_import && <span className={styles.tag}>Увольнения</span>}
                       {key.allow_payroll_payouts_import && <span className={styles.tag}>Ведомости</span>}
                       {key.allow_payroll_remainder_read && <span className={styles.tag}>Остаток</span>}
+                      {key.allow_portal_accounts_read && <span className={styles.tag}>Учётки</span>}
+                      {(key.allowed_ips?.length ?? 0) > 0 && (
+                        <span className={styles.tag} title={formatIps(key.allowed_ips)}>IP: {key.allowed_ips?.length}</span>
+                      )}
                     </td>
                     <td>{formatDate(key.created_at)}</td>
                     <td>{key.expires_at ? formatDate(key.expires_at) : <span className={styles.muted}>—</span>}</td>

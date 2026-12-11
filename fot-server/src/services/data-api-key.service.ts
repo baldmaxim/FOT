@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { PoolClient } from 'pg';
 import { execute, query, queryOne, withTransaction } from '../config/postgres.js';
 
 // Формат токена: fot_<16-hex-prefix>_<48-hex-secret>.
@@ -23,6 +24,10 @@ export interface DataApiKeyRow {
   allow_payroll_payouts_import: boolean;
   /** Чтение «Остатка к выплате» (GET /payroll/remainder, миграция 390) — 1С по нему платит премии. */
   allow_payroll_remainder_read: boolean;
+  /** Чтение учёток портала для auth (GET /portal-accounts, миграция 410) — только вместе с allowed_ips. */
+  allow_portal_accounts_read: boolean;
+  /** Разрешённые IP ключа (оба API); null — без ограничения (миграция 410). */
+  allowed_ips: string[] | null;
   created_by: string | null;
   created_at: string;
   expires_at: string | null;
@@ -38,6 +43,8 @@ export interface CreateKeyInput {
   allow_payroll_dismissal_import?: boolean;
   allow_payroll_payouts_import?: boolean;
   allow_payroll_remainder_read?: boolean;
+  allow_portal_accounts_read?: boolean;
+  allowed_ips?: string[] | null;
   expires_at?: string | null;
   created_by: string;
 }
@@ -73,6 +80,15 @@ export function hashSecret(secret: string): string {
 }
 
 /**
+ * Право на учётки портала и разрешённые IP (миграция 410) — тоже через to_jsonb: до миграции право false, адресов нет
+ * (без ограничения), как у всех ключей раньше.
+ */
+const PORTAL_COLS =
+  "COALESCE((to_jsonb(data_api_keys) ->> 'allow_portal_accounts_read')::boolean, false) AS allow_portal_accounts_read, "
+  + "CASE WHEN jsonb_typeof(to_jsonb(data_api_keys) -> 'allowed_ips') = 'array' "
+  + "THEN ARRAY(SELECT jsonb_array_elements_text(to_jsonb(data_api_keys) -> 'allowed_ips')) END AS allowed_ips";
+
+/**
  * Права приёма увольнений (миграция 372), ведомостей (379) и чтения остатка (390) — через to_jsonb: без колонки
  * (бэкенд выкачен раньше миграции) поле false, а не ошибка SELECT — иначе проверка любого ключа data-API падала бы в
  * 401 и вставал бы обмен табелями.
@@ -80,23 +96,25 @@ export function hashSecret(secret: string): string {
 const DISMISSAL_IMPORT_COL =
   "COALESCE((to_jsonb(data_api_keys) ->> 'allow_payroll_dismissal_import')::boolean, false) AS allow_payroll_dismissal_import, "
   + "COALESCE((to_jsonb(data_api_keys) ->> 'allow_payroll_payouts_import')::boolean, false) AS allow_payroll_payouts_import, "
-  + "COALESCE((to_jsonb(data_api_keys) ->> 'allow_payroll_remainder_read')::boolean, false) AS allow_payroll_remainder_read";
+  + "COALESCE((to_jsonb(data_api_keys) ->> 'allow_payroll_remainder_read')::boolean, false) AS allow_payroll_remainder_read, "
+  + PORTAL_COLS;
 
 const KEY_PUBLIC_COLS =
   'id, name, description, key_prefix, rate_limit_per_minute, allow_timesheet_ack, ' + DISMISSAL_IMPORT_COL + ', created_by, created_at, expires_at, revoked_at, last_used_at';
 
 export const dataApiKeyService = {
-  async createKey(input: CreateKeyInput): Promise<CreateKeyResult> {
+  /** client — запись в транзакции вызывающего (вместе с аудитом, data-api-key-changes.service.ts). */
+  async createKey(input: CreateKeyInput, client?: PoolClient): Promise<CreateKeyResult> {
     const { plaintext_token, prefix, secret } = generateRawToken();
     let row: { id: string } | null;
     try {
-      row = await queryOne<{ id: string }>(
-        `INSERT INTO data_api_keys
+      const sql = `INSERT INTO data_api_keys
            (name, description, key_prefix, key_hash, rate_limit_per_minute, allow_timesheet_ack, expires_at, created_by,
-            allow_payroll_dismissal_import, allow_payroll_payouts_import, allow_payroll_remainder_read)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-         RETURNING id`,
-        [
+            allow_payroll_dismissal_import, allow_payroll_payouts_import, allow_payroll_remainder_read,
+            allow_portal_accounts_read, allowed_ips)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::text[])
+         RETURNING id`;
+      const params = [
           input.name,
           input.description ?? null,
           prefix,
@@ -108,8 +126,12 @@ export const dataApiKeyService = {
           input.allow_payroll_dismissal_import ?? false,
           input.allow_payroll_payouts_import ?? false,
           input.allow_payroll_remainder_read ?? false,
-        ],
-      );
+          input.allow_portal_accounts_read ?? false,
+          input.allowed_ips ?? null,
+        ];
+      row = client
+        ? ((await client.query<{ id: string }>(sql, params)).rows[0] ?? null)
+        : await queryOne<{ id: string }>(sql, params);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'unknown';
       throw new Error(`Failed to create API key: ${msg}`);
@@ -149,6 +171,18 @@ export const dataApiKeyService = {
     }
   },
 
+  /** Ключ под блокировкой строки — в транзакции изменения: проверка прав и запись видят одно состояние. */
+  async lockKey(client: PoolClient, id: string): Promise<Omit<DataApiKeyRow, 'key_hash'> | null> {
+    const res = await client.query<Omit<DataApiKeyRow, 'key_hash'>>(
+      `SELECT ${KEY_PUBLIC_COLS}
+         FROM data_api_keys
+        WHERE id = $1
+        FOR UPDATE`,
+      [id],
+    );
+    return res.rows[0] ?? null;
+  },
+
   /**
    * Аутентификация публичного data-api токена (fot_<prefix>_<secret>) — зеркало
    * fot-data-api/app/services/auth.py: lookup по key_prefix, sha256(secret) сверяется
@@ -159,6 +193,7 @@ export const dataApiKeyService = {
     | { ok: true; key: {
       id: string; name: string; rate_limit_per_minute: number; allow_timesheet_ack: boolean; allow_payroll_dismissal_import: boolean;
       allow_payroll_payouts_import: boolean; allow_payroll_remainder_read: boolean;
+      allow_portal_accounts_read: boolean; allowed_ips: string[] | null;
     } }
     | { ok: false; detail: string }
   > {
@@ -169,6 +204,7 @@ export const dataApiKeyService = {
       id: string; name: string; key_hash: string;
       rate_limit_per_minute: number; allow_timesheet_ack: boolean; allow_payroll_dismissal_import?: boolean;
       allow_payroll_payouts_import?: boolean; allow_payroll_remainder_read?: boolean;
+      allow_portal_accounts_read?: boolean; allowed_ips?: string[] | null;
       expires_at: string | null; revoked_at: string | null;
     } | null;
     try {
@@ -208,6 +244,8 @@ export const dataApiKeyService = {
         allow_payroll_dismissal_import: row.allow_payroll_dismissal_import === true,
         allow_payroll_payouts_import: row.allow_payroll_payouts_import === true,
         allow_payroll_remainder_read: row.allow_payroll_remainder_read === true,
+        allow_portal_accounts_read: row.allow_portal_accounts_read === true,
+        allowed_ips: Array.isArray(row.allowed_ips) ? row.allowed_ips : null,
       },
     };
   },
@@ -216,7 +254,8 @@ export const dataApiKeyService = {
     id: string,
     patch: Partial<Pick<DataApiKeyRow,
       'name' | 'description' | 'rate_limit_per_minute' | 'allow_timesheet_ack' | 'allow_payroll_dismissal_import' | 'allow_payroll_payouts_import'
-      | 'allow_payroll_remainder_read' | 'expires_at'>>,
+      | 'allow_payroll_remainder_read' | 'allow_portal_accounts_read' | 'allowed_ips' | 'expires_at'>>,
+    client?: PoolClient,
   ): Promise<void> {
     const setClauses: string[] = [];
     const params: unknown[] = [];
@@ -237,29 +276,30 @@ export const dataApiKeyService = {
       setClauses.push(`allow_payroll_payouts_import = ${addParam(patch.allow_payroll_payouts_import)}`);
     if (patch.allow_payroll_remainder_read !== undefined)
       setClauses.push(`allow_payroll_remainder_read = ${addParam(patch.allow_payroll_remainder_read)}`);
+    if (patch.allow_portal_accounts_read !== undefined)
+      setClauses.push(`allow_portal_accounts_read = ${addParam(patch.allow_portal_accounts_read)}`);
+    if (patch.allowed_ips !== undefined) setClauses.push(`allowed_ips = ${addParam(patch.allowed_ips)}::text[]`);
     if (patch.expires_at !== undefined) setClauses.push(`expires_at = ${addParam(patch.expires_at)}`);
 
     if (setClauses.length === 0) return;
 
     const idPlaceholder = addParam(id);
+    const sql = `UPDATE data_api_keys SET ${setClauses.join(', ')} WHERE id = ${idPlaceholder}`;
     try {
-      await execute(
-        `UPDATE data_api_keys SET ${setClauses.join(', ')} WHERE id = ${idPlaceholder}`,
-        params,
-      );
+      if (client) await client.query(sql, params);
+      else await execute(sql, params);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'unknown';
       throw new Error(`Failed to update API key: ${msg}`);
     }
   },
 
-  async revokeKey(id: string): Promise<void> {
+  async revokeKey(id: string, client?: PoolClient): Promise<void> {
+    const sql = `UPDATE data_api_keys SET revoked_at = now()
+          WHERE id = $1 AND revoked_at IS NULL`;
     try {
-      await execute(
-        `UPDATE data_api_keys SET revoked_at = now()
-          WHERE id = $1 AND revoked_at IS NULL`,
-        [id],
-      );
+      if (client) await client.query(sql, [id]);
+      else await execute(sql, [id]);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'unknown';
       throw new Error(`Failed to revoke API key: ${msg}`);
@@ -271,12 +311,14 @@ export const dataApiKeyService = {
    * Разрешено только для отозванных/истёкших ключей — гейт в контроллере.
    * data_api_key_tables уходит каскадом по FK, логи удаляем явно (FK там SET NULL).
    */
-  async deleteKey(id: string): Promise<void> {
+  async deleteKey(id: string, client?: PoolClient): Promise<void> {
+    const run = async (c: PoolClient): Promise<void> => {
+      await c.query('DELETE FROM data_api_request_logs WHERE key_id = $1', [id]);
+      await c.query('DELETE FROM data_api_keys WHERE id = $1', [id]);
+    };
     try {
-      await withTransaction(async client => {
-        await client.query('DELETE FROM data_api_request_logs WHERE key_id = $1', [id]);
-        await client.query('DELETE FROM data_api_keys WHERE id = $1', [id]);
-      });
+      if (client) await run(client);
+      else await withTransaction(run);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'unknown';
       throw new Error(`Failed to delete API key: ${msg}`);
@@ -303,22 +345,25 @@ export const dataApiKeyService = {
   async replaceKeyTables(
     keyId: string,
     entries: Array<{ table_name: string; allowed_fields: string[] }>,
+    outerClient?: PoolClient,
   ): Promise<void> {
+    const run = async (client: PoolClient): Promise<void> => {
+      await client.query('DELETE FROM data_api_key_tables WHERE key_id = $1', [keyId]);
+      // Построчная вставка: node-pg корректно сериализует JS string[] в text[].
+      // unnest($::text[][]) тут не подходит — он разворачивает 2-D массив в
+      // скаляры (а не по под-массиву на строку) и требует прямоугольный массив.
+      // Кол-во записей ограничено zod-схемой (max 200), цикл безопасен.
+      for (const entry of entries) {
+        await client.query(
+          `INSERT INTO data_api_key_tables (key_id, table_name, allowed_fields)
+           VALUES ($1, $2, $3::text[])`,
+          [keyId, entry.table_name, entry.allowed_fields],
+        );
+      }
+    };
     try {
-      await withTransaction(async (client) => {
-        await client.query('DELETE FROM data_api_key_tables WHERE key_id = $1', [keyId]);
-        // Построчная вставка: node-pg корректно сериализует JS string[] в text[].
-        // unnest($::text[][]) тут не подходит — он разворачивает 2-D массив в
-        // скаляры (а не по под-массиву на строку) и требует прямоугольный массив.
-        // Кол-во записей ограничено zod-схемой (max 200), цикл безопасен.
-        for (const entry of entries) {
-          await client.query(
-            `INSERT INTO data_api_key_tables (key_id, table_name, allowed_fields)
-             VALUES ($1, $2, $3::text[])`,
-            [keyId, entry.table_name, entry.allowed_fields],
-          );
-        }
-      });
+      if (outerClient) await run(outerClient);
+      else await withTransaction(run);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'unknown';
       throw new Error(`Failed to replace key tables: ${msg}`);

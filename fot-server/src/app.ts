@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import * as Sentry from '@sentry/node';
 import { corsAllowedOrigins } from './config/env.js';
 import { apiLimiter } from './middleware/rateLimit.js';
+import { noStore } from './middleware/noStore.js';
 import { accessLog } from './middleware/accessLog.js';
 import { httpInflight } from './middleware/httpInflight.js';
 
@@ -98,6 +99,16 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 // Диагностический access-log: одна строка на медленный/5xx запрос (см. accessLog.ts).
 app.use('/api', accessLog);
 
+// Учётки портала для auth (миграция 410): почта и ФИО не кешируются нигде — no-store до лимитера, чтобы его получили
+// и 429, и отказы авторизации; общий GET-кеш ниже этот префикс пропускает.
+const PORTAL_ACCOUNTS_PATH = '/api/public/v1/portal-accounts';
+app.use(PORTAL_ACCOUNTS_PATH, noStore);
+// Роутинг Express регистр и хвостовой / не различает — сравниваем так же, иначе /PORTAL-ACCOUNTS ушёл бы в общий кеш.
+const isPortalAccountsUrl = (url: string): boolean => {
+  const path = url.split('?')[0].toLowerCase().replace(/\/+$/, '');
+  return path === PORTAL_ACCOUNTS_PATH || path.startsWith(`${PORTAL_ACCOUNTS_PATH}/`);
+};
+
 // Rate limiting
 app.use('/api', apiLimiter);
 
@@ -105,6 +116,10 @@ app.use('/api', apiLimiter);
 // (back/forward cache, повторное открытие вкладки), write-операции и stream'ы — никогда.
 // Контроллеры могут перетереть заголовок (см. employees.controller, production-calendar).
 app.use('/api', (req, res, next) => {
+  if (isPortalAccountsUrl(req.originalUrl)) {
+    next();
+    return;
+  }
   if (req.method === 'GET' || req.method === 'HEAD') {
     res.setHeader('Cache-Control', 'private, max-age=30, must-revalidate');
   } else {

@@ -1,0 +1,253 @@
+openapi: 3.1.0
+
+info:
+  title: FOT — учётки портала для синхронизации с auth (этап 1)
+  version: 1.0.0
+  description: |
+    Чтение учёток портала ФОТ сервисом auth (fot-sync). Только чтение, без паролей и хэшей.
+    Правила синхронизации и ответы на вопросы auth — docs/API_auth_portal_accounts.md.
+
+    Ключ: право `allow_portal_accounts_read` и обязательный список разрешённых IP. С другого адреса — 403
+    `IP_NOT_ALLOWED` на всех методах ключа. Все ответы этих методов — `Cache-Control: no-store`.
+
+    `login_allowed` — разрешение по состоянию учётки, а не подтверждение личности.
+
+    В v1 поля только добавляются; удаление, переименование или смена смысла поля — через v2.
+
+servers:
+  - url: https://fot.su10.ru/api/public/v1
+    description: Прод (только HTTPS; http отвечает 301)
+
+security:
+  - bearerAuth: []
+
+paths:
+  /portal-accounts:
+    get:
+      operationId: listPortalAccounts
+      summary: Страница учёток портала по возрастанию id
+      description: |
+        Все учётки `app_auth.users`, кроме служебной `00000000-0000-0000-0000-00000000dead`, без фильтров.
+        Курсор — `after_id` = `next_after_id` прошлой страницы. Учётка, существовавшая весь обход, приходит ровно один раз.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 500, default: 500 }
+        - name: after_id
+          in: query
+          required: false
+          description: id последней строки прошлой страницы
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Страница учёток
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PortalAccountsPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/AuditUnavailable' }
+
+  /portal-accounts/ids:
+    get:
+      operationId: listPortalAccountIds
+      summary: Все id учёток одним снимком
+      description: Для сверки исчезнувших учёток после полного обхода. Служебной учётки в списке нет.
+      responses:
+        '200':
+          description: Снимок id
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PortalAccountIds' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/AuditUnavailable' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: '`Authorization: Bearer fot_<16 hex>_<48 hex>`. Токен выдаётся один раз при создании ключа.'
+
+  headers:
+    NoStore:
+      description: Ответ не кешируется
+      schema: { type: string, const: no-store }
+    RetryAfter:
+      description: Через сколько секунд повторить
+      schema: { type: integer }
+
+  schemas:
+    PortalAccountsPage:
+      type: object
+      additionalProperties: false
+      required: [success, data, next_after_id, as_of]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/PortalAccount' }
+        next_after_id:
+          type: [string, 'null']
+          format: uuid
+          description: id последней строки, если дальше есть строки; иначе null
+        as_of:
+          type: string
+          format: date-time
+          description: Время чтения страницы в БД (UTC)
+
+    PortalAccountIds:
+      type: object
+      additionalProperties: false
+      required: [success, data, total, as_of]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: array
+          items: { type: string, format: uuid }
+        total: { type: integer }
+        as_of: { type: string, format: date-time }
+
+    PortalAccount:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - email
+        - full_name
+        - is_approved
+        - is_disabled
+        - banned_until
+        - role_code
+        - employee_variant
+        - has_password
+        - password_changed_at
+        - updated_at
+        - contractor_org_ids
+        - fot_login_block
+        - login_allowed
+        - employee
+      properties:
+        id: { type: string, format: uuid, description: 'app_auth.users.id — ключ связи' }
+        email: { type: [string, 'null'] }
+        full_name: { type: [string, 'null'], description: 'ФИО из профиля; null — профиля нет' }
+        is_approved: { type: boolean, description: 'нет профиля или null в БД → false' }
+        is_disabled: { type: boolean }
+        banned_until:
+          type: [string, 'null']
+          format: date-time
+          description: UTC; бан в прошлом уже не действует
+        role_code: { type: [string, 'null'], description: 'system_roles.code; null — роли нет' }
+        employee_variant: { type: [string, 'null'], description: 'contractor — подрядчик' }
+        has_password: { type: boolean, description: 'есть рабочий пароль (bcrypt); сам хэш не отдаётся' }
+        password_changed_at: { type: 'null', description: 'ФОТ не ведёт' }
+        updated_at:
+          type: [string, 'null']
+          format: date-time
+          description: Справочно; выдача может меняться и без смены этого поля
+        contractor_org_ids:
+          type: array
+          items: { type: string, format: uuid }
+          description: Только contractor_org_access; нет — []
+        fot_login_block:
+          type: [string, 'null']
+          enum: [EMPLOYEE_DISMISSED, EMPLOYEE_INACTIVE, null]
+        login_allowed:
+          type: boolean
+          description: |
+            true — есть профиль и роль, одобрена, не отключена, нет действующего бана и fot_login_block = null.
+            Не аутентификация.
+        employee:
+          oneOf:
+            - $ref: '#/components/schemas/PortalAccountEmployee'
+            - type: 'null'
+
+    PortalAccountEmployee:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - first_name
+        - last_name
+        - middle_name
+        - employment_status
+        - dismissal_date
+        - org_department_id
+        - position_id
+        - position_name
+      properties:
+        id: { type: integer }
+        first_name: { type: [string, 'null'] }
+        last_name: { type: [string, 'null'] }
+        middle_name: { type: [string, 'null'] }
+        employment_status: { type: [string, 'null'], description: 'сейчас active или fired' }
+        dismissal_date: { type: [string, 'null'], format: date, description: 'YYYY-MM-DD, московский день' }
+        org_department_id: { type: [string, 'null'], format: uuid }
+        position_id: { type: [string, 'null'], format: uuid }
+        position_name: { type: [string, 'null'] }
+
+    Error:
+      type: object
+      required: [success, error]
+      properties:
+        success: { type: boolean, const: false }
+        error: { type: string }
+        code: { type: string }
+
+  responses:
+    BadRequest:
+      description: '`INVALID_LIMIT` или `INVALID_AFTER_ID`'
+      headers:
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: Нет токена, неверный, отозван или истёк
+      headers:
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: '`IP_NOT_ALLOWED`, `PORTAL_ACCOUNTS_FORBIDDEN` или `PORTAL_KEY_IPS_REQUIRED`'
+      headers:
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    TooManyRequests:
+      description: Больше лимита ключа в минуту
+      headers:
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Internal:
+      description: '`INTERNAL` — сбой ФОТ'
+      headers:
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    AuditUnavailable:
+      description: '`AUDIT_UNAVAILABLE` — журнал доступа не записался, данные не отданы'
+      headers:
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }

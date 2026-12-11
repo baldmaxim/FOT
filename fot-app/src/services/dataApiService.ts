@@ -19,6 +19,10 @@ export interface DataApiKey {
   allow_payroll_payouts_import?: boolean;
   /** Чтение «Остатка к выплате» (GET /payroll/remainder) — 1С по нему платит премии; нет у старого бэкенда. */
   allow_payroll_remainder_read?: boolean;
+  /** Учётки портала для auth (GET /portal-accounts, миграция 410); нет у старого бэкенда. */
+  allow_portal_accounts_read?: boolean;
+  /** Разрешённые IP; null — без ограничения (миграция 410); нет у старого бэкенда. */
+  allowed_ips?: string[] | null;
   created_by: string | null;
   created_at: string;
   expires_at: string | null;
@@ -59,7 +63,11 @@ export interface CreateKeyInput {
   description?: string | null;
   rate_limit_per_minute?: number;
   allow_timesheet_ack?: boolean;
+  allow_portal_accounts_read?: boolean;
+  allowed_ips?: string[] | null;
   expires_at?: string | null;
+  /** Код 2FA — для ключа с доступом к учёткам портала. */
+  totp_code?: string;
 }
 
 export interface UpdateKeyInput {
@@ -70,7 +78,11 @@ export interface UpdateKeyInput {
   description?: string | null;
   rate_limit_per_minute?: number;
   allow_timesheet_ack?: boolean;
+  allow_portal_accounts_read?: boolean;
+  allowed_ips?: string[] | null;
   expires_at?: string | null;
+  /** Код 2FA — для ключа с доступом к учёткам портала (сейчас или после изменения). */
+  totp_code?: string;
 }
 
 export interface CreateKeyResult {
@@ -100,9 +112,12 @@ export const dataApiService = {
     await apiClient.delete(`${BASE}/keys/${id}`);
   },
 
-  /** Безвозвратное удаление (только отозванный/истёкший ключ) — вместе с логами. */
-  async deleteKey(id: string): Promise<void> {
-    await apiClient.delete(`${BASE}/keys/${id}/purge`);
+  /** Безвозвратное удаление (только отозванный/истёкший ключ) — вместе с логами. Ключ с учётками — с кодом 2FA. */
+  async deleteKey(id: string, totpCode?: string): Promise<void> {
+    await apiClient.delete(
+      `${BASE}/keys/${id}/purge`,
+      totpCode ? { body: JSON.stringify({ totp_code: totpCode }) } : undefined,
+    );
   },
 
   async getKeyTables(id: string): Promise<DataApiKeyTable[]> {
@@ -110,8 +125,8 @@ export const dataApiService = {
     return res.data ?? [];
   },
 
-  async updateKeyTables(id: string, tables: DataApiKeyTable[]): Promise<void> {
-    await apiClient.put(`${BASE}/keys/${id}/tables`, { tables });
+  async updateKeyTables(id: string, tables: DataApiKeyTable[], totpCode?: string): Promise<void> {
+    await apiClient.put(`${BASE}/keys/${id}/tables`, totpCode ? { tables, totp_code: totpCode } : { tables });
   },
 
   async getKeyLogs(id: string, limit = 100): Promise<DataApiRequestLog[]> {

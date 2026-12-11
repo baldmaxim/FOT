@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { dataApiKeyService } from '../services/data-api-key.service.js';
+import { isIpAllowed } from '../utils/ip-allowlist.js';
 
 export interface DataApiKeyContext {
   id: string;
@@ -13,6 +14,10 @@ export interface DataApiKeyContext {
   allow_payroll_payouts_import: boolean;
   /** Разрешено ли ключу читать «Остаток к выплате» (GET /payroll/remainder) — по нему 1С платит премии. */
   allow_payroll_remainder_read: boolean;
+  /** Чтение учёток портала для auth (GET /portal-accounts, миграция 410). */
+  allow_portal_accounts_read: boolean;
+  /** Разрешённые IP ключа; null — без ограничения (миграция 410). */
+  allowed_ips: string[] | null;
 }
 
 /**
@@ -38,7 +43,14 @@ export async function dataApiAuth(req: Request, res: Response, next: NextFunctio
     res.status(401).json({ success: false, error: result.detail });
     return;
   }
-
+  // Ключ — в req до проверки адреса: отказ по IP попадает в журнал запросов с id ключа.
   (req as Request & { dataApiKey?: DataApiKeyContext }).dataApiKey = result.key;
+
+  // Разрешённые IP (миграция 410): задан список — ключ принимается только с этих адресов. req.ip — адрес клиента из
+  // X-Forwarded-For nginx (trust proxy 'loopback'). То же правило в Python /external/v1 (fot-data-api auth.py).
+  if (!isIpAllowed(result.key.allowed_ips, req.ip)) {
+    res.status(403).json({ success: false, error: 'IP not allowed', code: 'IP_NOT_ALLOWED' });
+    return;
+  }
   next();
 }
