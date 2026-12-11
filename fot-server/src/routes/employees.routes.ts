@@ -12,6 +12,7 @@ import { employeeEnrichController } from '../controllers/employee-enrich.control
 import { employeeSalaryEnrichController } from '../controllers/employee-enrich-salary.controller.js';
 import { employeeSalaryHistoryController } from '../controllers/employee-enrich-salary-history.controller.js';
 import { employeeEnrichContactsController } from '../controllers/employee-enrich-contacts.controller.js';
+import { employeeVacationLeftController } from '../controllers/employee-vacation-left.controller.js';
 import { authenticate, requireAnyPageAccess, requirePageAccess, requireCritical2FA, requireAdmin, requireSystemAdmin } from '../middleware/auth.js';
 import { importLimiter } from '../middleware/rateLimit.js';
 import { noStore } from '../middleware/noStore.js';
@@ -306,6 +307,15 @@ router.get(
   '/work-object-options',
   requirePageAccess('/staff-control', 'view'),
   employeesController.listWorkObjectOptions
+);
+
+// GET /api/employees/:id/vacation-left - остаток отпуска для карточки (цифра ЛК). Право — в контроллере:
+// администраторы, кадровые админы и раздел «Зарплата». noStore: остаток меняется с утверждением отпуска.
+router.get(
+  '/:id/vacation-left',
+  requirePageAccess('/employees', 'view'),
+  noStore,
+  employeeVacationLeftController.get
 );
 
 // GET /api/employees/:id - получение одного (worker через /employee, остальные — через /employees)

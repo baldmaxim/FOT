@@ -72,11 +72,16 @@ export interface IEmployeePayslipReady {
 
 export type EmployeePayslip = IEmployeePayslipReady | { state: 'not_ready'; month: string };
 
+/** Остаток отпуска (ЛК и карточка сотрудника): days — дни до сотых строкой; until — по какой день посчитан (сегодня или день увольнения). */
+export interface IEmployeeVacationLeft {
+  days: string;
+  until: string;
+}
+
 export interface IEmployeePayslipSummary {
   /** Месяц листка (YYYY-MM): не больше одного — последний оплаченный, который показан сотрудникам. */
   months: string[];
-  /** Остаток отпуска; until — по какой день посчитан (сегодня или день увольнения). */
-  vacation: { days: string; until: string } | null;
+  vacation: IEmployeeVacationLeft | null;
 }
 
 export const employeePayslipService = {

@@ -1,6 +1,12 @@
 import { apiClient } from '../api/client';
 import type { Employee, EmployeeInput, EmployeeHistoryEvent } from '../types';
 import type { StaffTableColumn } from '../utils/staffColumns';
+import type { IEmployeeVacationLeft } from './employeePayslipService';
+
+export interface ICardVacationLeft {
+  staff: boolean;
+  left: IEmployeeVacationLeft | null;
+}
 
 interface ApiResponse<T> {
   data: T;
@@ -373,6 +379,15 @@ export const employeeService = {
 
   async getById(id: number): Promise<Employee> {
     const response = await apiClient.get<ApiResponse<Employee>>(`/employees/${id}`);
+    return response.data;
+  },
+
+  /**
+   * Остаток отпуска для карточки — та же цифра, что в ЛК. staff=false — подрядчик (строки нет); left=null — остатка 1С нет.
+   * 403 — нет права (строку не показываем).
+   */
+  async getVacationLeft(id: number): Promise<ICardVacationLeft> {
+    const response = await apiClient.get<ApiResponse<ICardVacationLeft>>(`/employees/${id}/vacation-left`);
     return response.data;
   },
 

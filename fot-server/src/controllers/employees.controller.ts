@@ -29,17 +29,15 @@ import {
 import { isProtectedArchiveDepartment } from '../services/employee-archive-department.service.js';
 import type { AuthenticatedRequest, EmployeeEncrypted } from '../types/index.js';
 import {
-  canAccessEmployeeRecordsInScope,
   canWriteEmployeeInScope,
-  hasGlobalDepartmentReadScope,
   normalizeUuidParam,
   resolveManagedDepartmentIds,
   resolveRequestDataScope,
   resolveScopedDepartmentId,
   resolveWritableScopedDepartmentId,
 } from '../services/data-scope.service.js';
-import { canSeeEmployeeInStaffList, resolveEmployeeListReadScope } from '../services/employee-scope-filter.service.js';
-import { isTimekeeper } from '../services/timekeeper-scope.service.js';
+import { resolveEmployeeListReadScope } from '../services/employee-scope-filter.service.js';
+import { canReadEmployeeCard } from '../services/employee-card-access.service.js';
 import {
   buildSectionConditionSql,
   parseSectionParam,
@@ -427,13 +425,8 @@ export const employeesController = {
         res.status(400).json({ success: false, error: 'Invalid employee id' });
         return;
       }
-      // Чтение карточки: скоуп отделов ИЛИ «все отделы на чтение» (view_all_departments).
-      // Табельщице — только те, кого она видит в списке «Управления кадрами», и она сама:
-      // общий скоуп добавляет ей всех, кто проходит на её объекты, включая людей вне её папок.
-      const canRead = isTimekeeper(req)
-        ? idNum === req.user.employee_id || await canSeeEmployeeInStaffList(req, idNum)
-        : await canAccessEmployeeRecordsInScope(req, idNum) || await hasGlobalDepartmentReadScope(req);
-      if (!canRead) {
+      // Чтение карточки — общая проверка с данными, что карточка подгружает отдельно (остаток отпуска).
+      if (!(await canReadEmployeeCard(req, idNum))) {
         res.status(403).json({ success: false, error: 'Нет доступа к сотруднику' });
         return;
       }

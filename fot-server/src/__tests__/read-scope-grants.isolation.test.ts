@@ -83,6 +83,9 @@ describe('изоляция прав «все объекты», «все отде
       'controllers/staff-deductions.controller.ts',
       // Вкладка «Выходные» «Управления кадрами» (миграция 346): кому виден список — по кругу списка кадров.
       'controllers/staff-weekends.controller.ts',
+      // Чтение карточки сотрудника (GET /employees/:id) — вынесено из employees.controller, им же проверяется остаток
+      // отпуска карточки (видят только админ и кадровый админ, табельщица — нет).
+      'services/employee-card-access.service.ts',
       'services/employee-section-filter.service.ts',
       'services/employees-export.service.ts',
       'services/hr-documents-access.service.ts',

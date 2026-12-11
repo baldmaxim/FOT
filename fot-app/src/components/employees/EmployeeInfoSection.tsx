@@ -2,6 +2,7 @@ import { type FC } from 'react';
 import { X, Check } from 'lucide-react';
 import type { Employee, EmployeeInput } from '../../types';
 import { EMPLOYEE_COUNTRY_OPTIONS } from '../../services/citizenship';
+import { EmployeeVacationLeftRow } from './EmployeeVacationLeftRow';
 
 interface IEmployeeInfoSectionProps {
   employee: Employee;
@@ -171,6 +172,7 @@ export const EmployeeInfoSection: FC<IEmployeeInfoSectionProps> = ({
           <span className="ec-info-label">Стаж</span>
           <span className="ec-info-val">{calculateTenure(employee.hire_date)}</span>
         </div>
+        <EmployeeVacationLeftRow employeeId={employee.id} />
         <div className="ec-info-row">
           <span className="ec-info-label">Статус</span>
           <span className={`ec-info-val ${employee.employment_status === 'active' ? 'green' : 'red'}`}>
