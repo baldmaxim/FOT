@@ -1184,13 +1184,28 @@ export const employeesController = {
       }
 
       const name = position_name.trim();
-      const employeeRow = await queryOne<{ id: number; sigur_employee_id: number | null; position_id: string | null }>(
-        `SELECT id, sigur_employee_id, position_id FROM employees WHERE id = $1`,
+      const employeeRow = await queryOne<{
+        id: number; sigur_employee_id: number | null; position_id: string | null; hire_date: string | null;
+      }>(
+        `SELECT id, sigur_employee_id, position_id, hire_date FROM employees WHERE id = $1`,
         [employeeId],
       );
 
       if (!employeeRow) {
         res.status(404).json({ success: false, error: 'Employee not found' });
+        return;
+      }
+
+      // Дата раньше приёма записывала период должности до найма (Агеев 14768, 02.12.2026).
+      // До Sigur: иначе должность в Sigur сменится, а в портале — нет.
+      const hireDate = employeeRow.hire_date ? String(employeeRow.hire_date).slice(0, 10) : null;
+      if (typeof effective_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(effective_date)
+        && hireDate && effective_date < hireDate) {
+        const ru = (iso: string): string => iso.split('-').reverse().join('.');
+        res.status(400).json({
+          success: false,
+          error: `Дата смены должности ${ru(effective_date)} раньше даты приёма ${ru(hireDate)}`,
+        });
         return;
       }
 

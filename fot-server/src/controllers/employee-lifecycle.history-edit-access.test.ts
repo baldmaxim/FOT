@@ -15,10 +15,11 @@ const h = vi.hoisted(() => ({
   deleteSalaryHistory: vi.fn(),
   updateSalaryHistory: vi.fn(),
   logFromRequest: vi.fn(),
+  queryOne: vi.fn(),
 }));
 
 vi.mock('../config/postgres.js', () => ({
-  queryOne: vi.fn(),
+  queryOne: h.queryOne,
   query: vi.fn(),
   execute: vi.fn(),
   withTransaction: vi.fn(),
@@ -112,6 +113,8 @@ describe('история сотрудника: «Перевод/Должност
     expect(h.logFromRequest).toHaveBeenCalledWith(
       expect.anything(), 'hr-admin-1', 'REVERT_TRANSFER_LOCAL_ONLY', expect.objectContaining({ entityId: '2245' }),
     );
+    // Откат перевода пишет свой след — второй записи «удалена» нет.
+    expect(h.logFromRequest).toHaveBeenCalledTimes(1);
   });
 
   it('кадровый админ правит запись перевода', async () => {
@@ -142,6 +145,53 @@ describe('история сотрудника: «Перевод/Должност
 
     expect(res.statusCode).toBe(403);
     expect(h.deleteAssignment).not.toHaveBeenCalled();
+  });
+});
+
+describe('история сотрудника: удаление закрытой записи — в журнал', () => {
+  it('удалена «ИТР 02.12–09.12» без отката перевода → DELETE_EMPLOYEE_ASSIGNMENT с отделом, должностью и периодом', async () => {
+    h.canManageAsHrAdmin.mockResolvedValue(true);
+    h.deleteAssignment.mockResolvedValue({ reverted: null });
+    h.queryOne.mockResolvedValue({
+      department_id: 'd-itr',
+      department_name: 'ИТР Служба Механизации',
+      position_name: 'Начальник',
+      effective_from: '2026-12-02',
+      effective_to: '2026-12-09',
+    });
+    const res = makeRes();
+
+    await deleteHistoryEvent(makeReq(false, 'assignment', 'delete'), res as never);
+
+    expect(res.statusCode).toBe(200);
+    expect(h.deleteAssignment).toHaveBeenCalledWith('assign-uuid', 2245, 'hr-admin-1');
+    expect(h.logFromRequest).toHaveBeenCalledTimes(1);
+    expect(h.logFromRequest).toHaveBeenCalledWith(expect.anything(), 'hr-admin-1', 'DELETE_EMPLOYEE_ASSIGNMENT', {
+      entityType: 'employee',
+      entityId: '2245',
+      details: {
+        source: 'employee_history',
+        employee_id: 2245,
+        employee_full_name: 'Шерхонов С. С.',
+        assignment_id: 'assign-uuid',
+        department_id: 'd-itr',
+        department_name: 'ИТР Служба Механизации',
+        position_name: 'Начальник',
+        effective_from: '2026-12-02',
+        effective_to: '2026-12-09',
+      },
+    });
+  });
+
+  it('удаление не прошло → записи в журнале нет', async () => {
+    h.canManageAsHrAdmin.mockResolvedValue(true);
+    h.deleteAssignment.mockRejectedValue(new Error('db down'));
+    const res = makeRes();
+
+    await deleteHistoryEvent(makeReq(false, 'assignment', 'delete'), res as never);
+
+    expect(res.statusCode).toBe(500);
+    expect(h.logFromRequest).not.toHaveBeenCalled();
   });
 });
 

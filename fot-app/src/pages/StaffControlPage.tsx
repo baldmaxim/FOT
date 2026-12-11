@@ -420,8 +420,13 @@ const StaffModals: FC<IStaffModalsProps> = memo(({
   const handlePosition = async () => {
     if (!positionVal) return;
     setSaving(true);
-    await onSavePosition(modalEmp.id, positionVal, positionReason || undefined, positionDate || undefined);
-    setSaving(false);
+    try {
+      await onSavePosition(modalEmp.id, positionVal, positionReason || undefined, positionDate || undefined);
+    } catch {
+      // ошибка уже показана в верхнем хендлере через toast
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleDepartment = async () => {
@@ -2179,10 +2184,15 @@ export const StaffControlPage: FC = () => {
   /* ─── modal save handlers ─── */
 
   const handleSavePosition = useCallback(async (empId: number, val: string, reason?: string, date?: string) => {
-    await employeeService.changePosition(empId, val, reason, date);
+    try {
+      await employeeService.changePosition(empId, val, reason, date);
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : 'Не удалось сменить должность');
+      throw e;
+    }
     closeModal();
     applyRowChange(empId, { position_name: val }, ['position']);
-  }, [closeModal, applyRowChange]);
+  }, [closeModal, applyRowChange, toast]);
 
   const handleSaveDepartment = useCallback(async (empId: number, newDeptId: string, effectiveDate?: string, reason?: string) => {
     try {

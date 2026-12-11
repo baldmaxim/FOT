@@ -291,6 +291,17 @@ export async function moveEmployeeToDepartmentInternal(params: {
     throw createHttpError(409, 'Папка "Уволенные" доступна только через сценарий увольнения');
   }
 
+  // Перевод задним числом раньше приёма записывал период до найма и «доводил» перевод
+  // до сегодня (Агеев 14768, 02.12.2026: дата 07.10 при приёме 12.10). До Sigur: иначе
+  // отдел в Sigur сменится, а в портале — нет.
+  const hireDate = employee.hire_date ? String(employee.hire_date).slice(0, 10) : null;
+  if (effectiveDate && hireDate && effectiveDate < hireDate) {
+    throw createHttpError(
+      400,
+      `Дата перевода ${formatRuDate(effectiveDate)} раньше даты приёма ${formatRuDate(hireDate)}`,
+    );
+  }
+
   if (employee.sigur_employee_id) {
     if (!(await sigurService.isConfigured())) {
       throw createHttpError(503, 'Sigur не настроен');
@@ -1311,7 +1322,41 @@ export async function deleteHistoryEvent(req: AuthenticatedRequest, res: Respons
       }
       await employeeChangesService.deleteSalaryHistory(historyId, employeeId);
     } else {
+      // Что именно удаляем — до удаления: закрытая запись стирается без следа, а табель
+      // теряет её дни (Агеев 14768: «ИТР 02.12–09.12» удалена, в табеле дыра, кто — не видно).
+      const removed = await queryOne<{
+        department_id: string | null;
+        department_name: string | null;
+        position_name: string | null;
+        effective_from: string;
+        effective_to: string | null;
+      }>(
+        `SELECT a.org_department_id AS department_id, d.name AS department_name, p.name AS position_name,
+                a.effective_from::text AS effective_from, a.effective_to::text AS effective_to
+           FROM employee_assignments a
+           LEFT JOIN org_departments d ON d.id = a.org_department_id
+           LEFT JOIN positions p ON p.id = a.position_id
+          WHERE a.id = $1 AND a.employee_id = $2`,
+        [eventId, employeeId],
+      );
       const { reverted } = await employeeChangesService.deleteAssignment(eventId, employeeId, req.user.id);
+      if (!reverted) {
+        await auditService.logFromRequest(req, req.user.id, 'DELETE_EMPLOYEE_ASSIGNMENT', {
+          entityType: 'employee',
+          entityId: String(employeeId),
+          details: {
+            source: 'employee_history',
+            employee_id: employeeId,
+            employee_full_name: await loadEmployeeFullName(employeeId),
+            assignment_id: eventId,
+            department_id: removed?.department_id ?? null,
+            department_name: removed?.department_name ?? null,
+            position_name: removed?.position_name ?? null,
+            effective_from: removed?.effective_from ?? null,
+            effective_to: removed?.effective_to ?? null,
+          },
+        });
+      }
       if (reverted) {
         const auditFullName = await loadEmployeeFullName(reverted.employee_id);
         await auditService.logFromRequest(req, req.user.id, 'REVERT_TRANSFER_LOCAL_ONLY', {

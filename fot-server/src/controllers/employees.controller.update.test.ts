@@ -278,3 +278,55 @@ describe('updateEmployee — portal-only сотрудник (без связи �
     expect(res.statusCode).toBe(500);
   });
 });
+
+/**
+ * Смена должности с датой раньше даты приёма — отказ до Sigur и до истории
+ * (Агеев 14768, 02.12.2026: должность с 07.10 при приёме 12.10 записала период до найма).
+ */
+describe('changePosition — дата раньше даты приёма', () => {
+  beforeEach(async () => {
+    Object.values(h).forEach(fn => fn.mockReset());
+    h.canAccessEmployeeInScope.mockResolvedValue(true);
+    const { employeeChangesService } = await import('../services/employee-changes.service.js');
+    const { ensureSigurPosition } = await import('../services/sigur-linked-employees.service.js');
+    vi.mocked(employeeChangesService.changePosition).mockReset();
+    vi.mocked(ensureSigurPosition).mockReset();
+    vi.mocked(ensureSigurPosition).mockResolvedValue({ localPositionId: 'pos-new', sigurPositionId: 9 } as never);
+    h.queryOne.mockResolvedValue({ id: 77, sigur_employee_id: 555, position_id: 'pos-old', hire_date: '2026-10-12' });
+  });
+
+  it('07.10 при приёме 12.10 → 400 с датами, Sigur и история не тронуты', async () => {
+    const { employeeChangesService } = await import('../services/employee-changes.service.js');
+    const res = makeRes();
+
+    await employeesController.changePosition(
+      makeReq({ position_name: 'Начальник службы сервиса', effective_date: '2026-10-07' }),
+      res as never,
+    );
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toEqual({
+      success: false,
+      error: 'Дата смены должности 07.10.2026 раньше даты приёма 12.10.2026',
+    });
+    expect(h.updateSigurEmployee).not.toHaveBeenCalled();
+    expect(employeeChangesService.changePosition).not.toHaveBeenCalled();
+    expect(h.logFromRequest).not.toHaveBeenCalled();
+  });
+
+  it('дата = дата приёма → должность меняется, как раньше', async () => {
+    const { employeeChangesService } = await import('../services/employee-changes.service.js');
+    const res = makeRes();
+
+    await employeesController.changePosition(
+      makeReq({ position_name: 'Начальник службы сервиса', effective_date: '2026-10-12' }),
+      res as never,
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(h.updateSigurEmployee).toHaveBeenCalledWith(555, { positionId: 9 });
+    expect(employeeChangesService.changePosition).toHaveBeenCalledWith(
+      77, 'pos-new', expect.objectContaining({ effectiveDate: '2026-10-12' }),
+    );
+  });
+});

@@ -712,3 +712,56 @@ describe('перевод в другой отдел — экраны SIGUR об�
     expect(h.refreshSigurAdminViews).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * Перевод с датой раньше даты приёма — отказ до Sigur и до истории назначений
+ * (Агеев 14768, 02.12.2026: дата 07.10 при приёме 12.10 записала период до найма,
+ * а перевод «доехал» до сегодня — в декабрьском табеле пропали дни).
+ */
+describe('перевод: дата раньше даты приёма', () => {
+  beforeEach(() => {
+    Object.values(h).forEach(fn => { if (typeof fn === 'function' && 'mockReset' in fn) fn.mockReset(); });
+    vi.mocked(sigurService.updateEmployee).mockReset();
+    h.canAccessEmployeeInScope.mockResolvedValue(true);
+    h.resolveScope.mockResolvedValue('all');
+    h.isConfigured.mockResolvedValue(true);
+    routeQueryOne({ ...ACTIVE_EMPLOYEE, hire_date: '2026-10-12' });
+  });
+
+  it('одиночный перевод 07.10 при приёме 12.10 → 400 с датами, Sigur и история не тронуты', async () => {
+    const res = makeRes();
+    await moveDepartment(makeReq({ org_department_id: 'dept-2', effective_date: '2026-10-07' }), res as never);
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toMatchObject({ success: false, error: 'Дата перевода 07.10.2026 раньше даты приёма 12.10.2026' });
+    expect(sigurService.updateEmployee).not.toHaveBeenCalled();
+    expect(h.changeDepartment).not.toHaveBeenCalled();
+    expect(h.logFromRequest).not.toHaveBeenCalled();
+  });
+
+  it('дата перевода = дата приёма → перевод проходит', async () => {
+    const res = makeRes();
+    await moveDepartment(makeReq({ org_department_id: 'dept-2', effective_date: '2026-10-12' }), res as never);
+
+    expect(res.statusCode).toBe(200);
+    expect(h.changeDepartment).toHaveBeenCalledWith(77, 'dept-2', expect.objectContaining({ effectiveDate: '2026-10-12' }));
+  });
+
+  it('массовый перевод: сотрудник с ранней датой — в отказах, Sigur не тронут', async () => {
+    const res = makeRes();
+    await batchMoveEmployees(
+      makeReq({ employee_ids: [77], org_department_id: 'dept-2', effective_date: '2026-10-07' }),
+      res as never,
+    );
+
+    expect(res.body).toMatchObject({
+      data: {
+        moved_count: 0,
+        failed_count: 1,
+        failures: [{ employee_id: 77, error: 'Дата перевода 07.10.2026 раньше даты приёма 12.10.2026' }],
+      },
+    });
+    expect(sigurService.updateEmployee).not.toHaveBeenCalled();
+    expect(h.changeDepartment).not.toHaveBeenCalled();
+  });
+});
