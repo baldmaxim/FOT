@@ -49,7 +49,7 @@ describe('parseStaffColumnFilters', () => {
   it('корректные фильтры всех типов', () => {
     const cf = {
       values: { department: ['Склад', null], sign: ['Работает'] },
-      dates: { hire_date: { from: '2026-09-01', to: '2026-09-30', empty: true } },
+      dates: { hire_date: { from: '2026-09-01', to: '2026-09-30', empty: true }, dismissal_date: { to: '2026-11-30' } },
       text: { name: 'Иван', comment: 'проверить' },
       has_comment: true,
     };
@@ -67,6 +67,7 @@ describe('parseStaffColumnFilters', () => {
       JSON.stringify({ values: { department: ['x'.repeat(301)] } }),
       JSON.stringify({ dates: { hire_date: { from: '2026-10-01', to: '2026-09-01' } } }),
       JSON.stringify({ dates: { hire_date: { from: '01.09.2026' } } }),
+      JSON.stringify({ dates: { dismissal_date: { from: '2026-12-01', to: '2026-11-01' } } }),
       JSON.stringify({ text: { name: 'x'.repeat(201) } }),
       'x'.repeat(8193),
     ];
@@ -81,7 +82,11 @@ describe('appendColumnFilters', () => {
     const params: unknown[] = [false];
     await appendColumnFilters(whereParts, params, {
       values: { department: ['Склад', 'Склад', null], position: [null], main_object: ['ЖК Альфа'] },
-      dates: { hire_date: { from: '2026-09-01', empty: true }, birth_date: { to: '2000-01-01' } },
+      dates: {
+        hire_date: { from: '2026-09-01', empty: true },
+        birth_date: { to: '2000-01-01' },
+        dismissal_date: { from: '2026-11-01', to: '2026-11-30', empty: true },
+      },
       text: { name: '50%_А', comment: '  ' },
       has_comment: false,
     }, { ctx });
@@ -96,6 +101,8 @@ describe('appendColumnFilters', () => {
     expect(sql).toContain('employees.hire_date >= $');
     expect(sql).toContain('OR employees.hire_date IS NULL');
     expect(sql).toContain('employees.birth_date <= $');
+    expect(sql).toMatch(/\(\(employees\.dismissal_date >= \$\d+::date AND employees\.dismissal_date <= \$\d+::date\) OR employees\.dismissal_date IS NULL\)/);
+    expect(params).toEqual(expect.arrayContaining(['2026-11-01', '2026-11-30']));
     expect(sql).toContain('NOT EXISTS (SELECT 1 FROM employee_staff_comments');
     // Пустой текст комментария не добавляет условия.
     expect(sql.match(/ILIKE/g)).toBeNull();

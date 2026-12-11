@@ -53,7 +53,8 @@ export interface PaginatedParams {
 }
 
 export type StaffSortKey =
-  | 'name' | 'department' | 'site' | 'position' | 'hire_date' | 'birth_date' | 'schedule' | 'main_object' | 'comment' | 'sign';
+  | 'name' | 'department' | 'site' | 'position' | 'hire_date' | 'dismissal_date' | 'birth_date' | 'schedule' | 'main_object'
+  | 'comment' | 'sign';
 export type StaffSortDir = 'asc' | 'desc';
 export type StaffPeriod = 'hired_month' | 'fired_month';
 

@@ -398,19 +398,22 @@ export const employeesStaffController = {
       const scheduleSql = await buildStaffSortKeySql('schedule', params, ctx);
       // «Признак», как на экране, — только во «Все»: на «Активных» и «Уволенных» он у всех одинаковый.
       const withSign = status === 'all';
+      // «Дата увольнения», как на экране, — только в «Уволенных».
+      const withDismissal = status === 'fired';
       const signSql = withSign ? await buildStaffSortKeySql('sign', params, ctx) : 'NULL::text';
       const siteSql = columns.includes('site') ? await buildStaffSortKeySql('site', params, ctx) : 'NULL::text';
       params.push(MAX_EXPORT_EMPLOYEES + 1);
 
       const rows = await query<{
-        id: number; full_name: string | null; hire_date: string | null; birth_date: string | null;
-        department_name: string | null; site_name: string | null; position_name: string | null;
+        id: number; full_name: string | null; hire_date: string | null; dismissal_date: string | null;
+        birth_date: string | null; department_name: string | null; site_name: string | null; position_name: string | null;
         schedule_name: string | null; staff_comment: string | null; sign: string | null;
       }>(
-        `SELECT s.id, s.full_name, s.hire_date, s.birth_date, s.department_name, s.site_name, s.position_name,
+        `SELECT s.id, s.full_name, s.hire_date, s.dismissal_date, s.birth_date, s.department_name, s.site_name, s.position_name,
                 s.schedule_name, s.staff_comment, s.sign
            FROM (SELECT employees.id, employees.full_name,
                         to_char(employees.hire_date, 'YYYY-MM-DD') AS hire_date,
+                        to_char(employees.dismissal_date, 'YYYY-MM-DD') AS dismissal_date,
                         to_char(employees.birth_date, 'YYYY-MM-DD') AS birth_date,
                         (SELECT d.name FROM org_departments d WHERE d.id = employees.org_department_id) AS department_name,
                         ${siteSql} AS site_name,
@@ -449,13 +452,14 @@ export const employeesStaffController = {
         site: row.site_name ?? '',
         position: row.position_name ?? '',
         hireDate: row.hire_date,
+        dismissalDate: row.dismissal_date,
         birthDate: row.birth_date,
         schedule: row.schedule_name ?? '',
         object: objects?.objects.get(Number(row.id)) ?? '',
         comment: row.staff_comment ?? '',
         sign: row.sign ?? '',
       }));
-      const buffer = Buffer.from(await buildStaffViewWorkbook(exportRows, columns, { withSign }).xlsx.writeBuffer());
+      const buffer = Buffer.from(await buildStaffViewWorkbook(exportRows, columns, { withSign, withDismissal }).xlsx.writeBuffer());
 
       const section = typeof req.query.section === 'string' && req.query.section ? req.query.section : 'all';
       const today = resolveMonthRange().today;

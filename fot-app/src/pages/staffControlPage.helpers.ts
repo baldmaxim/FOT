@@ -55,6 +55,27 @@ export const toggleStaffPeriod = (state: IStaffPeriodState, next: StaffPeriod): 
 /** «Признак» на экране и в выгрузке — только во «Все»: на «Активных» и «Уволенных» он у всех одинаковый. */
 export const staffSignVisible = (filter: StaffStatusFilter): boolean => filter === 'all';
 
+/** «Дата увольнения» на экране и в выгрузке — только в «Уволенных» (и на чипе «Уволены»), шестерёнкой не скрывается. */
+export const staffDismissalVisible = (filter: StaffStatusFilter): boolean => filter === 'fired';
+
+/** Столбцы, которые есть только на одной вкладке. */
+export type StaffTabColumn = 'sign' | 'dismissal_date';
+
+/**
+ * Столбцы чужих вкладок, которых на этой вкладке нет: сортировка и фильтр по ним не применяются
+ * (ни из ссылки, ни после переключения вкладки) — иначе список резался бы по невидимому столбцу.
+ */
+export const staffTabHiddenColumns = (filter: StaffStatusFilter): StaffTabColumn[] => [
+  ...(staffSignVisible(filter) ? [] : ['sign' as const]),
+  ...(staffDismissalVisible(filter) ? [] : ['dismissal_date' as const]),
+];
+
+/** Подпись шестерёнки: столбцы, которые она не скрывает. */
+export const staffFixedColumnsNote = (showSign: boolean, showDismissal: boolean): string => {
+  const fixed = ['«№»', '«ФИО»', ...(showSign ? ['«Признак»'] : []), ...(showDismissal ? ['«Дата увольнения»'] : [])];
+  return `${fixed.slice(0, -1).join(', ')} и ${fixed[fixed.length - 1]} показываются всегда`;
+};
+
 /** Группы плашки в порядке экрана. */
 export const STAFF_CATEGORY_OPTIONS: ReadonlyArray<{ key: StaffCategory; label: string }> = [
   { key: 'itr', label: 'ИТР' },

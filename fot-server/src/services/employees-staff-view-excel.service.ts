@@ -2,7 +2,8 @@
  * «Управление кадрами → Экспорт»: xlsx ровно текущей таблицы. Один лист, без мета-строк,
  * колонки — видимые на экране в порядке экрана, строки — в порядке сортировки экрана,
  * № — после сортировки. «№» и «ФИО» выгружаются всегда, «Признак» — как на экране, только во «Все»
- * (на «Активных» и «Уволенных» он у всех одинаковый, решение 27.11.2026).
+ * (на «Активных» и «Уволенных» он у всех одинаковый, решение 27.11.2026), «Дата увольнения» — только
+ * в «Уволенных», между датами трудоустройства и рождения.
  */
 import ExcelJS from 'exceljs';
 import { defangCsvCell } from '../utils/file-validation.utils.js';
@@ -49,6 +50,7 @@ export interface IStaffViewExportRow {
   position: string;
   /** YYYY-MM-DD или null. */
   hireDate: string | null;
+  dismissalDate: string | null;
   birthDate: string | null;
   schedule: string;
   object: string;
@@ -56,7 +58,7 @@ export interface IStaffViewExportRow {
   sign: string;
 }
 
-type StaffViewColumnKey = 'num' | 'name' | StaffViewOptionalColumn | 'sign';
+type StaffViewColumnKey = 'num' | 'name' | StaffViewOptionalColumn | 'dismissal_date' | 'sign';
 
 interface IStaffViewColumn {
   key: StaffViewColumnKey;
@@ -71,6 +73,7 @@ const COLUMNS: Record<StaffViewColumnKey, IStaffViewColumn> = {
   site: { key: 'site', name: 'Участок', width: 28 },
   position: { key: 'position', name: 'Должность', width: 32 },
   hire_date: { key: 'hire_date', name: 'Дата трудоустройства', width: 15 },
+  dismissal_date: { key: 'dismissal_date', name: 'Дата увольнения', width: 15 },
   birth_date: { key: 'birth_date', name: 'Дата рождения', width: 15 },
   schedule: { key: 'schedule', name: 'График', width: 24 },
   main_object: { key: 'main_object', name: 'Объект', width: 30 },
@@ -81,15 +84,23 @@ const COLUMNS: Record<StaffViewColumnKey, IStaffViewColumn> = {
 export interface IStaffViewWorkbookOptions {
   /** Столбец «Признак» — только во «Все» (status=all), как на экране. */
   withSign: boolean;
+  /** Столбец «Дата увольнения» — только в «Уволенных» (status=fired), как на экране; шестерёнкой не скрывается. */
+  withDismissal: boolean;
 }
 
-/** Колонки файла: фиксированные + выбранные, в порядке экрана; «Признак» последним — только во «Все». */
+/**
+ * Колонки файла: фиксированные + выбранные, в порядке экрана; «Дата увольнения» — после места
+ * «Даты трудоустройства» (даже скрытой), только в «Уволенных»; «Признак» последним — только во «Все».
+ */
 export function staffViewColumns(
   selected: readonly StaffViewOptionalColumn[],
-  { withSign }: IStaffViewWorkbookOptions,
+  { withSign, withDismissal }: IStaffViewWorkbookOptions,
 ): IStaffViewColumn[] {
-  const optional = STAFF_VIEW_OPTIONAL_COLUMNS.filter(column => selected.includes(column));
-  return [COLUMNS.num, COLUMNS.name, ...optional.map(column => COLUMNS[column]), ...(withSign ? [COLUMNS.sign] : [])];
+  const optional = STAFF_VIEW_OPTIONAL_COLUMNS.flatMap(column => [
+    ...(selected.includes(column) ? [COLUMNS[column]] : []),
+    ...(column === 'hire_date' && withDismissal ? [COLUMNS.dismissal_date] : []),
+  ]);
+  return [COLUMNS.num, COLUMNS.name, ...optional, ...(withSign ? [COLUMNS.sign] : [])];
 }
 
 const cellValue = (key: StaffViewColumnKey, row: IStaffViewExportRow, index: number): ExcelJS.CellValue => {
@@ -100,6 +111,7 @@ const cellValue = (key: StaffViewColumnKey, row: IStaffViewExportRow, index: num
     case 'site': return defangCsvCell(row.site);
     case 'position': return defangCsvCell(row.position);
     case 'hire_date': return isoDateToExcelDate(row.hireDate);
+    case 'dismissal_date': return isoDateToExcelDate(row.dismissalDate);
     case 'birth_date': return isoDateToExcelDate(row.birthDate);
     case 'schedule': return defangCsvCell(row.schedule);
     case 'main_object': return defangCsvCell(row.object);
@@ -132,7 +144,8 @@ export function buildStaffViewWorkbook(
   });
 
   const columnNumber = (key: StaffViewColumnKey): number => columns.findIndex(column => column.key === key) + 1;
-  const dateColumns = [columnNumber('hire_date'), columnNumber('birth_date')].filter(number => number > 0);
+  const dateColumns = [columnNumber('hire_date'), columnNumber('dismissal_date'), columnNumber('birth_date')]
+    .filter(number => number > 0);
   const commentColumn = columnNumber('comment');
   for (let rowNumber = 2; rowNumber <= rows.length + 1; rowNumber += 1) {
     const row = ws.getRow(rowNumber);

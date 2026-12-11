@@ -4,7 +4,7 @@
  */
 
 export type StaffValueFilterColumn = 'department' | 'site' | 'position' | 'schedule' | 'main_object' | 'sign';
-export type StaffDateFilterColumn = 'hire_date' | 'birth_date';
+export type StaffDateFilterColumn = 'hire_date' | 'dismissal_date' | 'birth_date';
 export type StaffTextFilterColumn = 'name' | 'comment';
 export type StaffFilterColumn = StaffValueFilterColumn | StaffDateFilterColumn | StaffTextFilterColumn;
 
@@ -23,7 +23,7 @@ export interface IStaffColumnFilters {
 }
 
 export const STAFF_VALUE_FILTER_COLUMNS: readonly StaffValueFilterColumn[] = ['department', 'site', 'position', 'schedule', 'main_object', 'sign'];
-export const STAFF_DATE_FILTER_COLUMNS: readonly StaffDateFilterColumn[] = ['hire_date', 'birth_date'];
+export const STAFF_DATE_FILTER_COLUMNS: readonly StaffDateFilterColumn[] = ['hire_date', 'dismissal_date', 'birth_date'];
 export const STAFF_TEXT_FILTER_COLUMNS: readonly StaffTextFilterColumn[] = ['name', 'comment'];
 
 /** Лимиты сервера: при превышении запрос отклоняется, поэтому режем заранее. */

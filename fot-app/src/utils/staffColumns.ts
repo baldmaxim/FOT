@@ -89,10 +89,18 @@ const COLUMN_WIDTH: Record<StaffTableColumn, number> = {
 const FIXED_WIDTH = 60 + 220 + 140;
 /** «Признак» — только во «Все». */
 const SIGN_WIDTH = 130;
+/** «Дата увольнения» — только в «Уволенных» (.sc-col-dismissal). */
+const DISMISSAL_WIDTH = 150;
 const CHECK_WIDTH = 44;
 
-export const staffTableMinWidth = (hidden: ReadonlySet<StaffTableColumn>, selectionMode: boolean, showSign: boolean): number =>
+export const staffTableMinWidth = (
+  hidden: ReadonlySet<StaffTableColumn>,
+  selectionMode: boolean,
+  showSign: boolean,
+  showDismissal = false,
+): number =>
   FIXED_WIDTH
   + (showSign ? SIGN_WIDTH : 0)
+  + (showDismissal ? DISMISSAL_WIDTH : 0)
   + (selectionMode ? CHECK_WIDTH : 0)
   + visibleStaffColumns(hidden).reduce((sum, key) => sum + COLUMN_WIDTH[key], 0);

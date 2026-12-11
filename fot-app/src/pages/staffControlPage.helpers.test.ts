@@ -6,6 +6,9 @@ import {
   resolveStaffCategoryDisplay,
   staffRowActionKind,
   staffSignVisible,
+  staffDismissalVisible,
+  staffTabHiddenColumns,
+  staffFixedColumnsNote,
   toApiStaffStatus,
   toggleStaffPeriod,
   type IStaffPeriodState,
@@ -78,6 +81,28 @@ describe('«Признак» только во «Все» (27.11.2026)', () => {
     expect(staffSignVisible('active')).toBe(false);
     expect(staffSignVisible('fired')).toBe(false);
     expect(staffSignVisible('excluded')).toBe(false);
+  });
+});
+
+describe('«Дата увольнения» только в «Уволенных» (11.12.2026)', () => {
+  it('столбец есть только на вкладке «Уволенные»', () => {
+    expect(staffDismissalVisible('fired')).toBe(true);
+    expect(staffDismissalVisible('active')).toBe(false);
+    expect(staffDismissalVisible('all')).toBe(false);
+    expect(staffDismissalVisible('excluded')).toBe(false);
+  });
+
+  it('столбцы чужих вкладок: «Признак» вне «Все», «Дата увольнения» вне «Уволенных»', () => {
+    expect(staffTabHiddenColumns('active')).toEqual(['sign', 'dismissal_date']);
+    expect(staffTabHiddenColumns('fired')).toEqual(['sign']);
+    expect(staffTabHiddenColumns('all')).toEqual(['dismissal_date']);
+    expect(staffTabHiddenColumns('excluded')).toEqual(['sign', 'dismissal_date']);
+  });
+
+  it('подпись шестерёнки — по столбцам вкладки', () => {
+    expect(staffFixedColumnsNote(false, false)).toBe('«№» и «ФИО» показываются всегда');
+    expect(staffFixedColumnsNote(true, false)).toBe('«№», «ФИО» и «Признак» показываются всегда');
+    expect(staffFixedColumnsNote(false, true)).toBe('«№», «ФИО» и «Дата увольнения» показываются всегда');
   });
 });
 

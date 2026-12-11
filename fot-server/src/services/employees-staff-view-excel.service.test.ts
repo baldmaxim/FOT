@@ -14,6 +14,7 @@ const ROW: IStaffViewExportRow = {
   site: '=Журавлев В. С.',
   position: 'Монтажник',
   hireDate: '2026-09-01',
+  dismissalDate: '2026-11-23',
   birthDate: '1990-05-17',
   schedule: '6+0 (10ч)',
   object: 'ЖК Альфа',
@@ -32,15 +33,16 @@ describe('parseStaffViewColumns', () => {
   });
 
   it('неизвестный ключ, массив, не строка, длина — ошибка', () => {
-    for (const raw of ['sign', 'name', 'site;department', ['site'], 1, 'x'.repeat(201)]) {
+    for (const raw of ['sign', 'name', 'dismissal_date', 'site;department', ['site'], 1, 'x'.repeat(201)]) {
       expect(parseStaffViewColumns(raw)).toEqual({ ok: false });
     }
   });
 });
 
 describe('buildStaffViewWorkbook', () => {
-  const WITH_SIGN = { withSign: true };
-  const WITHOUT_SIGN = { withSign: false };
+  const WITH_SIGN = { withSign: true, withDismissal: false };
+  const WITHOUT_SIGN = { withSign: false, withDismissal: false };
+  const FIRED = { withSign: false, withDismissal: true };
 
   it('прежние 10 колонок при наборе по умолчанию во «Все»', () => {
     const ws = buildStaffViewWorkbook([ROW], STAFF_VIEW_DEFAULT_COLUMNS, WITH_SIGN).worksheets[0];
@@ -73,6 +75,25 @@ describe('buildStaffViewWorkbook', () => {
     expect(headers(ws)).toEqual(['№', 'ФИО', 'Признак']);
     expect(ws.getRow(2).getCell(3).value).toBe('Работает');
     expect(headers(buildStaffViewWorkbook([ROW], [], WITHOUT_SIGN).worksheets[0])).toEqual(['№', 'ФИО']);
+  });
+
+  it('«Уволенные» — «Дата увольнения» между датами трудоустройства и рождения, датой', () => {
+    const ws = buildStaffViewWorkbook([ROW], STAFF_VIEW_DEFAULT_COLUMNS, FIRED).worksheets[0];
+    expect(headers(ws)).toEqual([
+      '№', 'ФИО', 'Отдел', 'Должность', 'Дата трудоустройства', 'Дата увольнения', 'Дата рождения', 'График', 'Объект', 'Комментарий',
+    ]);
+    const cell = ws.getRow(2).getCell(6);
+    expect(cell.value).toEqual(new Date(Date.UTC(2026, 10, 23)));
+    expect(cell.numFmt).toBe('dd.mm.yyyy');
+    expect(ws.getColumn(6).width).toBe(15);
+  });
+
+  it('«Дата увольнения» не скрывается шестерёнкой и стоит на месте скрытых дат; пустая — пустая ячейка', () => {
+    expect(headers(buildStaffViewWorkbook([ROW], [], FIRED).worksheets[0])).toEqual(['№', 'ФИО', 'Дата увольнения']);
+    expect(headers(buildStaffViewWorkbook([ROW], ['position', 'comment'], FIRED).worksheets[0]))
+      .toEqual(['№', 'ФИО', 'Должность', 'Дата увольнения', 'Комментарий']);
+    const ws = buildStaffViewWorkbook([{ ...ROW, dismissalDate: null }], [], FIRED).worksheets[0];
+    expect(ws.getRow(2).getCell(3).value).toBeNull();
   });
 
   it('после перестановки даты остаются датами, перенос — у комментария', () => {

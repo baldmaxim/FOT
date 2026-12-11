@@ -7,6 +7,7 @@ export const STAFF_SORT_OPTIONS: ReadonlyArray<{ key: StaffSortKey; label: strin
   { key: 'site', label: 'Участок' },
   { key: 'position', label: 'Должность' },
   { key: 'hire_date', label: 'Дата трудоустройства' },
+  { key: 'dismissal_date', label: 'Дата увольнения' },
   { key: 'birth_date', label: 'Дата рождения' },
   { key: 'schedule', label: 'График' },
   { key: 'main_object', label: 'Объект' },

@@ -109,6 +109,9 @@ import {
   SCHEDULE_SOURCE_LABELS,
   staffRowActionKind,
   staffSignVisible,
+  staffDismissalVisible,
+  staffTabHiddenColumns,
+  staffFixedColumnsNote,
   toApiStaffStatus,
   toggleStaffPeriod,
   type IAddEmployeeForm,
@@ -156,6 +159,8 @@ interface IStaffRowProps {
   hiddenColumns: ReadonlySet<StaffTableColumn>;
   /** «Признак» — только во «Все» (staffSignVisible). */
   showSign: boolean;
+  /** «Дата увольнения» — только в «Уволенных» (staffDismissalVisible). */
+  showDismissal: boolean;
   /** Измерение фактической высоты строки virtualizer'ом (отдел/должность переносятся). */
   measureRef: (element: HTMLTableRowElement | null) => void;
   sideData: IStaffSideData;
@@ -179,7 +184,7 @@ interface IStaffRowProps {
   onInactiveAction?: (emp: Employee, action: StaffInactiveAction) => void;
 }
 
-const StaffRow: FC<IStaffRowProps> = memo(({ emp, index, hiddenColumns, showSign, measureRef, sideData, selectedIds, selectionMode, canManage, canEditDept, canEditPos, canEditSch, canOpenCard, onNavigate, onToggleSelect, onOpenModal, onOpenHistory, onRehire, onFire, onCancelDismissal, onReturn, onEditComment, onInactiveAction }) => {
+const StaffRow: FC<IStaffRowProps> = memo(({ emp, index, hiddenColumns, showSign, showDismissal, measureRef, sideData, selectedIds, selectionMode, canManage, canEditDept, canEditPos, canEditSch, canOpenCard, onNavigate, onToggleSelect, onOpenModal, onOpenHistory, onRehire, onFire, onCancelDismissal, onReturn, onEditComment, onInactiveAction }) => {
   const scheduleView = sideData.scheduleViews.get(emp.id);
   const scheduleState = chunkCellState(emp.id, sideData.scheduleReadiness);
   const mainState = chunkCellState(emp.id, sideData.mainReadiness);
@@ -255,6 +260,7 @@ const StaffRow: FC<IStaffRowProps> = memo(({ emp, index, hiddenColumns, showSign
         </td>
       )}
       {shows('hire_date') && <td className="sc-td-date">{formatDate(emp.hire_date)}</td>}
+      {showDismissal && <td className="sc-td-date">{formatDate(emp.dismissal_date)}</td>}
       {shows('birth_date') && <td className="sc-td-date">{formatDate(emp.birth_date)}</td>}
       {shows('schedule') && (
         <td>
@@ -941,6 +947,8 @@ interface IVirtualTableProps extends IVirtualListLoadProps {
   /** Столбцы, скрытые шестерёнкой, и заголовки видимых столбцов по порядку («Признак» — в них же, только во «Все»). */
   hiddenColumns: ReadonlySet<StaffTableColumn>;
   showSign: boolean;
+  /** «Дата увольнения» — только в «Уволенных»; её заголовок — в sortOptions. */
+  showDismissal: boolean;
   sortOptions: ReadonlyArray<{ key: StaffSortKey; label: string }>;
   sideData: IStaffSideData;
   selectedIds: Set<number>;
@@ -978,6 +986,7 @@ const ROW_ESTIMATE = 44;
 const HEADER_CLASS_BY_KEY: Partial<Record<StaffSortKey, string>> = {
   name: 'sc-th-name',
   hire_date: 'sc-th-date',
+  dismissal_date: 'sc-th-date',
   birth_date: 'sc-th-date',
 };
 
@@ -1003,6 +1012,7 @@ const VirtualTable: FC<IVirtualTableProps> = memo(({
   filtered,
   hiddenColumns,
   showSign,
+  showDismissal,
   sortOptions,
   sideData,
   selectedIds,
@@ -1033,8 +1043,9 @@ const VirtualTable: FC<IVirtualTableProps> = memo(({
   columnFilters,
   onOpenFilter,
 }) => {
-  // №, ФИО, действия — всегда; «Признак» — во «Все»; остальные — по шестерёнке.
-  const totalCols = 3 + (showSign ? 1 : 0) + visibleStaffColumns(hiddenColumns).length + (selectionMode ? 1 : 0);
+  // №, ФИО, действия — всегда; «Признак» — во «Все»; «Дата увольнения» — в «Уволенных»; остальные — по шестерёнке.
+  const totalCols = 3 + (showSign ? 1 : 0) + (showDismissal ? 1 : 0) + visibleStaffColumns(hiddenColumns).length
+    + (selectionMode ? 1 : 0);
   const shows = (column: StaffTableColumn) => !hiddenColumns.has(column);
   const scrollRef = useRef<HTMLDivElement>(null);
   const virtualizer = useVirtualizer({
@@ -1054,7 +1065,7 @@ const VirtualTable: FC<IVirtualTableProps> = memo(({
     <div className="sc-table-wrap" ref={scrollRef}>
       <table
         className={`sc-table sc-table--staff${selectionMode ? ' sc-table--selecting' : ''}`}
-        style={{ minWidth: staffTableMinWidth(hiddenColumns, selectionMode, showSign) }}
+        style={{ minWidth: staffTableMinWidth(hiddenColumns, selectionMode, showSign, showDismissal) }}
       >
         <colgroup>
           {selectionMode && <col className="sc-col-check" />}
@@ -1064,6 +1075,7 @@ const VirtualTable: FC<IVirtualTableProps> = memo(({
           {shows('site') && <col className="sc-col-site" />}
           {shows('position') && <col className="sc-col-position" />}
           {shows('hire_date') && <col className="sc-col-hire" />}
+          {showDismissal && <col className="sc-col-dismissal" />}
           {shows('birth_date') && <col className="sc-col-birth" />}
           {shows('schedule') && <col className="sc-col-schedule" />}
           {shows('main_object') && <col className="sc-col-main-object" />}
@@ -1120,6 +1132,7 @@ const VirtualTable: FC<IVirtualTableProps> = memo(({
                     index={vRow.index}
                     hiddenColumns={hiddenColumns}
                     showSign={showSign}
+                    showDismissal={showDismissal}
                     measureRef={virtualizer.measureElement}
                     sideData={sideData}
                     selectedIds={selectedIds}
@@ -1164,6 +1177,8 @@ interface IVirtualCardsProps extends IVirtualListLoadProps {
   hiddenColumns: ReadonlySet<StaffTableColumn>;
   /** Бейдж «Признака» — только во «Все». */
   showSign: boolean;
+  /** Строка «Дата увольнения» — только в «Уволенных». */
+  showDismissal: boolean;
   sideData: IStaffSideData;
   selectedIds: Set<number>;
   selectionMode: boolean;
@@ -1190,6 +1205,7 @@ const MobileCard: FC<{
   emp: Employee;
   hiddenColumns: ReadonlySet<StaffTableColumn>;
   showSign: boolean;
+  showDismissal: boolean;
   sideData: IStaffSideData;
   selectedIds: Set<number>;
   selectionMode: boolean;
@@ -1208,7 +1224,7 @@ const MobileCard: FC<{
   onReturn?: (emp: Employee) => void;
   onEditComment?: (emp: Employee) => void;
   onInactiveAction?: (emp: Employee, action: StaffInactiveAction) => void;
-}> = memo(({ emp, hiddenColumns, showSign, sideData, selectedIds, selectionMode, canManage, canEditDept, canEditPos, canEditSch, canOpenCard, onNavigate, onToggleSelect, onOpenModal, onOpenHistory, onRehire, onFire, onCancelDismissal, onReturn, onEditComment, onInactiveAction }) => {
+}> = memo(({ emp, hiddenColumns, showSign, showDismissal, sideData, selectedIds, selectionMode, canManage, canEditDept, canEditPos, canEditSch, canOpenCard, onNavigate, onToggleSelect, onOpenModal, onOpenHistory, onRehire, onFire, onCancelDismissal, onReturn, onEditComment, onInactiveAction }) => {
   const scheduleView = sideData.scheduleViews.get(emp.id);
   const scheduleState = chunkCellState(emp.id, sideData.scheduleReadiness);
   const mainState = chunkCellState(emp.id, sideData.mainReadiness);
@@ -1275,6 +1291,12 @@ const MobileCard: FC<{
         <div className="sc-card-row">
           <span className="sc-card-label">Дата трудоустройства</span>
           <span>{formatDate(emp.hire_date)}</span>
+        </div>
+      )}
+      {showDismissal && (
+        <div className="sc-card-row">
+          <span className="sc-card-label">Дата увольнения</span>
+          <span>{formatDate(emp.dismissal_date)}</span>
         </div>
       )}
       {shows('birth_date') && (
@@ -1371,7 +1393,7 @@ const MobileCard: FC<{
   );
 });
 
-const VirtualCards: FC<IVirtualCardsProps> = memo(({ filtered, hiddenColumns, showSign, sideData, selectedIds, selectionMode, canManage, canEditDept, canEditPos, canEditSch, canOpenCard, onLoadMore, resetKey, onNavigate, onToggleSelect, onOpenModal, onOpenHistory, onRehire, onFire, onCancelDismissal, onReturn, onEditComment, onInactiveAction }) => {
+const VirtualCards: FC<IVirtualCardsProps> = memo(({ filtered, hiddenColumns, showSign, showDismissal, sideData, selectedIds, selectionMode, canManage, canEditDept, canEditPos, canEditSch, canOpenCard, onLoadMore, resetKey, onNavigate, onToggleSelect, onOpenModal, onOpenHistory, onRehire, onFire, onCancelDismissal, onReturn, onEditComment, onInactiveAction }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const virtualizer = useVirtualizer({
     count: filtered.length,
@@ -1401,6 +1423,7 @@ const VirtualCards: FC<IVirtualCardsProps> = memo(({ filtered, hiddenColumns, sh
                 emp={emp}
                 hiddenColumns={hiddenColumns}
                 showSign={showSign}
+                showDismissal={showDismissal}
                 sideData={sideData}
                 selectedIds={selectedIds}
                 selectionMode={selectionMode}
@@ -1525,15 +1548,19 @@ export const StaffControlPage: FC = () => {
   const [statusFilter, setStatusFilter] = useState<StaffStatusFilter>(() => parseStaffStatusFilter(urlParams.get('status')));
   // Группа плашки (ИТР / Рабочие): клик по ней оставляет в таблице только её; null — все.
   const [category, setCategory] = useState<StaffCategory | null>(() => parseStaffCategoryParam(urlParams.get('category')));
-  // «Признак» — только во «Все».
+  // «Признак» — только во «Все», «Дата увольнения» — только в «Уволенных».
   const showSign = staffSignVisible(statusFilter);
+  const showDismissal = staffDismissalVisible(statusFilter);
+  // Столбцы этой вкладки нет на других: их сортировка и фильтры снимаются (staffTabHiddenColumns).
+  const tabHiddenColumns = useMemo(() => staffTabHiddenColumns(statusFilter), [statusFilter]);
   // Столбцы, скрытые шестерёнкой, читаются до сортировки и фильтров: условие из URL по скрытому
   // столбцу не применяется — иначе список сортировался бы и фильтровался по невидимому столбцу.
-  // То же у «Признака» вне «Все» (старые ссылки с sort=sign на «Активных»).
+  // То же у столбцов чужой вкладки (старые ссылки с sort=sign на «Активных», sort=dismissal_date на «Все»).
   const [initialHiddenColumns] = useState(loadHiddenStaffColumns);
-  const [signOnLoad] = useState(() => staffSignVisible(parseStaffStatusFilter(urlParams.get('status'))));
+  const [tabHiddenOnLoad] = useState(() => staffTabHiddenColumns(parseStaffStatusFilter(urlParams.get('status'))));
   const isHiddenOnLoad = (key: string | null): boolean => (
-    (isStaffTableColumn(key) && initialHiddenColumns.has(key)) || (key === 'sign' && !signOnLoad)
+    (isStaffTableColumn(key) && initialHiddenColumns.has(key))
+    || tabHiddenOnLoad.some(column => column === key)
   );
   const [sortKey, setSortKey] = useState<StaffSortKey>(() => {
     const fromUrl = urlParams.get('sort');
@@ -1553,7 +1580,7 @@ export const StaffControlPage: FC = () => {
   // Фильтры столбцов (воронки в заголовках); сериализованная форма — в URL, query key и запросы.
   const [columnFilters, setColumnFilters] = useState<IStaffColumnFilters>(() => [
     ...initialHiddenColumns,
-    ...(signOnLoad ? [] : ['sign' as const]),
+    ...tabHiddenOnLoad,
   ].reduce(
     (filters, column) => (isColumnFilterActive(filters, column) ? setColumnFilter(filters, column, null) : filters),
     parseColumnFilters(urlParams.get('cf')),
@@ -1702,21 +1729,25 @@ export const StaffControlPage: FC = () => {
   );
   const visibleSortOptions = useMemo(
     () => STAFF_SORT_OPTIONS.filter(option => (
-      !(isStaffTableColumn(option.key) && hiddenColumns.has(option.key)) && (option.key !== 'sign' || showSign)
+      !(isStaffTableColumn(option.key) && hiddenColumns.has(option.key))
+      && !tabHiddenColumns.some(column => column === option.key)
     )),
-    [hiddenColumns, showSign],
+    [hiddenColumns, tabHiddenColumns],
   );
-  // Ушли со «Все» (переключатель, чип месяца, нормализация вкладки по правам): «Признака» больше нет — снимаем его
-  // сортировку, фильтр и открытое окно фильтра, иначе таблица сортировалась бы и резалась по невидимому столбцу.
+  // Сменили вкладку (переключатель, чип месяца, нормализация вкладки по правам): столбцов чужой вкладки
+  // («Признак» вне «Все», «Дата увольнения» вне «Уволенных») больше нет — снимаем их сортировку, фильтр и открытое
+  // окно фильтра, иначе таблица сортировалась бы и резалась по невидимому столбцу.
   useEffect(() => {
-    if (showSign) return;
-    if (sortKey === 'sign') {
+    if (tabHiddenColumns.some(column => column === sortKey)) {
       setSortKey('name');
       setSortDir('asc');
     }
-    setColumnFilters(prev => (isColumnFilterActive(prev, 'sign') ? setColumnFilter(prev, 'sign', null) : prev));
-    setOpenFilter(prev => (prev?.column === 'sign' ? null : prev));
-  }, [showSign, sortKey]);
+    setColumnFilters(prev => tabHiddenColumns.reduce(
+      (filters, column) => (isColumnFilterActive(filters, column) ? setColumnFilter(filters, column, null) : filters),
+      prev,
+    ));
+    setOpenFilter(prev => (prev && tabHiddenColumns.some(column => column === prev.column) ? null : prev));
+  }, [tabHiddenColumns, sortKey]);
   const [columnsAnchor, setColumnsAnchor] = useState<HTMLElement | null>(null);
   /** Закрытие меню возвращает фокус на шестерёнку — клавиатура не теряет место. */
   const closeColumnsMenu = useCallback(() => {
@@ -2982,6 +3013,7 @@ export const StaffControlPage: FC = () => {
           filtered={employees}
           hiddenColumns={hiddenColumns}
           showSign={showSign}
+          showDismissal={showDismissal}
           sideData={sideData}
           selectedIds={selectedEmployeeIdSet}
           selectionMode={selectionMode}
@@ -3008,6 +3040,7 @@ export const StaffControlPage: FC = () => {
           filtered={employees}
           hiddenColumns={hiddenColumns}
           showSign={showSign}
+          showDismissal={showDismissal}
           sortOptions={visibleSortOptions}
           sideData={sideData}
           selectedIds={selectedEmployeeIdSet}
@@ -3121,7 +3154,7 @@ export const StaffControlPage: FC = () => {
           anchor={columnsAnchor}
           columns={STAFF_TABLE_COLUMNS}
           hidden={hiddenColumns}
-          fixedNote={showSign ? '«№», «ФИО» и «Признак» показываются всегда' : '«№» и «ФИО» показываются всегда'}
+          fixedNote={staffFixedColumnsNote(showSign, showDismissal)}
           onToggle={setColumnVisible}
           onShowAll={showAllColumns}
           onClose={closeColumnsMenu}

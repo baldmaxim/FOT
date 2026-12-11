@@ -13,11 +13,15 @@ describe('staffColumnFilters', () => {
   it('нормализация: пустые убираются, значения без дублей и в стабильном порядке, «пусто» в конце', () => {
     expect(normalizeColumnFilters({
       values: { department: [null, 'Склад', 'Бухгалтерия', 'Склад'], position: [] },
-      dates: { hire_date: { from: '', to: '' }, birth_date: { from: '2001-01-01', to: '2000-01-01' } },
+      dates: {
+        birth_date: { from: '2001-01-01', to: '2000-01-01' },
+        dismissal_date: { to: '2026-11-30', empty: true },
+        hire_date: { from: '', to: '' },
+      },
       text: { name: '  ', comment: ' текст ' },
     })).toEqual({
       values: { department: ['Бухгалтерия', 'Склад', null] },
-      dates: { birth_date: { from: '2000-01-01', to: '2001-01-01' } },
+      dates: { dismissal_date: { to: '2026-11-30', empty: true }, birth_date: { from: '2000-01-01', to: '2001-01-01' } },
       text: { comment: 'текст' },
     });
   });

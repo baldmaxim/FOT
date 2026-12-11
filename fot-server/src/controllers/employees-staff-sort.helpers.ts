@@ -17,6 +17,7 @@ export const STAFF_SORT_KEYS = [
   'site',
   'position',
   'hire_date',
+  'dismissal_date',
   'birth_date',
   'schedule',
   'main_object',
@@ -93,6 +94,8 @@ export async function buildStaffSortKeySql(key: StaffSortKey, params: unknown[],
       return `(SELECT ${nullIfBlank('p.name')} FROM positions p WHERE p.id = employees.position_id)`;
     case 'hire_date':
       return `to_char(employees.hire_date, 'YYYY-MM-DD')`;
+    case 'dismissal_date':
+      return `to_char(employees.dismissal_date, 'YYYY-MM-DD')`;
     case 'birth_date':
       return `to_char(employees.birth_date, 'YYYY-MM-DD')`;
     case 'schedule': {

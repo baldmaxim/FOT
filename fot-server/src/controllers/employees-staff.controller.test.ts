@@ -113,11 +113,11 @@ describe('GET /employees/month-movement', () => {
 
 describe('GET /employees/export-view', () => {
   const rows = [
-    { id: 2, full_name: 'Абаев А.', hire_date: '2026-09-01', birth_date: null, department_name: 'Склад', position_name: '+Кладовщик', schedule_name: '5+2', staff_comment: '-проверить', sign: 'Работает' },
-    { id: 1, full_name: '@Борисов Б.', hire_date: null, birth_date: '1990-05-17', department_name: null, position_name: null, schedule_name: null, staff_comment: null, sign: 'Уволен' },
+    { id: 2, full_name: 'Абаев А.', hire_date: '2026-09-01', dismissal_date: '2026-11-23', birth_date: null, department_name: 'Склад', position_name: '+Кладовщик', schedule_name: '5+2', staff_comment: '-проверить', sign: 'Работает' },
+    { id: 1, full_name: '@Борисов Б.', hire_date: null, dismissal_date: null, birth_date: '1990-05-17', department_name: null, position_name: null, schedule_name: null, staff_comment: null, sign: 'Уволен' },
   ];
 
-  it('один лист, 9 колонок в порядке экрана («Уволенные» — без «Признака»), строки в порядке SQL, даты — Excel Date, защита от формул, строгий аудит', async () => {
+  it('один лист, 10 колонок в порядке экрана («Уволенные» — с «Датой увольнения», без «Признака»), строки в порядке SQL, даты — Excel Date, защита от формул, строгий аудит', async () => {
     h.query.mockResolvedValue(rows);
     const res = makeRes();
     await employeesStaffController.exportView(makeReq({ status: 'fired', sort: 'department', dir: 'desc', section: 'su10', period: 'fired_month' }), res as unknown as Response);
@@ -129,6 +129,7 @@ describe('GET /employees/export-view', () => {
     expect(sql).toMatch(/dismissal_date BETWEEN/);
     // Признак на «Уволенных» не считается: столбца в файле нет.
     expect(sql).toContain('NULL::text AS sign');
+    expect(sql).toContain(`to_char(employees.dismissal_date, 'YYYY-MM-DD') AS dismissal_date`);
     expect(params.at(-1)).toBe(50001);
 
     const workbook = new ExcelJS.Workbook();
@@ -136,7 +137,7 @@ describe('GET /employees/export-view', () => {
     expect(workbook.worksheets).toHaveLength(1);
     const ws = workbook.worksheets[0];
     expect((ws.getRow(1).values as unknown[]).slice(1)).toEqual([
-      '№', 'ФИО', 'Отдел', 'Должность', 'Дата трудоустройства', 'Дата рождения', 'График', 'Объект', 'Комментарий',
+      '№', 'ФИО', 'Отдел', 'Должность', 'Дата трудоустройства', 'Дата увольнения', 'Дата рождения', 'График', 'Объект', 'Комментарий',
     ]);
     const first = ws.getRow(2);
     expect(first.getCell(1).value).toBe(1);
@@ -144,12 +145,15 @@ describe('GET /employees/export-view', () => {
     expect(first.getCell(4).value).toBe("'+Кладовщик");
     expect(first.getCell(5).value).toEqual(new Date(Date.UTC(2026, 8, 1)));
     expect(first.getCell(5).numFmt).toBe('dd.mm.yyyy');
-    expect(first.getCell(8).value).toBe("'=ЖК Альфа");
-    expect(first.getCell(9).value).toBe("'-проверить");
+    expect(first.getCell(6).value).toEqual(new Date(Date.UTC(2026, 10, 23)));
+    expect(first.getCell(6).numFmt).toBe('dd.mm.yyyy');
+    expect(first.getCell(9).value).toBe("'=ЖК Альфа");
+    expect(first.getCell(10).value).toBe("'-проверить");
     const second = ws.getRow(3);
     expect(second.getCell(1).value).toBe(2);
     expect(second.getCell(2).value).toBe("'@Борисов Б.");
-    expect(second.getCell(6).value).toEqual(new Date(Date.UTC(1990, 4, 17)));
+    expect(second.getCell(6).value).toBeNull();
+    expect(second.getCell(7).value).toEqual(new Date(Date.UTC(1990, 4, 17)));
     expect(ws.rowCount).toBe(3);
 
     expect(decodeURIComponent(res.headers['Content-Disposition'])).toContain('Сотрудники_СУ-10_Уволенные_');
@@ -243,7 +247,7 @@ describe('GET /employees/export-view', () => {
     expect(h.logWithClient.mock.calls[0][4].details.columns).toEqual([]);
   });
 
-  it('«Активные» (working) и прежний active — без «Признака»', async () => {
+  it('«Активные» (working) и прежний active — без «Признака» и «Даты увольнения»', async () => {
     for (const status of ['working', 'active']) {
       h.query.mockReset().mockResolvedValue(rows);
       const res = makeRes();

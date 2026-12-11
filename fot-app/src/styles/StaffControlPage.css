@@ -543,6 +543,8 @@
 .sc-col-hire     { width: 180px; }
 /* «РОЖДЕНИЯ» ≈ 67px, дата dd.mm.yyyy ≈ 72px + сортировка и воронка + паддинги 24px. */
 .sc-col-birth    { width: 130px; }
+/* «УВОЛЬНЕНИЯ» ≈ 85px + сортировка 16px + воронка 16px + паддинги 24px; только в «Уволенных». */
+.sc-col-dismissal { width: 150px; }
 .sc-col-schedule { width: 160px; }
 /* Гибкие колонки: остаток ширины делят «Объект» и «Комментарий». */
 .sc-col-main-object { width: auto; }

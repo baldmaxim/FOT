@@ -12,7 +12,7 @@ import { buildStaffSortKeySql, StaffSortUnavailableError } from './employees-sta
 export const STAFF_VALUE_FILTER_COLUMNS = ['department', 'site', 'position', 'schedule', 'main_object', 'sign'] as const;
 export type StaffValueFilterColumn = typeof STAFF_VALUE_FILTER_COLUMNS[number];
 
-export const STAFF_DATE_FILTER_COLUMNS = ['hire_date', 'birth_date'] as const;
+export const STAFF_DATE_FILTER_COLUMNS = ['hire_date', 'dismissal_date', 'birth_date'] as const;
 export type StaffDateFilterColumn = typeof STAFF_DATE_FILTER_COLUMNS[number];
 
 export const STAFF_TEXT_FILTER_COLUMNS = ['name', 'comment'] as const;

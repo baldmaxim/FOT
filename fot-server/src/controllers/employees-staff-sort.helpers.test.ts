@@ -101,6 +101,12 @@ describe('buildStaffSortKeySql', () => {
     }
   });
 
+  it('дата увольнения — ISO-строка без параметров (пустая — NULL, в конце)', async () => {
+    const params: unknown[] = [];
+    expect(await buildStaffSortKeySql('dismissal_date', params, makeCtx())).toBe(`to_char(employees.dismissal_date, 'YYYY-MM-DD')`);
+    expect(params).toEqual([]);
+  });
+
   it('график — «сегодня» по Москве на запрос, первое активное назначение, иначе график по умолчанию', async () => {
     vi.useFakeTimers();
     try {

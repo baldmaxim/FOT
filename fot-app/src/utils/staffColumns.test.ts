@@ -76,4 +76,9 @@ describe('видимые столбцы и ширина', () => {
     expect(staffTableMinWidth(DEFAULT_HIDDEN_STAFF_COLUMNS, false, false)).toBe(1480);
     expect(staffTableMinWidth(DEFAULT_HIDDEN_STAFF_COLUMNS, true, false)).toBe(1524);
   });
+
+  it('«Уволенные» — «Дата увольнения» +150px', () => {
+    expect(staffTableMinWidth(DEFAULT_HIDDEN_STAFF_COLUMNS, false, false, true)).toBe(1630);
+    expect(staffTableMinWidth(DEFAULT_HIDDEN_STAFF_COLUMNS, true, false, true)).toBe(1674);
+  });
 });
