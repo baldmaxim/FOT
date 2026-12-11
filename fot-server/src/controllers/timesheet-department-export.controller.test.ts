@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   isTimekeeper: vi.fn(),
   liPresence: vi.fn(),
   buildBuffer: vi.fn(),
+  buildPortal: vi.fn(),
   supervisors: vi.fn(),
 }));
 
@@ -40,6 +41,7 @@ vi.mock('../services/timekeeper-scope.service.js', () => ({
 vi.mock('../services/timesheet-unified-export.service.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../services/timesheet-unified-export.service.js')>()),
   buildUnified1CBuffer: h.buildBuffer,
+  buildPortalUnified1CBuffer: h.buildPortal,
 }));
 vi.mock('./timesheet-assigned-export.controller.js', () => ({
   listBrigadeSupervisorEmployeeIdsForDepartments: h.supervisors,
@@ -88,6 +90,7 @@ beforeEach(() => {
   h.liPresence.mockResolvedValue(new Set([7]));
   h.supervisors.mockResolvedValue(new Set([9]));
   h.buildBuffer.mockResolvedValue(Buffer.from('xlsx'));
+  h.buildPortal.mockResolvedValue(Buffer.from('xlsx'));
 });
 
 describe('exportTimesheetDepartmentUnified — доступ и период', () => {
@@ -140,7 +143,7 @@ describe('exportTimesheetDepartmentUnified — доступ и период', ()
       res,
     );
 
-    expect(h.buildBuffer).toHaveBeenCalledTimes(1);
+    expect(h.buildPortal).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -150,10 +153,12 @@ describe('exportTimesheetDepartmentUnified — состав', () => {
 
     expect(h.collectDeptIds).toHaveBeenCalledWith(DEPT);
     expect(h.scopedDeptIds).toHaveBeenCalledWith(expect.anything(), [DEPT, 'child-1']);
-    expect(h.members).toHaveBeenCalledWith([DEPT, 'child-1'], '2026-07-01', '2026-07-31');
-    expect(h.buildBuffer.mock.calls[0][0].memberByEmp).toEqual(new Map([[1, DEPT], [2, 'child-1']]));
-    expect(h.buildBuffer.mock.calls[0][0].scopeDeptIds).toEqual([DEPT, 'child-1']);
-    expect(h.buildBuffer.mock.calls[0][0].personOriginEmployeeIds).toEqual(new Set());
+    // Состав грида портала: с уволенными в месяце периода (они уйдут в нижний блок файла).
+    expect(h.members).toHaveBeenCalledWith([DEPT, 'child-1'], '2026-07-01', '2026-07-31', { firedInDismissalMonth: true });
+    expect(h.buildBuffer).not.toHaveBeenCalled();
+    expect(h.buildPortal.mock.calls[0][0].memberByEmp).toEqual(new Map([[1, DEPT], [2, 'child-1']]));
+    expect(h.buildPortal.mock.calls[0][0].scopeDeptIds).toEqual([DEPT, 'child-1']);
+    expect(h.buildPortal.mock.calls[0][0].personOriginEmployeeIds).toEqual(new Set());
   });
 
   it('поддерево целиком вне скоупа → 403', async () => {
@@ -163,6 +168,7 @@ describe('exportTimesheetDepartmentUnified — состав', () => {
 
     expect(res.statusCode).toBe(403);
     expect(h.buildBuffer).not.toHaveBeenCalled();
+    expect(h.buildPortal).not.toHaveBeenCalled();
   });
 
   it('табельщица на «ЛИНИЯ-Общестрой»: состав по присутствию, а не весь отдел', async () => {
@@ -177,13 +183,15 @@ describe('exportTimesheetDepartmentUnified — состав', () => {
     // Состав «по человеку»: набор отделов его дни не режет.
     expect(h.buildBuffer.mock.calls[0][0].scopeDeptIds).toEqual([]);
     expect(h.buildBuffer.mock.calls[0][0].personOriginEmployeeIds).toEqual(new Set([7]));
+    // Ветка табельщицы — прежний файл, без нижнего блока уволенных.
+    expect(h.buildPortal).not.toHaveBeenCalled();
   });
 
   it('object/view-фильтр реально урезает карту перед сборкой', async () => {
     h.filterVisible.mockResolvedValue([1]);
     await exportTimesheetDepartmentUnified(makeReq(), makeRes());
 
-    expect(h.buildBuffer.mock.calls[0][0].memberByEmp).toEqual(new Map([[1, DEPT]]));
+    expect(h.buildPortal.mock.calls[0][0].memberByEmp).toEqual(new Map([[1, DEPT]]));
   });
 
   it('после фильтра никого не осталось → 422, пустой файл не отдаётся', async () => {
@@ -193,12 +201,13 @@ describe('exportTimesheetDepartmentUnified — состав', () => {
 
     expect(res.statusCode).toBe(422);
     expect(h.buildBuffer).not.toHaveBeenCalled();
+    expect(h.buildPortal).not.toHaveBeenCalled();
   });
 
   it('exempt — начальники раскрытых бригад', async () => {
     await exportTimesheetDepartmentUnified(makeReq(), makeRes());
 
     expect(h.supervisors).toHaveBeenCalledWith([DEPT, 'child-1']);
-    expect(h.buildBuffer.mock.calls[0][0].exemptEmployeeIds).toEqual(new Set([9]));
+    expect(h.buildPortal.mock.calls[0][0].exemptEmployeeIds).toEqual(new Set([9]));
   });
 });

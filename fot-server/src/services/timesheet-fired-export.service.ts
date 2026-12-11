@@ -109,3 +109,43 @@ export async function listFiredInMonth(
   }
   return result.sort((a, b) => collator.compare(a.full_name, b.full_name) || a.employee_id - b.employee_id);
 }
+
+/** Деление состава «Экспорта» табеля (rosterMode 'portal') на блоки файла. */
+export interface IPortalExportRosterSplit {
+  /**
+   * Уволен с датой увольнения внутри периода — нижний блок файла, как «УВОЛЕННЫЕ» в гриде
+   * (timesheetRowOrder: без гейта 01.09; уволенный позже конца периода на экране среди своих).
+   */
+  firedInPeriod: Set<number>;
+  /** Назначено увольнение в месяце периода, ещё работает — в файле среди своих, по факту. */
+  plannedInMonth: Set<number>;
+}
+
+export async function classifyPortalExportRoster(
+  employeeIds: readonly number[],
+  startDate: string,
+  endDate: string,
+): Promise<IPortalExportRosterSplit> {
+  const firedInPeriod = new Set<number>();
+  const plannedInMonth = new Set<number>();
+  const ids = [...new Set(employeeIds.filter(id => Number.isInteger(id) && id > 0))];
+  if (ids.length === 0) return { firedInPeriod, plannedInMonth };
+
+  const rows = await query<{ id: number; fired_in_period: boolean; planned_in_month: boolean }>(
+    `SELECT e.id,
+            (e.employment_status = 'fired'
+             AND e.dismissal_date IS NOT NULL
+             AND e.dismissal_date >= $2::date
+             AND e.dismissal_date <= $3::date) AS fired_in_period,
+            COALESCE(${plannedDismissalInMonthSql('e', '$2')}, false) AS planned_in_month
+       FROM employees e
+      WHERE e.id = ANY($1::int[])`,
+    [ids, startDate, endDate],
+  );
+  for (const row of rows) {
+    const id = Number(row.id);
+    if (row.fired_in_period === true) firedInPeriod.add(id);
+    if (row.planned_in_month === true) plannedInMonth.add(id);
+  }
+  return { firedInPeriod, plannedInMonth };
+}

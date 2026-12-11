@@ -147,7 +147,10 @@ export interface IExportRosterOptions {
   // По умолчанию не задан — поведение прежнее.
   // 'fired_in_month' — «Единый 1С» вкладки «Уволенные»: уволенный в месяце периода
   // проходит (firedPortalEligibleSql вместо firedEligibleSql), архивные — нет.
-  rosterMode?: 'snapshot' | 'fired_in_month';
+  // 'portal' — «Экспорт» со страницы «Табель»: состав как у грида портала (тот же
+  // firedPortalEligibleSql и отсечка дней после даты увольнения, что у 'fired_in_month');
+  // назначенных на увольнение вызывающий не исключает — они в файле среди своих.
+  rosterMode?: 'snapshot' | 'fired_in_month' | 'portal';
   // Клиент транзакции: все чтения расчёта идут по ОДНОМУ соединению, иначе payload
   // официальной версии соберётся из разных снимков БД.
   exec?: DbExecutor;
@@ -543,7 +546,8 @@ export async function fetchTimesheetDataForEmployees(
     // подачи, а уволенных в месяце периода из него убирает сама материализация
     // (isFiredHiddenForPeriod). Отсечка дней после увольнения (cutoffByEmployeeId) при этом
     // сохраняется: она про дни, а не про состав.
-    const statusSql = options?.rosterMode === 'fired_in_month'
+    const isPortalRoster = options?.rosterMode === 'fired_in_month' || options?.rosterMode === 'portal';
+    const statusSql = isPortalRoster
       ? firedPortalEligibleSql(null, '$2')
       : firedEligibleSql(null, '$2');
     const plannedSql = options?.excludePlannedDismissal
@@ -577,9 +581,9 @@ export async function fetchTimesheetDataForEmployees(
     sigur_employee_id: (e.sigur_employee_id as number | null),
     employment_status: (e.employment_status as string | null),
   }));
-  // Вкладка «Уволенные»: у назначенного на увольнение дни после даты увольнения тоже пустые.
+  // Вкладка «Уволенные» и «Экспорт» табеля: у назначенного на увольнение дни после даты увольнения тоже пустые.
   const cutoffByEmployeeId = buildFiredCutoffMap(employees, startDate, {
-    includePlannedDismissal: options?.rosterMode === 'fired_in_month',
+    includePlannedDismissal: options?.rosterMode === 'fired_in_month' || options?.rosterMode === 'portal',
   });
 
   const empList = empArr.map(e => ({ id: e.id }));

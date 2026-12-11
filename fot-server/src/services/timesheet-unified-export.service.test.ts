@@ -7,6 +7,9 @@ const h = vi.hoisted(() => ({
   buildWorkbook: vi.fn(),
   writeBuffer: vi.fn(),
   segments: vi.fn(),
+  buildRows: vi.fn(),
+  fromTemplate: vi.fn(),
+  classify: vi.fn(),
 }));
 
 vi.mock('../config/postgres.js', () => ({ query: h.pgQuery, queryOne: vi.fn() }));
@@ -14,8 +17,15 @@ vi.mock('./timesheet-export.service.js', () => ({
   fetchTimesheetDataForEmployees: h.fetchEmps,
   sliceTimesheetDataByEmployees: h.slice,
 }));
-vi.mock('./timesheet-1c-unified.service.js', () => ({ buildUnified1CWorkbookWithRows: h.buildWorkbook }));
-vi.mock('./timesheet-excel.service.js', () => ({ writeTimesheetWorkbookBuffer: h.writeBuffer }));
+vi.mock('./timesheet-1c-unified.service.js', () => ({
+  buildUnified1CWorkbookWithRows: h.buildWorkbook,
+  buildUnified1CRows: h.buildRows,
+}));
+vi.mock('./timesheet-excel.service.js', () => ({
+  writeTimesheetWorkbookBuffer: h.writeBuffer,
+  buildUnified1CWorkbookFromTemplate: h.fromTemplate,
+}));
+vi.mock('./timesheet-fired-export.service.js', () => ({ classifyPortalExportRoster: h.classify }));
 vi.mock('./timesheet-department-assignments.service.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./timesheet-department-assignments.service.js')>();
   return {
@@ -28,6 +38,7 @@ vi.mock('./timesheet-department-assignments.service.js', async (importOriginal) 
 
 import { buildTransferSegments } from './timesheet-department-assignments.service.js';
 import {
+  buildPortalUnified1CBuffer,
   buildUnified1CBuffer,
   buildUnified1CExport,
   groupEmployeesByDepartment,
@@ -44,6 +55,9 @@ beforeEach(() => {
   h.buildWorkbook.mockResolvedValue({ workbook: {}, rows: [] });
   h.writeBuffer.mockResolvedValue(Buffer.from('xlsx'));
   h.segments.mockResolvedValue(new Map());
+  h.buildRows.mockImplementation(async (data: Array<{ ids: number[] }>) => data.map(d => ({ rowOf: d.ids })));
+  h.fromTemplate.mockResolvedValue({ workbook: true });
+  h.classify.mockResolvedValue({ firedInPeriod: new Set(), plannedInMonth: new Set() });
 });
 
 describe('parseStrictExportPeriod', () => {
@@ -359,5 +373,87 @@ describe('groupEmployeesByDepartment', () => {
       expect(days.filter(d => d.startsWith('A:'))).toHaveLength(14);
       expect(days.some(d => d.startsWith(`${ARCHIVE}:`))).toBe(false);
     });
+  });
+});
+
+describe('buildPortalUnified1CBuffer — «Экспорт» табеля', () => {
+  const base = {
+    month: '2026-11',
+    rangeArg: { startDate: '2026-11-01', endDate: '2026-11-30' } as const,
+    scopeDeptIds: ['D1'],
+    personOriginEmployeeIds: new Set<number>(),
+    exemptEmployeeIds: new Set([9]),
+  };
+
+  it('уволенные в периоде — нижним блоком, назначенные — в верхнем; один bulk-прогон «как экран»', async () => {
+    h.classify.mockResolvedValue({ firedInPeriod: new Set([3]), plannedInMonth: new Set([2]) });
+    await buildPortalUnified1CBuffer({ ...base, memberByEmp: new Map([[1, 'D1'], [2, 'D1'], [3, 'D1']]) });
+
+    expect(h.classify).toHaveBeenCalledWith([1, 2, 3], '2026-11-01', '2026-11-30');
+    expect(h.fetchEmps).toHaveBeenCalledTimes(1);
+    expect(h.fetchEmps.mock.calls[0][1]).toEqual([1, 2, 3]);
+    expect(h.fetchEmps.mock.calls[0][6]).toEqual({
+      excludeZeroActivity: true,
+      exemptEmployeeIds: new Set([9, 3, 2]),
+      rosterMode: 'portal',
+      fillPlannedDismissal: false,
+      excludePlannedDismissal: false,
+    });
+
+    expect(h.buildRows).toHaveBeenCalledTimes(2);
+    expect(h.buildRows.mock.calls[0][0].map((d: { ids: number[] }) => d.ids)).toEqual([[1, 2]]);
+    expect(h.buildRows.mock.calls[0][3]).toEqual({ ensureRowEmployeeIds: new Set([2]) });
+    expect(h.buildRows.mock.calls[1][0].map((d: { ids: number[] }) => d.ids)).toEqual([[3]]);
+    expect(h.buildRows.mock.calls[1][3]).toEqual({ ensureRowEmployeeIds: new Set([3]) });
+    expect(h.fromTemplate).toHaveBeenCalledWith('Табель 1С', [{ rowOf: [1, 2] }], [{ rowOf: [3] }]);
+    // HR-сборщик этим путём не вызывается.
+    expect(h.buildWorkbook).not.toHaveBeenCalled();
+  });
+
+  it('уволенных в периоде нет — нижнего блока нет', async () => {
+    await buildPortalUnified1CBuffer({ ...base, memberByEmp: new Map([[1, 'D1']]) });
+
+    expect(h.buildRows).toHaveBeenCalledTimes(1);
+    expect(h.fromTemplate).toHaveBeenCalledWith('Табель 1С', [{ rowOf: [1] }], []);
+  });
+
+  it('уволены все — файл из одного нижнего блока', async () => {
+    h.classify.mockResolvedValue({ firedInPeriod: new Set([1, 2]), plannedInMonth: new Set() });
+    await buildPortalUnified1CBuffer({ ...base, memberByEmp: new Map([[1, 'D1'], [2, 'D1']]) });
+
+    expect(h.buildRows).toHaveBeenCalledTimes(1);
+    expect(h.buildRows.mock.calls[0][3]).toEqual({ ensureRowEmployeeIds: new Set([1, 2]) });
+    expect(h.fromTemplate).toHaveBeenCalledWith('Табель 1С', [], [{ rowOf: [1, 2] }]);
+  });
+
+  it('прямые подчинённые по прежним правилам: назначенный на увольнение убирается, уволенный не уходит вниз', async () => {
+    h.classify.mockResolvedValue({ firedInPeriod: new Set([43]), plannedInMonth: new Set([42]) });
+    await buildPortalUnified1CBuffer({
+      ...base,
+      memberByEmp: new Map([[1, 'D1'], [42, 'D2'], [43, 'D2']]),
+      personOriginEmployeeIds: new Set([42, 43]),
+      legacyEmployeeIds: new Set([42, 43]),
+    });
+
+    expect(h.fetchEmps.mock.calls[0][1]).toEqual([1, 43]);
+    expect(h.fetchEmps.mock.calls[0][6].exemptEmployeeIds).toEqual(new Set([9]));
+    expect(h.buildRows).toHaveBeenCalledTimes(1);
+    expect(h.fromTemplate.mock.calls[0][2]).toEqual([]);
+  });
+
+  it('перевод внутри периода: окна дней отдела доходят до срезов обоих блоков', async () => {
+    h.classify.mockResolvedValue({ firedInPeriod: new Set([3]), plannedInMonth: new Set() });
+    h.segments.mockResolvedValue(new Map([
+      [3, [
+        { deptId: 'D1', from: null, toExclusive: '2026-11-10' },
+        { deptId: 'D2', from: '2026-11-10', toExclusive: null },
+      ]],
+    ]));
+    await buildPortalUnified1CBuffer({ ...base, memberByEmp: new Map([[1, 'D1'], [3, 'D1']]) });
+
+    const bottomSlice = h.slice.mock.calls.find(call => (call[1] as number[]).includes(3));
+    expect(bottomSlice?.[1]).toEqual([3]);
+    expect(bottomSlice?.[3]).toBe('D1');
+    expect(bottomSlice?.[4]).toEqual(new Map([[3, [{ from: null, toExclusive: '2026-11-10' }]]]));
   });
 });

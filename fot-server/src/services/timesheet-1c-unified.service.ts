@@ -146,6 +146,7 @@ const buildRowsForDepartment = (
   modeByPair: Map<string, IResolvedExportMode>,
   managerNameByPair: Map<string, string>,
   policy: AggregatedModesPolicy = 'all',
+  ensureRowEmployeeIds?: ReadonlySet<number>,
 ): IUnifiedRow[] => {
   const rows: IUnifiedRow[] = [];
 
@@ -309,6 +310,36 @@ const buildRowsForDepartment = (
     }
   }
 
+  // «Экспорт» табеля: у уволенных в периоде и назначенных на увольнение строка есть всегда, как в гриде.
+  // Разбивка выше не меняется: если после дней, объектов и фильтров строк у сотрудника не осталось —
+  // одна пустая строка с ФИО и реквизитами.
+  if (ensureRowEmployeeIds && ensureRowEmployeeIds.size > 0) {
+    const withRows = new Set(rows.map(row => row.oneCRow.employeeId));
+    for (const employee of visibleData.employees) {
+      if (!ensureRowEmployeeIds.has(employee.id) || withRows.has(employee.id)) continue;
+      const objectAddress = aggregatedAddressByEmpId.get(employee.id) ?? '';
+      const resolvedMode = modeFor(employee.id);
+      const objectId = objectAddress && resolvedMode.mode === 'object' ? resolvedMode.pinnedObjectId : null;
+      rows.push({
+        ...sortKeysFor(employee.id, employee.full_name, objectAddress, objectId ?? ''),
+        departmentId: deptIdByEmpId.get(employee.id) ?? null,
+        objectId,
+        oneCRow: {
+          employeeId: employee.id,
+          fullName: employee.full_name,
+          dayValues: new Map(),
+          totalHours: 0,
+          workedDays: 0,
+          workedDayNumbers: [],
+        },
+        departmentName: data.departmentName,
+        objectAddress,
+        managerName: managerFor(employee.id),
+        position: positionForEmpId(employee.id),
+      });
+    }
+  }
+
   return rows;
 };
 
@@ -338,10 +369,16 @@ export const compareUnifiedRows = (a: IUnifiedRow, b: IUnifiedRow): number => (
  * чтобы вызывающий мог связывать строки по oneCRow.employeeId — в самом листе id
  * не остаётся, а ФИО не уникально (однофамильцы).
  */
+export interface IUnified1CRowsOptions {
+  /** Сотрудники, у которых строка есть всегда (пустая, если часов нет) — «Экспорт» табеля. */
+  ensureRowEmployeeIds?: ReadonlySet<number>;
+}
+
 export async function buildUnified1CRows(
   departmentsData: IDepartmentTimesheetData[],
   policy: AggregatedModesPolicy = 'all',
   month: string | null = null,
+  options: IUnified1CRowsOptions = {},
 ): Promise<IUnifiedRow[]> {
   // Режимы резолвим первыми: закреплённые объекты нужны до сборки карты адресов.
   // И режим, и руководитель — по паре «сотрудник + отдел строки»: переведённый внутри
@@ -376,7 +413,9 @@ export async function buildUnified1CRows(
 
   const rows: IUnifiedRow[] = [];
   for (const data of departmentsData) {
-    rows.push(...buildRowsForDepartment(data, objectAddressMap, modeByPair, managerNameByPair, policy));
+    rows.push(...buildRowsForDepartment(
+      data, objectAddressMap, modeByPair, managerNameByPair, policy, options.ensureRowEmployeeIds,
+    ));
   }
   rows.sort(compareUnifiedRows);
 

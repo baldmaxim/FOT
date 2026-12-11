@@ -663,10 +663,15 @@ const UNIFIED_HEADER_ROW = ONE_C_DATA_START_ROW - 1; // 3 — шапка шаб�
  * данные с строки 4, дни 1..31, итог часов в колонке 34), плюс справа «Дни» (35),
  * «Отдел» (36), «Адрес объекта» (37), «Руководитель» (38) и «Должность» (39) —
  * без них строки разных отделов/объектов неразличимы.
+ *
+ * belowRows — нижний блок («Экспорт» табеля: уволенные в периоде) через одну пустую строку,
+ * № продолжает верхний блок. Разделитель — только если оба блока непусты; без belowRows
+ * файл прежний.
  */
 export async function buildUnified1CWorkbookFromTemplate(
   sheetName: string,
   rows: IUnifiedOneCRow[],
+  belowRows: IUnifiedOneCRow[] = [],
 ): Promise<ExcelJS.Workbook> {
   const workbook = await createOneCTemplateWorkbook(sheetName);
   const worksheet = workbook.getWorksheet(1);
@@ -674,9 +679,19 @@ export async function buildUnified1CWorkbookFromTemplate(
     throw new Error('1C template worksheet is missing');
   }
 
+  const belowOffset = rows.length > 0 && belowRows.length > 0 ? rows.length + 1 : rows.length;
+  const placements = [
+    ...rows.map((row, index) => ({ row, rowNumber: ONE_C_DATA_START_ROW + index, index })),
+    ...belowRows.map((row, index) => ({
+      row,
+      rowNumber: ONE_C_DATA_START_ROW + belowOffset + index,
+      index: rows.length + index,
+    })),
+  ];
+
   const lastRow = Math.max(
     ONE_C_TEMPLATE_DEFAULT_ROW_COUNT,
-    ONE_C_DATA_START_ROW + rows.length - 1,
+    ONE_C_DATA_START_ROW + belowOffset + belowRows.length - 1,
   );
   ensureOneCBodyRows(worksheet, lastRow);
 
@@ -711,8 +726,7 @@ export async function buildUnified1CWorkbookFromTemplate(
   positionHeader.value = 'Должность';
   positionHeader.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
 
-  rows.forEach((row, index) => {
-    const rowNumber = ONE_C_DATA_START_ROW + index;
+  placements.forEach(({ row, rowNumber, index }) => {
     writeOneCRow(worksheet, rowNumber, index, row.oneCRow);
 
     const daysCell = worksheet.getCell(rowNumber, UNIFIED_COL_DAYS);

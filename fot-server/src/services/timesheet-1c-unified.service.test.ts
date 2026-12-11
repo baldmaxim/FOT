@@ -1032,6 +1032,52 @@ describe('buildUnified1CRows — строки по объектам и филь�
     expect(rows).toEqual([]);
   });
 
+  // «Экспорт» табеля: у уволенного в периоде (и назначенного на увольнение) строка есть всегда.
+  it('ensureRowEmployeeIds: строки не осталось после фильтров — одна пустая строка с ФИО и отделом', async () => {
+    const data = makeData(
+      { [SUNDAY]: { hours: 10, dropped: true }, [MONDAY]: { hours: 8 } },
+      [{ date: SUNDAY, object: 'obj-a', hours: 10 }],
+    );
+
+    const rows = await buildUnified1CRows([data], 'all', null, { ensureRowEmployeeIds: new Set([1]) });
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0].oneCRow.employeeId).toBe(1);
+    expect(rows[0].oneCRow.fullName).toBe('Тестов Т.');
+    expect(rows[0].oneCRow.totalHours).toBe(0);
+    expect(rows[0].oneCRow.dayValues.size).toBe(0);
+    expect(rows[0].departmentName).toBe('Отдел');
+    expect(rows[0].objectAddress).toBe('');
+  });
+
+  it('ensureRowEmployeeIds: есть строки по двум объектам — пустая не добавляется, часы не задваиваются', async () => {
+    const data = makeData(
+      { [MONDAY]: { hours: 8 }, [TUESDAY]: { hours: 8 } },
+      [
+        { date: MONDAY, object: 'obj-a', hours: 8 },
+        { date: TUESDAY, object: 'obj-b', hours: 8 },
+      ],
+    );
+
+    const plain = await buildUnified1CRows([data]);
+    const ensured = await buildUnified1CRows([data], 'all', null, { ensureRowEmployeeIds: new Set([1]) });
+
+    expect(ensured).toHaveLength(2);
+    expect(ensured.map(row => row.oneCRow.totalHours)).toEqual(plain.map(row => row.oneCRow.totalHours));
+    expect(ensured.map(row => row.objectAddress)).toEqual(plain.map(row => row.objectAddress));
+  });
+
+  it('ensureRowEmployeeIds не касается остальных: пустой сотрудник вне набора строки не получает', async () => {
+    const data = makeData(
+      { [SUNDAY]: { hours: 10, dropped: true }, [MONDAY]: { hours: 8 } },
+      [{ date: SUNDAY, object: 'obj-a', hours: 10 }],
+    );
+
+    const rows = await buildUnified1CRows([data], 'all', null, { ensureRowEmployeeIds: new Set([999]) });
+
+    expect(rows).toEqual([]);
+  });
+
   it('журнал: удалённая строка не записана как выгруженная, кандидат получает no_row', async () => {
     const data = makeData(
       { [SUNDAY]: { hours: 10, dropped: true } },

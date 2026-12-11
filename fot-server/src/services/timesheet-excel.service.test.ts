@@ -1006,3 +1006,64 @@ describe('timesheet-excel.service — выход в выходной не выш
     });
   });
 });
+
+// «Экспорт» табеля: нижний блок (уволенные в периоде) через одну пустую строку, № сквозной.
+describe('timesheet-excel.service — нижний блок единого файла 1С', () => {
+  const COL_NUM = 1;
+  const COL_FIO = 2;
+  const COL_DEPARTMENT = 36;
+  const DATA_START = 4;
+
+  const row = (employeeId: number, fullName: string) => ({
+    oneCRow: {
+      employeeId,
+      fullName,
+      dayValues: new Map(),
+      totalHours: 0,
+      workedDays: 0,
+      workedDayNumbers: [],
+    },
+    departmentName: 'бр.Саидов М.Р.',
+    objectAddress: '',
+    managerName: '',
+    position: '',
+  });
+
+  it('верх, пустая строка, низ; № продолжает верх', async () => {
+    const wb = await buildUnified1CWorkbookFromTemplate(
+      'Табель 1С',
+      [row(1, 'Саидов М. Р.'), row(2, 'Сафаров А. Д.')],
+      [row(3, 'Алвиев А. М.'), row(4, 'Нуралиев Б. Д.')],
+    );
+    const ws = wb.getWorksheet(1)!;
+
+    expect(ws.getCell(DATA_START, COL_FIO).value).toBe('Саидов М. Р.');
+    expect(ws.getCell(DATA_START + 1, COL_FIO).value).toBe('Сафаров А. Д.');
+    // Разделитель — пустая строка без номера, ФИО и отдела.
+    expect(ws.getCell(DATA_START + 2, COL_NUM).value).toBeNull();
+    expect(ws.getCell(DATA_START + 2, COL_FIO).value).toBeNull();
+    expect(ws.getCell(DATA_START + 2, COL_DEPARTMENT).value ?? null).toBeNull();
+    expect(ws.getCell(DATA_START + 3, COL_NUM).value).toBe(3);
+    expect(ws.getCell(DATA_START + 3, COL_FIO).value).toBe('Алвиев А. М.');
+    expect(ws.getCell(DATA_START + 3, COL_DEPARTMENT).value).toBe('бр.Саидов М.Р.');
+    expect(ws.getCell(DATA_START + 4, COL_NUM).value).toBe(4);
+    expect(ws.getCell(DATA_START + 4, COL_FIO).value).toBe('Нуралиев Б. Д.');
+  });
+
+  it('без нижнего блока — файл прежний, разделителя нет', async () => {
+    const wb = await buildUnified1CWorkbookFromTemplate('Табель 1С', [row(1, 'Саидов М. Р.')], []);
+    const ws = wb.getWorksheet(1)!;
+
+    expect(ws.getCell(DATA_START, COL_NUM).value).toBe(1);
+    expect(ws.getCell(DATA_START + 1, COL_NUM).value).toBeNull();
+    expect(ws.getCell(DATA_START + 1, COL_FIO).value).toBeNull();
+  });
+
+  it('только уволенные — с первой строки данных, без разделителя перед первым', async () => {
+    const wb = await buildUnified1CWorkbookFromTemplate('Табель 1С', [], [row(3, 'Алвиев А. М.')]);
+    const ws = wb.getWorksheet(1)!;
+
+    expect(ws.getCell(DATA_START, COL_NUM).value).toBe(1);
+    expect(ws.getCell(DATA_START, COL_FIO).value).toBe('Алвиев А. М.');
+  });
+});

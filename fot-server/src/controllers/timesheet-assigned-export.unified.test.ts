@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   scopedDeptIds: vi.fn(),
   isTimekeeper: vi.fn(),
   buildBuffer: vi.fn(),
+  buildPortal: vi.fn(),
   hasPageView: vi.fn(),
   hasPageEdit: vi.fn(),
   requestScope: vi.fn(),
@@ -69,6 +70,7 @@ vi.mock('../services/timesheet-scope.service.js', () => ({
 vi.mock('../services/timesheet-unified-export.service.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../services/timesheet-unified-export.service.js')>()),
   buildUnified1CBuffer: h.buildBuffer,
+  buildPortalUnified1CBuffer: h.buildPortal,
 }));
 
 import { exportTimesheetAssignedUnified } from './timesheet-assigned-export.controller.js';
@@ -116,6 +118,7 @@ beforeEach(() => {
   h.filterAdditional.mockImplementation(async (_req: unknown, ids: number[]) => ids);
   h.filterVisible.mockImplementation(async (_req: unknown, ids: number[]) => ids);
   h.buildBuffer.mockResolvedValue(Buffer.from('xlsx'));
+  h.buildPortal.mockResolvedValue(Buffer.from('xlsx'));
   // collectAssignedEmployees: eda-строки (начальник + его бригада), затем uea-строки.
   h.pgQuery.mockImplementation(async (sql: string) => {
     if (sql.includes('employee_department_access')) {
@@ -164,9 +167,11 @@ describe('exportTimesheetAssignedUnified — состав участка', () =>
 
     expect(h.collectDeptIds).toHaveBeenCalledWith(BRIGADE);
     expect(h.scopedDeptIds).toHaveBeenCalledWith(expect.anything(), [BRIGADE, 'child-1']);
-    expect(h.members).toHaveBeenCalledWith([BRIGADE, 'child-1'], '2026-07-01', '2026-07-31');
-    expect(h.buildBuffer.mock.calls[0][0].scopeDeptIds).toEqual([BRIGADE, 'child-1']);
-    expect(h.buildBuffer.mock.calls[0][0].personOriginEmployeeIds).toEqual(new Set());
+    // Бригады — состав грида портала (с уволенными в месяце периода).
+    expect(h.members).toHaveBeenCalledWith([BRIGADE, 'child-1'], '2026-07-01', '2026-07-31', { firedInDismissalMonth: true });
+    expect(h.buildBuffer).not.toHaveBeenCalled();
+    expect(h.buildPortal.mock.calls[0][0].scopeDeptIds).toEqual([BRIGADE, 'child-1']);
+    expect(h.buildPortal.mock.calls[0][0].personOriginEmployeeIds).toEqual(new Set());
   });
 
   it('прямые подчинённые берутся периодным запросом и получают ИСТОРИЧЕСКИЙ отдел', async () => {
@@ -176,10 +181,12 @@ describe('exportTimesheetAssignedUnified — состав участка', () =>
 
     expect(h.directInPeriod).toHaveBeenCalledWith(ASSIGNEE, '2026-07-01', '2026-07-31');
     expect(h.deptByEmp).toHaveBeenCalledWith([42], '2026-07-01', '2026-07-31');
-    expect(h.buildBuffer.mock.calls[0][0].memberByEmp).toEqual(new Map([[1, BRIGADE], [42, 'old-dept']]));
+    expect(h.buildPortal.mock.calls[0][0].memberByEmp).toEqual(new Map([[1, BRIGADE], [42, 'old-dept']]));
     // Прямой подчинённый помечен «по человеку»: его дни набором бригад не режутся.
-    expect(h.buildBuffer.mock.calls[0][0].scopeDeptIds).toEqual([BRIGADE]);
-    expect(h.buildBuffer.mock.calls[0][0].personOriginEmployeeIds).toEqual(new Set([42]));
+    expect(h.buildPortal.mock.calls[0][0].scopeDeptIds).toEqual([BRIGADE]);
+    expect(h.buildPortal.mock.calls[0][0].personOriginEmployeeIds).toEqual(new Set([42]));
+    // Прямые сверх бригад — по прежним правилам (без нижнего блока, назначенные на увольнение не берутся).
+    expect(h.buildPortal.mock.calls[0][0].legacyEmployeeIds).toEqual(new Set([42]));
   });
 
   it('прямой вне scope вызывающего в файл не попадает', async () => {
@@ -189,7 +196,7 @@ describe('exportTimesheetAssignedUnified — состав участка', () =>
     await exportTimesheetAssignedUnified(makeReq(), makeRes());
 
     expect(h.filterAdditional).toHaveBeenCalledWith(expect.anything(), [42, 43], '2026-07-01', '2026-07-31');
-    expect(h.buildBuffer.mock.calls[0][0].memberByEmp.has(43)).toBe(false);
+    expect(h.buildPortal.mock.calls[0][0].memberByEmp.has(43)).toBe(false);
   });
 
   it('прямой, уже входящий в бригаду, не дублируется и не переопределяет отдел', async () => {
@@ -197,9 +204,9 @@ describe('exportTimesheetAssignedUnified — состав участка', () =>
     await exportTimesheetAssignedUnified(makeReq(), makeRes());
 
     expect(h.filterAdditional).not.toHaveBeenCalled();
-    expect(h.buildBuffer.mock.calls[0][0].memberByEmp).toEqual(new Map([[1, BRIGADE]]));
+    expect(h.buildPortal.mock.calls[0][0].memberByEmp).toEqual(new Map([[1, BRIGADE]]));
     // Уже член бригады — остаётся «по членству».
-    expect(h.buildBuffer.mock.calls[0][0].personOriginEmployeeIds).toEqual(new Set());
+    expect(h.buildPortal.mock.calls[0][0].personOriginEmployeeIds).toEqual(new Set());
   });
 
   it('прямой без eligibility (нет ключа в периодной карте) отбрасывается', async () => {
@@ -207,7 +214,7 @@ describe('exportTimesheetAssignedUnified — состав участка', () =>
     h.deptByEmp.mockResolvedValue(new Map());
     await exportTimesheetAssignedUnified(makeReq(), makeRes());
 
-    expect(h.buildBuffer.mock.calls[0][0].memberByEmp.has(42)).toBe(false);
+    expect(h.buildPortal.mock.calls[0][0].memberByEmp.has(42)).toBe(false);
   });
 
   it('object/view-фильтр применяется к ОБЪЕДИНЁННОМУ составу', async () => {
@@ -217,7 +224,7 @@ describe('exportTimesheetAssignedUnified — состав участка', () =>
     await exportTimesheetAssignedUnified(makeReq(), makeRes());
 
     expect(h.filterVisible).toHaveBeenCalledWith(expect.anything(), [1, 42], expect.any(Set));
-    expect(h.buildBuffer.mock.calls[0][0].memberByEmp).toEqual(new Map([[42, 'D-42']]));
+    expect(h.buildPortal.mock.calls[0][0].memberByEmp).toEqual(new Map([[42, 'D-42']]));
   });
 
   it('пустой состав → 422', async () => {
@@ -227,6 +234,7 @@ describe('exportTimesheetAssignedUnified — состав участка', () =>
 
     expect(res.statusCode).toBe(422);
     expect(h.buildBuffer).not.toHaveBeenCalled();
+    expect(h.buildPortal).not.toHaveBeenCalled();
   });
 });
 
@@ -245,6 +253,8 @@ describe('exportTimesheetAssignedUnified — режим «Мои сотрудн�
     expect(h.buildBuffer.mock.calls[0][0].exemptEmployeeIds).toEqual(new Set());
     expect(h.buildBuffer.mock.calls[0][0].scopeDeptIds).toEqual([]);
     expect(h.buildBuffer.mock.calls[0][0].personOriginEmployeeIds).toEqual(new Set([42]));
+    // «Мои сотрудники» — прежний файл.
+    expect(h.buildPortal).not.toHaveBeenCalled();
   });
 
   it('self-ветка доступна без monitor/review', async () => {

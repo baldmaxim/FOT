@@ -39,7 +39,11 @@ import {
   filterEmployeeIdsByTimesheetScope,
   resolveTimesheetScope,
 } from '../services/timesheet-scope.service.js';
-import { buildUnified1CBuffer, parseStrictExportPeriod } from '../services/timesheet-unified-export.service.js';
+import {
+  buildPortalUnified1CBuffer,
+  buildUnified1CBuffer,
+  parseStrictExportPeriod,
+} from '../services/timesheet-unified-export.service.js';
 import {
   listBrigadeSupervisorEmployeeIdsForDepartments,
   queryBrigadeSupervisorRows,
@@ -420,7 +424,9 @@ async function canUseAssignedMode(req: AuthenticatedRequest): Promise<boolean> {
  * Единый файл для 1С по участку — тот же формат, что «Единый файл для 1С» в «Табели HR».
  * Состав: все бригады выбранного начальника (с поддеревьями) + его прямые подчинённые
  * за период. Отдельный случай `assignee_employee_id === req.user.employee_id` —
- * режим «Мои сотрудники» для руководителя без назначенных подразделений.
+ * режим «Мои сотрудники» для руководителя без назначенных подразделений (прежний файл).
+ * Участок (решение 11.12.2026): бригады — состав грида (назначенные на увольнение среди своих,
+ * уволенные в периоде ниже, buildPortalUnified1CBuffer); прямые подчинённые сверх бригад — прежние правила.
  */
 export async function exportTimesheetAssignedUnified(req: AuthenticatedRequest, res: Response) {
   try {
@@ -483,8 +489,9 @@ export async function exportTimesheetAssignedUnified(req: AuthenticatedRequest, 
       scopeDeptIds = scopedDeptIds;
       if (scopedDeptIds.length > 0) {
         supervisorSet = await listBrigadeSupervisorEmployeeIdsForDepartments(scopedDeptIds);
+        // Состав грида портала: и уволенные в месяце периода. Доступ — скоуп-фильтром ниже.
         memberByEmp = new Map<number, string | null>(
-          await listScopedMembersByDepartment(scopedDeptIds, startDate, endDate),
+          await listScopedMembersByDepartment(scopedDeptIds, startDate, endDate, { firedInDismissalMonth: true }),
         );
       }
     }
@@ -517,9 +524,13 @@ export async function exportTimesheetAssignedUnified(req: AuthenticatedRequest, 
       return res.status(422).json({ success: false, error: 'Нет сотрудников для выгрузки за выбранный период' });
     }
 
-    const buffer = await buildUnified1CBuffer({
+    const buildParams = {
       month, rangeArg, memberByEmp, exemptEmployeeIds: supervisorSet, scopeDeptIds, personOriginEmployeeIds,
-    });
+    };
+    // Прямые подчинённые сверх бригад (personOrigin) идут по прежним правилам — legacyEmployeeIds.
+    const buffer = isSelfDirectReports
+      ? await buildUnified1CBuffer(buildParams)
+      : await buildPortalUnified1CBuffer({ ...buildParams, legacyEmployeeIds: personOriginEmployeeIds });
 
     const namePart = isSelfDirectReports
       ? 'Мои_сотрудники'

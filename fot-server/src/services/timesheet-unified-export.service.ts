@@ -7,8 +7,9 @@ import {
   type IExportRosterTrace,
   type TimesheetExportRangeArg,
 } from './timesheet-export.service.js';
-import { buildUnified1CWorkbookWithRows, type IUnifiedRow } from './timesheet-1c-unified.service.js';
-import { writeTimesheetWorkbookBuffer } from './timesheet-excel.service.js';
+import { buildUnified1CRows, buildUnified1CWorkbookWithRows, type IUnifiedRow } from './timesheet-1c-unified.service.js';
+import { buildUnified1CWorkbookFromTemplate, writeTimesheetWorkbookBuffer } from './timesheet-excel.service.js';
+import { classifyPortalExportRoster } from './timesheet-fired-export.service.js';
 import {
   resolveTimesheetDateRange,
   resolveTimesheetPeriodRange,
@@ -107,6 +108,27 @@ export function groupEmployeesByDepartment(
   return [...buckets.values()];
 }
 
+/** Раскладка по отделам с переводами внутри периода + названия отделов (null-бакет в SQL не отправляем). */
+async function resolveDepartmentBuckets(
+  memberByEmp: Map<number, string | null>,
+  startDate: string,
+  endDate: string,
+  scopeDeptIds: string[],
+  personOriginEmployeeIds: Set<number>,
+): Promise<{ buckets: IDeptBucket[]; deptNameById: Map<string, string> }> {
+  const segmentsByEmp = await resolveTransferSegmentsInPeriod([...memberByEmp.keys()], startDate, endDate);
+  const buckets = groupEmployeesByDepartment(memberByEmp, segmentsByEmp, scopeDeptIds, personOriginEmployeeIds);
+
+  const deptIds = buckets.map(b => b.deptId).filter((id): id is string => Boolean(id));
+  const deptNameRows = deptIds.length > 0
+    ? await query<{ id: string; name: string }>(
+      'SELECT id, name FROM org_departments WHERE id = ANY($1::uuid[])',
+      [deptIds],
+    )
+    : [];
+  return { buckets, deptNameById: new Map(deptNameRows.map(r => [r.id, r.name])) };
+}
+
 export interface IUnified1CExportResult {
   buffer: Buffer;
   /** Строки файла в порядке листа — для журнала выгрузок. */
@@ -135,18 +157,9 @@ export async function buildUnified1CExport(
   if (!period) throw new Error('Invalid export month');
 
   const allEmployeeIds = [...memberByEmp.keys()];
-  const segmentsByEmp = await resolveTransferSegmentsInPeriod(allEmployeeIds, period.startDate, period.endDate);
-  const buckets = groupEmployeesByDepartment(memberByEmp, segmentsByEmp, scopeDeptIds, personOriginEmployeeIds);
-
-  // Названия отделов одним запросом; null-бакет в SQL не отправляем.
-  const deptIds = buckets.map(b => b.deptId).filter((id): id is string => Boolean(id));
-  const deptNameRows = deptIds.length > 0
-    ? await query<{ id: string; name: string }>(
-      'SELECT id, name FROM org_departments WHERE id = ANY($1::uuid[])',
-      [deptIds],
-    )
-    : [];
-  const deptNameById = new Map(deptNameRows.map(r => [r.id, r.name]));
+  const { buckets, deptNameById } = await resolveDepartmentBuckets(
+    memberByEmp, period.startDate, period.endDate, scopeDeptIds, personOriginEmployeeIds,
+  );
 
   // Один bulk-прогон на всех (один attendance/skud-скан). excludeZeroActivity убирает
   // не «тех, у кого нет СКУД», а тех, у кого hasRealActivity=false (учитывает
@@ -188,6 +201,79 @@ export async function buildUnified1CExport(
 /** Только файл — для выгрузок без журнала (страница «Табель»). */
 export async function buildUnified1CBuffer(params: IUnified1CBuildParams): Promise<Buffer> {
   return (await buildUnified1CExport(params)).buffer;
+}
+
+export interface IPortalUnified1CBuildParams extends Omit<IUnified1CBuildParams, 'rosterMode'> {
+  /**
+   * Добавленные по прежним правилам (прямые подчинённые сверх бригад участка): их состав строгий,
+   * назначенные на увольнение в месяце из них убираются, как в обычном файле, и в нижний блок они не идут.
+   */
+  legacyEmployeeIds?: ReadonlySet<number>;
+}
+
+/**
+ * «Экспорт» со страницы «Табель» (решение 11.12.2026): тот же «Единый 1С», но состав как в гриде портала.
+ * Верх — прежний файл + назначенные на увольнение в месяце (среди своих, дни по факту, строка есть всегда)
+ * + уволенные позже конца периода. Ниже через пустую строку — уволенные с датой увольнения внутри периода,
+ * строка у каждого. Один bulk-прогон посещаемости на всех, блоки — срезами. Порядок внутри блоков прежний
+ * (compareUnifiedRows). «Табели HR» этим путём не идут — их файлы и журнал без изменений.
+ */
+export async function buildPortalUnified1CBuffer(params: IPortalUnified1CBuildParams): Promise<Buffer> {
+  const { month, rangeArg, exemptEmployeeIds, scopeDeptIds, personOriginEmployeeIds } = params;
+  const legacyIds = params.legacyEmployeeIds ?? new Set<number>();
+  const period = resolveExportPeriod(month, rangeArg);
+  if (!period) throw new Error('Invalid export month');
+
+  const split = await classifyPortalExportRoster([...params.memberByEmp.keys()], period.startDate, period.endDate);
+  const memberByEmp = new Map(
+    [...params.memberByEmp].filter(([empId]) => !(legacyIds.has(empId) && split.plannedInMonth.has(empId))),
+  );
+  const firedIds = new Set([...split.firedInPeriod].filter(id => memberByEmp.has(id) && !legacyIds.has(id)));
+  const plannedIds = new Set([...split.plannedInMonth].filter(id => memberByEmp.has(id)));
+
+  const allEmployeeIds = [...memberByEmp.keys()];
+  const { buckets, deptNameById } = await resolveDepartmentBuckets(
+    memberByEmp, period.startDate, period.endDate, scopeDeptIds, personOriginEmployeeIds,
+  );
+
+  // Отсев «нет активности» — как в обычном файле, но уволенные в периоде и назначенные на увольнение
+  // остаются (в гриде они видны и с одними «Н»). exempt лишь сохраняет уже загруженных: состав и доступ
+  // определены выше вызывающим.
+  const windowPinnedIds = await listWindowPinnedEmployeeIds(allEmployeeIds, month);
+  const bulk = await fetchTimesheetDataForEmployees(
+    month, allEmployeeIds, 'Сводный 1С', rangeArg, 'actual', true,
+    {
+      excludeZeroActivity: true,
+      exemptEmployeeIds: new Set([...exemptEmployeeIds, ...windowPinnedIds, ...firedIds, ...plannedIds]),
+      rosterMode: 'portal',
+      // По факту, как экран: без заполнения дней по графику до даты увольнения.
+      fillPlannedDismissal: false,
+      excludePlannedDismissal: false,
+    },
+  );
+
+  const sliceBlock = (inBlock: (empId: number) => boolean): IDepartmentTimesheetData[] => buckets
+    .map(bucket => ({ bucket, employeeIds: bucket.employeeIds.filter(inBlock) }))
+    .filter(({ employeeIds }) => employeeIds.length > 0)
+    .map(({ bucket, employeeIds }) => sliceTimesheetDataByEmployees(
+      bulk,
+      employeeIds,
+      (bucket.deptId && deptNameById.get(bucket.deptId)) || UNIFIED_EXPORT_NO_DEPARTMENT_NAME,
+      bucket.deptId,
+      bucket.windows.size > 0 ? bucket.windows : undefined,
+    ));
+
+  const monthStart = `${month}-01`;
+  const topData = sliceBlock(empId => !firedIds.has(empId));
+  const bottomData = sliceBlock(empId => firedIds.has(empId));
+  const topRows = topData.length > 0
+    ? await buildUnified1CRows(topData, 'all', monthStart, { ensureRowEmployeeIds: plannedIds })
+    : [];
+  const bottomRows = bottomData.length > 0
+    ? await buildUnified1CRows(bottomData, 'all', monthStart, { ensureRowEmployeeIds: firedIds })
+    : [];
+  const workbook = await buildUnified1CWorkbookFromTemplate('Табель 1С', topRows, bottomRows);
+  return writeTimesheetWorkbookBuffer(workbook);
 }
 
 export interface IStrictExportPeriod {

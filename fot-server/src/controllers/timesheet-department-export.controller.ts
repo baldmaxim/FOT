@@ -17,7 +17,11 @@ import {
   resolveTimekeeperLiObshestroyPresenceIds,
   LI_OBSHESTROY_DEPARTMENT_ID,
 } from '../services/timekeeper-scope.service.js';
-import { buildUnified1CBuffer, parseStrictExportPeriod } from '../services/timesheet-unified-export.service.js';
+import {
+  buildPortalUnified1CBuffer,
+  buildUnified1CBuffer,
+  parseStrictExportPeriod,
+} from '../services/timesheet-unified-export.service.js';
 import { listBrigadeSupervisorEmployeeIdsForDepartments } from './timesheet-assigned-export.controller.js';
 import { isDepartmentMonthAllowed, isTimesheetWindowExempt, DEPARTMENT_MONTH_FORBIDDEN_MESSAGE } from '../utils/timesheet-month-access.js';
 
@@ -30,8 +34,10 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * POST /api/timesheet/export-department-unified
  * body: { department_id, month: 'YYYY-MM', from: 'YYYY-MM-DD', to: 'YYYY-MM-DD' }
  *
- * Единый файл для 1С по ОДНОМУ отделу со страницы «Табель» — тот же формат и те же
- * правила отбора, что у выгрузки «Единый файл для 1С» в «Табели HR».
+ * Единый файл для 1С по ОДНОМУ отделу со страницы «Табель» — тот же формат, что у выгрузки
+ * «Единый файл для 1С» в «Табели HR». Состав — как в гриде (решение 11.12.2026): назначенные на
+ * увольнение среди своих, уволенные в периоде — ниже через пустую строку (buildPortalUnified1CBuffer).
+ * Ветка табельщицы ЛИНИЯ-Общестрой — прежний файл.
  * Отдельный эндпоинт (а не расширение /export-mass-unified): один отдел вместо
  * произвольного набора + поддерево раскрывается на сервере, т.к. страница табеля,
  * в отличие от HR-дерева, шлёт один узел.
@@ -72,8 +78,9 @@ export async function exportTimesheetDepartmentUnified(req: AuthenticatedRequest
     let supervisorSet = new Set<number>();
     let scopeDeptIds: string[] = [];
     let personOriginEmployeeIds = new Set<number>();
+    const isTimekeeperLi = isTimekeeper(req) && departmentId === LI_OBSHESTROY_DEPARTMENT_ID;
 
-    if (isTimekeeper(req) && departmentId === LI_OBSHESTROY_DEPARTMENT_ID) {
+    if (isTimekeeperLi) {
       // Табельщица на «ЛИНИЯ-Общестрой»: состав — не всё подразделение, а её люди
       // по присутствию на объектах за период (как в гриде).
       const liIds = [...await resolveTimekeeperLiObshestroyPresenceIds(req, startDate, endDate)];
@@ -90,8 +97,10 @@ export async function exportTimesheetDepartmentUnified(req: AuthenticatedRequest
       }
       scopeDeptIds = scopedDeptIds;
       supervisorSet = await listBrigadeSupervisorEmployeeIdsForDepartments(scopedDeptIds);
+      // Состав грида портала: и уволенные в месяце периода (до даты увольнения). Доступ — тем же
+      // скоуп-фильтром ниже; деление на блоки — уже внутри доступного состава.
       memberByEmp = new Map<number, string | null>(
-        await listScopedMembersByDepartment(scopedDeptIds, startDate, endDate),
+        await listScopedMembersByDepartment(scopedDeptIds, startDate, endDate, { firedInDismissalMonth: true }),
       );
     }
 
@@ -105,9 +114,12 @@ export async function exportTimesheetDepartmentUnified(req: AuthenticatedRequest
       return res.status(422).json({ success: false, error: 'Нет сотрудников для выгрузки за выбранный период' });
     }
 
-    const buffer = await buildUnified1CBuffer({
+    const buildParams = {
       month, rangeArg, memberByEmp, exemptEmployeeIds: supervisorSet, scopeDeptIds, personOriginEmployeeIds,
-    });
+    };
+    const buffer = isTimekeeperLi
+      ? await buildUnified1CBuffer(buildParams)
+      : await buildPortalUnified1CBuffer(buildParams);
 
     const deptRow = await query<{ name: string }>(
       'SELECT name FROM org_departments WHERE id = $1::uuid',
