@@ -2,14 +2,15 @@ import { type FC } from 'react';
 import { useEmployeeVacationLeft } from '../../hooks/useEmployeeVacationLeft';
 import { formatVacationDays } from '../../utils/employeePayslip';
 import { formatDate } from '../../utils/formatMoney';
+import { moscowTodayIso } from '../../utils/moscowDate';
 
 interface IEmployeeVacationLeftRowProps {
   employeeId: number;
 }
 
 /**
- * «Остаток отпуска» в «Трудоустройстве» карточки: целые дни, как в ЛК, и день, на который посчитан (у уволенного —
- * день увольнения). Нет права, подрядчик или ошибка — строки нет; остатка 1С нет — прочерк.
+ * «Остаток отпуска» в «Трудоустройстве» карточки: целые дни, как в ЛК. Остаток на сегодня — без даты; у уволенного он
+ * на день увольнения — дата в скобках (как в ЛК). Нет права, подрядчик или ошибка — строки нет; остатка 1С нет — прочерк.
  */
 export const EmployeeVacationLeftRow: FC<IEmployeeVacationLeftRowProps> = ({ employeeId }) => {
   const { canSee, query } = useEmployeeVacationLeft(employeeId);
@@ -18,7 +19,11 @@ export const EmployeeVacationLeftRow: FC<IEmployeeVacationLeftRowProps> = ({ emp
   let value = '…';
   if (query.data) {
     const { left } = query.data;
-    value = left ? `${formatVacationDays(left.days)} дн. (на ${formatDate(left.until)})` : '—';
+    if (!left) value = '—';
+    else {
+      const days = `${formatVacationDays(left.days)} дн.`;
+      value = left.until === moscowTodayIso() ? days : `${days} (на ${formatDate(left.until)})`;
+    }
   }
 
   return (
