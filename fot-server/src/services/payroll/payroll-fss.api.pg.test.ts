@@ -8,8 +8,9 @@ import type { Pool } from 'pg';
 // 411 ничего не меняет, галочек нет; приём того же реестра из 1С (adopt); другой ГУИД с тем же номером — 409; снятый
 // неизвестный реестр — надгробие, опоздавшая старая версия — stale, новая — restore; две одновременные копии сверх
 // лимита — проходит одна; строка 1С исчезла — копия осиротела, без галочки, возвращённая строка её не оживляет;
-// удалённая карточка сотрудника — вычета нет. Сопоставление строк с сотрудниками замокано (по ID_FOT). Запускается
-// только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД.
+// удалённая карточка сотрудника — вычета нет; повтор копии по operation_id — та же копия; тот же больничный во втором
+// реестре отметить нельзя; «Месяц для отражения» переносит вычет. Сопоставление строк с сотрудниками замокано (по
+// ID_FOT). Запускается только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД.
 
 const PG_URL = process.env.FOT_TEST_PG_URL;
 vi.hoisted(() => {
@@ -227,5 +228,44 @@ describe.skipIf(!PG_URL)('реестры ФСС — PostgreSQL', () => {
     await sql('DELETE FROM employees WHERE id = 2');
     expect(await sql(`SELECT count(*)::int AS n FROM payroll_fss_payments WHERE reflect_in_salary AND employee_id IS NULL`)).toEqual([{ n: 1 }]);
     expect((await registry70()).reflected_amount).toBe('0.00');
+  });
+
+  it('повтор копии после обрыва — та же копия; тот же больничный во втором реестре — нельзя; месяц отражения переносит вычет', async () => {
+    const G_SECOND = '73000000-0000-4000-8000-000000000000';
+    expect((await post(fssXml({ guid: G_SECOND, number: '000000090', version: 1, lines: [AGARKOV] }))).action).toBe('new');
+    const first = await registry70();
+    const root = first.lines_list.find(line => line.line_kind === '1c' && line.employee_id === 1)!;
+    const operationId = randomUUID();
+    const copied = await copyFssLine({
+      registryId: first.id, fromLineId: root.id, operationId, expectedRevision: first.revision, fields: fields('2584.20', true),
+      userId: USER,
+    });
+    expect(copied.action).toBe('edited');
+    // Повтор той же операции с прежней ревизией (ответ не дошёл) — та же копия, без 409 и без второй копии.
+    const replay = await copyFssLine({
+      registryId: first.id, fromLineId: root.id, operationId, expectedRevision: first.revision, fields: fields('2584.20', true),
+      userId: USER,
+    });
+    expect(replay).toMatchObject({ action: 'unchanged', line_id: copied.line_id });
+    expect(await listEmployeeFssSalary(1, '2026-09')).toEqual([expect.objectContaining({ amount: '2584.20' })]);
+
+    // Тот же ЭЛН и даты у того же сотрудника во втором действующем реестре — отметить нельзя (двойной вычет).
+    const [item] = (await listFssRegistries(['2026-09'])).filter(registry => registry.guid === G_SECOND);
+    const second = (await getFssRegistry(item.id))!;
+    await expect(editFssLine({
+      registryId: second.id, lineId: second.lines_list[0].id, expectedRevision: second.revision,
+      fields: fields('7752.60', true, { dateFrom: '2026-09-01', dateTo: '2026-09-06', days: 6, grossCents: 891060, ndflCents: 115800 }),
+      userId: USER,
+    })).rejects.toMatchObject({ status: 400, message: expect.stringContaining('000000070') });
+    expect((await getFssRegistry(item.id))!.reflected_amount).toBe('0.00');
+
+    // «Месяц для отражения» → октябрь: вычет уходит из сентября в октябрь.
+    const now = await registry70();
+    await editFssLine({
+      registryId: now.id, lineId: copied.line_id, expectedRevision: now.revision,
+      fields: { ...fields('2584.20', true), reflectMonth: '2026-10-01' }, userId: USER,
+    });
+    expect(await listEmployeeFssSalary(1, '2026-09')).toEqual([]);
+    expect(await listEmployeeFssSalary(1, '2026-10')).toEqual([expect.objectContaining({ amount: '2584.20' })]);
   });
 });
