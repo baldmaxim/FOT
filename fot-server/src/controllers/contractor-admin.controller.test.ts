@@ -2841,8 +2841,47 @@ describe('contractorAdminController.approveRemoval', () => {
     await contractorAdminController.approveRemoval(makeRemovalReq(), res as never);
 
     expect(h.applyDismissal).toHaveBeenCalledWith(expect.objectContaining({
-      employeeId: 500, dismissalDate: '2026-10-13', source: 'contractor_admin',
+      employeeId: 500, dismissalDate: '2026-10-13', source: 'contractor_admin', rejectStaff: true,
     }));
+    expect(sg.isStaffEmployee).toHaveBeenCalledWith(500);
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('профиль перешёл в штат → убран из списка подрядчика без увольнения', async () => {
+    h.queryOne
+      .mockResolvedValueOnce({
+        id: ROSTER_ID, state: 'pending_remove', sigur_employee_id: '149999',
+        removal_requested_at: '2026-12-14', full_name: 'Хотамов Диёржон Истам Угли',
+      })
+      .mockResolvedValueOnce({ id: 2015 });
+    h.loadLifecycle.mockResolvedValueOnce({ employment_status: 'active', hire_date: '2026-09-16' });
+    sg.isStaffEmployee.mockResolvedValueOnce(true);
+    const res = makeRes();
+    await contractorAdminController.approveRemoval(makeRemovalReq(), res as never);
+
+    expect(h.applyDismissal).not.toHaveBeenCalled();
+    expect(h.logFromRequest).not.toHaveBeenCalled();
+    const rosterUpd = h.execute.mock.calls.find(c => String(c[0]).includes('UPDATE contractor_roster'));
+    expect(String(rosterUpd?.[0])).toContain("state = 'removed'");
+    expect(rosterUpd?.[1]).toEqual([ROSTER_ID]);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toEqual({ success: true, data: { roster_id: ROSTER_ID, employee_id: null, dismissal_date: null } });
+  });
+
+  it('уже уволенный штатный → увольнение не повторяется, строка закрывается', async () => {
+    h.queryOne
+      .mockResolvedValueOnce({
+        id: ROSTER_ID, state: 'pending_remove', sigur_employee_id: '150002',
+        removal_requested_at: '2026-12-14', full_name: 'Петров Пётр',
+      })
+      .mockResolvedValueOnce({ id: 600 });
+    h.loadLifecycle.mockResolvedValueOnce({ employment_status: 'fired', hire_date: '2020-01-01' });
+    const res = makeRes();
+    await contractorAdminController.approveRemoval(makeRemovalReq(), res as never);
+
+    expect(sg.isStaffEmployee).not.toHaveBeenCalled();
+    expect(h.applyDismissal).not.toHaveBeenCalled();
+    expect(h.execute.mock.calls.some(c => String(c[0]).includes("state = 'removed'"))).toBe(true);
     expect(res.statusCode).toBe(200);
   });
 });

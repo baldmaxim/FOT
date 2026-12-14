@@ -45,11 +45,11 @@ export const RemovalRequestsTab: FC = () => {
     if (busyId) return;
     setBusyId(r.roster_id);
     try {
-      await contractorAdminService.approveRemoval(r.roster_id);
+      const { dismissal_date } = await contractorAdminService.approveRemoval(r.roster_id);
       qc.setQueryData<IRemovalRequest[]>(['contractor-removals'], prev =>
         (prev ?? []).filter(row => row.roster_id !== r.roster_id),
       );
-      toast.success(`${r.full_name}: уволен`);
+      toast.success(dismissal_date ? `${r.full_name}: уволен` : `${r.full_name}: убран из списка подрядчика`);
       await qc.invalidateQueries({ queryKey: ['contractor-removals'] });
       await qc.invalidateQueries({ queryKey: ['contractor-removals-count'] });
     } catch (e) {

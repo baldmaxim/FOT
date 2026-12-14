@@ -847,6 +847,20 @@ export const contractorAdminController = {
         return;
       }
 
+      // Профиль перешёл в штат СУ-10/СМ (Хотамов 2015: в списке подрядчика с июня, в бригаде с 16.09):
+      // подрядчик лишь убирает человека из своего списка — строку закрываем, штатного не увольняем.
+      if (existing.employment_status !== 'fired' && await isActiveStaffEmployee(employeeId)) {
+        await execute(
+          `UPDATE contractor_roster SET state = 'removed', updated_at = now() WHERE id = $1::uuid`,
+          [rosterId],
+        );
+        console.log(
+          `[approveRemoval] roster ${rosterId}: сотрудник ${employeeId} — штатный, убран из списка подрядчика без увольнения`,
+        );
+        res.json({ success: true, data: { roster_id: rosterId, employee_id: null, dismissal_date: null } });
+        return;
+      }
+
       // Дата увольнения = дата нажатия подрядчиком; не раньше даты найма.
       const today = new Date().toISOString().slice(0, 10);
       let dismissalDate = roster.removal_requested_at
@@ -864,6 +878,8 @@ export const contractorAdminController = {
           dismissalDate,
           userId: req.user.id,
           source: 'contractor_admin',
+          // Перевод в штат в ту же секунду: проверка под блокировкой строки → 409, заявка остаётся.
+          rejectStaff: true,
         });
         employeeCache.invalidate(employeeId);
         await auditService.logFromRequest(req, req.user.id, 'FIRE_EMPLOYEE', {

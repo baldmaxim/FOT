@@ -1066,8 +1066,12 @@ export const contractorAdminService = {
     const r = await apiClient.get<ApiResponse<{ count: number }>>('/admin/contractor/removals/count');
     return r.data ?? { count: 0 };
   },
-  async approveRemoval(rosterId: string): Promise<void> {
-    await apiClient.post(`/admin/contractor/removals/${rosterId}/approve`);
+  /** dismissal_date = null — человек убран из списка подрядчика без увольнения (штатный, «Пропуск N»). */
+  async approveRemoval(rosterId: string): Promise<{ dismissal_date: string | null }> {
+    const r = await apiClient.post<ApiResponse<{ dismissal_date: string | null }>>(
+      `/admin/contractor/removals/${rosterId}/approve`,
+    );
+    return { dismissal_date: r.data?.dismissal_date ?? null };
   },
 
   async revokePass(passId: string): Promise<{ pass_id: string; pass_number: string; status: 'returned_to_pool' }> {
