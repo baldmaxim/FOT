@@ -28,6 +28,8 @@ const createKeySchema = z.object({
   allow_payroll_remainder_read: z.boolean().optional(),
   // Учётки портала для auth (миграция 410): только с allowed_ips, ставит админ «вся организация» с кодом 2FA.
   allow_portal_accounts_read: z.boolean().optional(),
+  // Проверка пароля для единого входа (миграция 412): те же условия, что у учёток.
+  allow_portal_password_verify: z.boolean().optional(),
   allowed_ips: allowedIpsSchema,
   expires_at: z.string().datetime().optional().nullable(),
   totp_code: totpCodeSchema,
@@ -43,6 +45,7 @@ const updateKeySchema = z.object({
   allow_payroll_fss_import: z.boolean().optional(),
   allow_payroll_remainder_read: z.boolean().optional(),
   allow_portal_accounts_read: z.boolean().optional(),
+  allow_portal_password_verify: z.boolean().optional(),
   allowed_ips: allowedIpsSchema,
   expires_at: z.string().datetime().nullable().optional(),
   totp_code: totpCodeSchema,
@@ -109,6 +112,7 @@ export const adminDataApiController = {
         allow_payroll_fss_import: payload.allow_payroll_fss_import,
         allow_payroll_remainder_read: payload.allow_payroll_remainder_read,
         allow_portal_accounts_read: payload.allow_portal_accounts_read,
+        allow_portal_password_verify: payload.allow_portal_password_verify,
         allowed_ips: sanitizeAllowedIps(payload.allowed_ips),
         expires_at: payload.expires_at ?? null,
       });

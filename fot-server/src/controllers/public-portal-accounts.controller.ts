@@ -18,8 +18,8 @@ import {
   listPortalAccounts,
   PORTAL_ACCOUNTS_MAX_LIMIT,
 } from '../services/portal-accounts-api.service.js';
-import { hasAllowedIps } from '../utils/ip-allowlist.js';
-import { fail, keyOf } from './public-data-api.helpers.js';
+import { fail } from './public-data-api.helpers.js';
+import { checkPortalKey } from './public-portal-gate.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DIGITS_RE = /^\d{1,6}$/;
@@ -55,21 +55,11 @@ const deny = (
 
 /** Ключ с правом и адресами или null (ответ уже отдан). */
 const gate = (req: Request, res: Response, method: PortalMethod): DataApiKeyContext | null => {
-  const key = keyOf(req);
-  if (!key) {
-    fail(res, 401, 'Unauthorized');
-    return null;
-  }
-  if (key.allow_portal_accounts_read !== true) {
-    deny(req, res, key, method, 403, 'Ключу не разрешено чтение учёток портала', 'PORTAL_ACCOUNTS_FORBIDDEN');
-    return null;
-  }
-  // Вторая линия: право сохраняется только с адресами, но ключ без них учётки не получит в любом случае.
-  if (!hasAllowedIps(key.allowed_ips)) {
-    deny(req, res, key, method, 403, 'Ключу с доступом к учёткам портала нужен список разрешённых IP', 'PORTAL_KEY_IPS_REQUIRED');
-    return null;
-  }
-  return key;
+  const check = checkPortalKey(req, 'allow_portal_accounts_read');
+  if (check.ok) return check.key;
+  if (check.key) deny(req, res, check.key, method, check.status, check.error, check.code ?? 'FORBIDDEN');
+  else fail(res, check.status, check.error);
+  return null;
 };
 
 const single = (value: unknown): string | undefined | null => {

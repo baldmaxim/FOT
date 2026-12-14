@@ -1,18 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Request } from 'express';
 
-// Изменения ключей data-API (миграция 410): когда нужна проверка полномочий с 2FA, право только с адресами, изменение
-// и аудит в одной транзакции, неверный код — в аудит отдельно, отзыв — без 2FA. SQL ключей проверяет
-// portal-accounts-api.pg.test.ts.
+// Изменения ключей data-API (миграции 410, 412): когда нужна проверка полномочий с 2FA, права на учётки только с
+// адресами, изменение и аудит в одной транзакции, неверный код — в аудит отдельно, отзыв — без 2FA, ключ с правами
+// на учётки (сейчас или по истории запросов) не удаляется. SQL ключей проверяет portal-accounts-api.pg.test.ts.
 
 const h = vi.hoisted(() => ({
   key: null as Record<string, unknown> | null,
   guard: vi.fn(),
   ops: [] as string[],
   auditFails: false,
+  history: false,
+  historySql: [] as string[],
 }));
 
-const client = { tag: 'tx-client' };
+// Запрос истории ключа в purgeKey идёт через клиент транзакции.
+const client = {
+  tag: 'tx-client',
+  query: vi.fn(async (sql: string) => {
+    h.historySql.push(sql);
+    return { rows: h.history ? [{ '?column?': 1 }] : [] };
+  }),
+};
 
 vi.mock('../config/postgres.js', () => ({
   withTransaction: vi.fn(async (fn: (c: unknown) => Promise<unknown>) => {
@@ -54,7 +63,9 @@ vi.mock('./data-api-portal-authority.service.js', async importOriginal => ({
   assertPortalKeyAuthority: (...args: unknown[]) => h.guard(...args),
 }));
 
-const { dataApiKeyChangesService, PORTAL_KEY_IPS_REQUIRED } = await import('./data-api-key-changes.service.js');
+const { dataApiKeyChangesService, PORTAL_KEY_IPS_REQUIRED, PORTAL_KEY_PURGE_FORBIDDEN } = await import(
+  './data-api-key-changes.service.js'
+);
 const { DataApiKeyChangeError, TWO_FACTOR_INVALID } = await import('./data-api-portal-authority.service.js');
 
 const ctx = {
@@ -68,6 +79,10 @@ const plainKey = {
   allow_portal_accounts_read: false, allowed_ips: null,
 };
 const portalKey = { ...plainKey, id: 'key-2', name: 'auth-sync', allow_portal_accounts_read: true, allowed_ips: ['213.171.26.249'] };
+// Только проверка пароля (412), без выдачи учёток — тоже «ключ с правами на учётки».
+const verifyKey = {
+  ...plainKey, id: 'key-3', name: 'auth-sso', allow_portal_password_verify: true, allowed_ips: ['213.171.26.249'],
+};
 
 const errorOf = async (promise: Promise<unknown>): Promise<string | null> => {
   try {
@@ -85,6 +100,8 @@ beforeEach(() => {
   h.guard.mockResolvedValue(undefined);
   h.ops = [];
   h.auditFails = false;
+  h.history = false;
+  h.historySql = [];
 });
 
 describe('createKey', () => {
@@ -104,6 +121,14 @@ describe('createKey', () => {
     await dataApiKeyChangesService.createKey(ctx, { name: 'x', allow_portal_accounts_read: true, allowed_ips: ['1.2.3.4'] });
     expect(h.guard).toHaveBeenCalledWith(ctx.actor, '123456');
     expect(h.ops).toContain('create:true');
+  });
+
+  it('с проверкой пароля без IP — 400; с IP — проверка полномочий', async () => {
+    expect(await errorOf(dataApiKeyChangesService.createKey(ctx, { name: 'x', allow_portal_password_verify: true })))
+      .toBe(`400:${PORTAL_KEY_IPS_REQUIRED}`);
+    expect(h.guard).not.toHaveBeenCalled();
+    await dataApiKeyChangesService.createKey(ctx, { name: 'x', allow_portal_password_verify: true, allowed_ips: ['1.2.3.4'] });
+    expect(h.guard).toHaveBeenCalledWith(ctx.actor, '123456');
   });
 
   it('неверный код — запись не идёт, неудача 2FA — в аудит отдельно', async () => {
@@ -150,6 +175,29 @@ describe('updateKey', () => {
     }
   });
 
+  it('выдача проверки пароля — с проверкой и только с IP', async () => {
+    expect(await errorOf(dataApiKeyChangesService.updateKey(ctx, 'key-1', { allow_portal_password_verify: true })))
+      .toBe(`400:${PORTAL_KEY_IPS_REQUIRED}`);
+    expect(h.guard).toHaveBeenCalledOnce();
+    await dataApiKeyChangesService.updateKey(ctx, 'key-1', { allow_portal_password_verify: true, allowed_ips: ['1.2.3.4'] });
+    expect(h.guard).toHaveBeenCalledTimes(2);
+    expect(h.ops.slice(-3)).toEqual(['update:allow_portal_password_verify,allowed_ips', 'audit:DATA_API_KEY_UPDATED', 'COMMIT']);
+  });
+
+  it('у ключа только с проверкой пароля любая правка — с проверкой; снять все IP нельзя', async () => {
+    h.key = { ...verifyKey };
+    await dataApiKeyChangesService.updateKey(ctx, 'key-3', { name: 'n' });
+    expect(h.guard).toHaveBeenCalledOnce();
+    expect(await errorOf(dataApiKeyChangesService.updateKey(ctx, 'key-3', { allowed_ips: null })))
+      .toBe(`400:${PORTAL_KEY_IPS_REQUIRED}`);
+  });
+
+  it('снятие одного права при другом оставшемся — IP по-прежнему обязательны', async () => {
+    h.key = { ...portalKey, allow_portal_password_verify: true };
+    expect(await errorOf(dataApiKeyChangesService.updateKey(ctx, 'key-2', { allow_portal_accounts_read: false, allowed_ips: null })))
+      .toBe(`400:${PORTAL_KEY_IPS_REQUIRED}`);
+  });
+
   it('у ключа с правом снять все IP нельзя — 400', async () => {
     h.key = { ...portalKey };
     expect(await errorOf(dataApiKeyChangesService.updateKey(ctx, 'key-2', { allowed_ips: null })))
@@ -193,19 +241,32 @@ describe('revokeKey, purgeKey, replaceKeyTables', () => {
     expect(h.ops).toEqual(['BEGIN', 'COMMIT']);
   });
 
-  it('удаление: действующий — 400; отозванный с правом — с проверкой', async () => {
+  it('удаление: действующий — 400; отозванный с любым из прав на учётки — 409, только отзыв', async () => {
     h.key = { ...portalKey };
     expect(await errorOf(dataApiKeyChangesService.purgeKey(ctx, 'key-2'))).toBe('400:KEY_ACTIVE');
-    h.key = { ...portalKey, revoked_at: '2026-12-01T00:00:00.000Z' };
-    await dataApiKeyChangesService.purgeKey(ctx, 'key-2');
-    expect(h.guard).toHaveBeenCalledOnce();
-    expect(h.ops.slice(-3)).toEqual(['delete', 'audit:DATA_API_KEY_DELETED', 'COMMIT']);
+    for (const key of [portalKey, verifyKey]) {
+      h.key = { ...key, revoked_at: '2026-12-01T00:00:00.000Z' };
+      expect(await errorOf(dataApiKeyChangesService.purgeKey(ctx, key.id))).toBe(`409:${PORTAL_KEY_PURGE_FORBIDDEN}`);
+    }
+    expect(h.ops).not.toContain('delete');
+    expect(h.ops.filter(op => op === 'ROLLBACK')).toHaveLength(3);
   });
 
-  it('удаление обычного истёкшего — без проверки', async () => {
+  it('удаление ключа, с которого право сняли, но успешные запросы к учёткам были — 409', async () => {
+    h.key = { ...plainKey, revoked_at: '2026-12-01T00:00:00.000Z' };
+    h.history = true;
+    expect(await errorOf(dataApiKeyChangesService.purgeKey(ctx, 'key-1'))).toBe(`409:${PORTAL_KEY_PURGE_FORBIDDEN}`);
+    expect(h.ops).not.toContain('delete');
+    // В историю идут только успешные ответы по учёткам (отказы 401/403 удалению не мешают).
+    expect(h.historySql[0]).toMatch(/portal-accounts%/);
+    expect(h.historySql[0]).toMatch(/status_code < 400/);
+  });
+
+  it('удаление обычного истёкшего без истории учёток — без проверки 2FA', async () => {
     h.key = { ...plainKey, expires_at: '2026-01-01T00:00:00.000Z' };
     await dataApiKeyChangesService.purgeKey(ctx, 'key-1');
     expect(h.guard).not.toHaveBeenCalled();
+    expect(h.ops.slice(-3)).toEqual(['delete', 'audit:DATA_API_KEY_DELETED', 'COMMIT']);
   });
 
   it('таблицы ключа с правом — с проверкой, обычного — без', async () => {
@@ -215,5 +276,9 @@ describe('revokeKey, purgeKey, replaceKeyTables', () => {
     await dataApiKeyChangesService.replaceKeyTables(ctx, 'key-2', [{ table_name: 'org_departments', allowed_fields: ['id'] }]);
     expect(h.guard).toHaveBeenCalledOnce();
     expect(h.ops.slice(-3)).toEqual(['tables', 'audit:DATA_API_KEY_TABLES_UPDATED', 'COMMIT']);
+    h.guard.mockClear();
+    h.key = { ...verifyKey };
+    await dataApiKeyChangesService.replaceKeyTables(ctx, 'key-3', []);
+    expect(h.guard).toHaveBeenCalledOnce();
   });
 });

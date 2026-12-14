@@ -10,7 +10,8 @@ import { PAYOUTS_BODY_LIMIT, payoutsBodyErrorHandler, publicPayoutsController } 
 import { publicPayrollRemainderController } from '../controllers/public-payroll-remainder.controller.js';
 import { FSS_BODY_LIMIT, fssBodyErrorHandler, publicFssController } from '../controllers/public-fss.controller.js';
 import { publicPortalAccountsController } from '../controllers/public-portal-accounts.controller.js';
-import { dataApiLimiter } from '../middleware/dataApiRateLimit.js';
+import { publicPortalPasswordController } from '../controllers/public-portal-password.controller.js';
+import { dataApiLimiter, portalPasswordVerifyLimiter } from '../middleware/dataApiRateLimit.js';
 import { noStore } from '../middleware/noStore.js';
 
 // Публичная часть data-api на Node (рядом с Python /external/v1): расчётные
@@ -21,6 +22,9 @@ const router = Router();
 // Лог до аутентификации: 401-е тоже попадают в data_api_request_logs (key_id = null).
 router.use(dataApiRequestLog);
 router.use(dataApiAuth);
+// Проверка пароля для единого входа (миграция 412) — ДО общего лимита ключа: свой бюджет, поток входов сотрудников не
+// съедает лимит синхронизации учёток. Cache-Control: no-store — здесь и в app.ts.
+router.post('/portal-accounts/verify-password', portalPasswordVerifyLimiter, noStore, publicPortalPasswordController.verify);
 // Лимит per-key — только после аутентификации, иначе ключа ещё нет в req.
 router.use(dataApiLimiter);
 

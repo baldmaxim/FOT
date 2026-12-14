@@ -180,6 +180,8 @@ export const AUDIT_ACTIONS = {
   DATA_API_KEY_TABLES_UPDATED: 'DATA_API_KEY_TABLES_UPDATED',
   // Чтение учёток портала ключом auth (миграция 410): начало обхода, снимок id и отказы. Не удаляется вместе с ключом.
   DATA_API_PORTAL_ACCOUNTS_READ: 'DATA_API_PORTAL_ACCOUNTS_READ',
+  // Проверка пароля учётки для единого входа (миграция 412): результат и причина, без пароля.
+  DATA_API_PORTAL_PASSWORD_CHECK: 'DATA_API_PORTAL_PASSWORD_CHECK',
   // Проверки newdb.net (РКЛ / патент)
   NEWDB_SETTINGS_UPDATED: 'NEWDB_SETTINGS_UPDATED',
   NEWDB_CHECK_RUN: 'NEWDB_CHECK_RUN',

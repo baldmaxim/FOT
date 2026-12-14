@@ -61,6 +61,11 @@ const MIGRATION_410 = readFileSync(
   fileURLToPath(new URL('../../../docs/migrations/410_data_api_portal_accounts.sql', import.meta.url)),
   'utf8',
 );
+// Создание ключа пишет и колонку 412 (проверка пароля) — порядок деплоя 412 → бэкенд.
+const MIGRATION_412 = readFileSync(
+  fileURLToPath(new URL('../../../docs/migrations/412_data_api_portal_password_verify.sql', import.meta.url)),
+  'utf8',
+);
 
 const TOMBSTONE = '00000000-0000-0000-0000-00000000dead';
 const ROLE_OFFICE = 'a0000000-0000-4000-8000-000000000001';
@@ -248,6 +253,7 @@ d('учётки портала для auth (миграция 410) — PostgreSQL
       );
       await pg.pool!.query(MIGRATION_410);
       await pg.pool!.query(MIGRATION_410);
+      await pg.pool!.query(MIGRATION_412);
       const tables = await sql(`SELECT table_name FROM data_api_key_tables WHERE key_id = $1 ORDER BY 1`, [key.id]);
       expect(tables.map(t => t.table_name)).toEqual(['org_departments']);
       expect(await dataApiKeyService.getKey(key.id as string)).toMatchObject({ allow_portal_accounts_read: false, allowed_ips: null });

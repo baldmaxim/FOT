@@ -23,6 +23,8 @@ vi.mock('@sentry/node', () => ({
   captureCheckIn: vi.fn(() => 'mock-check-in-id'),
   addBreadcrumb: vi.fn(),
   setupExpressErrorHandler: vi.fn(),
+  // instrument.ts: настройка сбора тел запросов (utils/sentry-scrub.ts).
+  httpIntegration: vi.fn(() => ({ name: 'Http' })),
   getCurrentScope: () => ({ setUser: vi.fn(), setTag: vi.fn(), setContext: vi.fn() }),
   setUser: vi.fn(),
   setTag: vi.fn(),

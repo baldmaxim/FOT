@@ -34,3 +34,23 @@ export const dataApiLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
 });
+
+/**
+ * Проверка пароля для единого входа (POST /portal-accounts/verify-password, миграция 412) — свой бюджет ключа: все входы
+ * сотрудников идут с одного сервера Keycloak, и поток входов не должен съедать общий лимит ключа, на котором идёт
+ * синхронизация учёток (она выключает уволенных). Перебор пароля одной учётки ограничен отдельно — по учётке.
+ */
+export const PORTAL_PASSWORD_VERIFY_LIMIT_PER_MINUTE = 120;
+
+export const portalPasswordVerifyLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: PORTAL_PASSWORD_VERIFY_LIMIT_PER_MINUTE,
+  skip: (): boolean => !IS_PRODUCTION,
+  keyGenerator: (req: Request): string => {
+    const key = keyOf(req);
+    return key?.id ? `portal-verify:${key.id}` : `portal-verify-ip:${req.ip ?? 'unknown'}`;
+  },
+  message: { success: false, error: 'Слишком много проверок пароля, попробуйте позже' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});

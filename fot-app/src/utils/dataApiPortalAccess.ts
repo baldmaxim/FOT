@@ -1,5 +1,5 @@
 /**
- * Право ключа «Учётки портала (auth)» и разрешённые IP (миграция 410) — разбор поля формы и правило «нужен ли код 2FA».
+ * Права ключа на учётки портала (миграции 410, 412) и разрешённые IP — разбор поля формы и правило «нужен ли код 2FA».
  * Проверку адресов и полномочий делает сервер; здесь — только то, что нужно форме до отправки.
  */
 
@@ -23,6 +23,12 @@ export const sameIps = (a: readonly string[], b: readonly string[] | null | unde
   const right = [...(b ?? [])].sort();
   return left.length === right.length && left.every((ip, i) => ip === right[i]);
 };
+
+/** Права на учётки портала: чтение учёток (410) или проверка пароля для единого входа (412). */
+export const hasPortalRights = (key: {
+  allow_portal_accounts_read?: boolean;
+  allow_portal_password_verify?: boolean;
+}): boolean => key.allow_portal_accounts_read === true || key.allow_portal_password_verify === true;
 
 /** Ключ с правом сейчас или после сохранения меняется только с кодом 2FA. */
 export const isPortalTotpRequired = (currentAllow: boolean, nextAllow: boolean): boolean => currentAllow || nextAllow;

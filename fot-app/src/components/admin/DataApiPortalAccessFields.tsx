@@ -5,21 +5,26 @@ import styles from './DataApiPortalAccessFields.module.css';
 interface IDataApiPortalAccessFieldsProps {
   allowPortal: boolean;
   onAllowPortalChange: (value: boolean) => void;
+  allowPasswordVerify: boolean;
+  onAllowPasswordVerifyChange: (value: boolean) => void;
   ipsText: string;
   onIpsTextChange: (value: string) => void;
-  /** Ключ с доступом к учёткам сейчас или после сохранения — без кода 2FA сервер изменение не примет. */
+  /** Ключ с правами на учётки сейчас или после сохранения — без кода 2FA сервер изменение не примет. */
   needsTotp: boolean;
   totpCode: string;
   onTotpCodeChange: (value: string) => void;
 }
 
 /**
- * Право ключа «Учётки портала (auth)», разрешённые IP и код 2FA (миграция 410). Учётки — только вместе с адресами;
- * ставит и меняет такой ключ только админ с охватом всей организации и включённой 2FA.
+ * Права ключа на учётки портала — «Учётки портала (auth)» (410) и «Проверка пароля для единого входа» (412), разрешённые
+ * IP и код 2FA. Права — только вместе с адресами; ставит и меняет такой ключ только админ с охватом всей организации и
+ * включённой 2FA.
  */
 export const DataApiPortalAccessFields: FC<IDataApiPortalAccessFieldsProps> = ({
   allowPortal,
   onAllowPortalChange,
+  allowPasswordVerify,
+  onAllowPasswordVerifyChange,
   ipsText,
   onIpsTextChange,
   needsTotp,
@@ -39,6 +44,22 @@ export const DataApiPortalAccessFields: FC<IDataApiPortalAccessFieldsProps> = ({
         <span className={styles.hint}>
           Почта, ФИО, роль, отдел и состояние входа всех учёток — без паролей. Только вместе с разрешёнными IP;
           ставит администратор с охватом всей организации и кодом 2FA.
+        </span>
+      </span>
+    </label>
+
+    <label className={styles.checkRow}>
+      <input
+        type="checkbox"
+        className={styles.check}
+        checked={allowPasswordVerify}
+        onChange={e => onAllowPasswordVerifyChange(e.target.checked)}
+      />
+      <span>
+        Проверка пароля для единого входа (POST /portal-accounts/verify-password)
+        <span className={styles.hint}>
+          Keycloak спрашивает ФОТ, верен ли пароль сотрудника: ответ только «да/нет», хэш не уходит. Только вместе с
+          разрешёнными IP; ставит администратор с охватом всей организации и кодом 2FA.
         </span>
       </span>
     </label>
@@ -72,7 +93,7 @@ export const DataApiPortalAccessFields: FC<IDataApiPortalAccessFieldsProps> = ({
           maxLength={6}
         />
         <span className={styles.hint}>
-          Нужен для любого изменения ключа с доступом к учёткам. 2FA включается в «Личном кабинете».
+          Нужен для любого изменения ключа с правами на учётки. 2FA выдаётся в «Пользователи» → «Выдать 2FA».
         </span>
       </div>
     )}

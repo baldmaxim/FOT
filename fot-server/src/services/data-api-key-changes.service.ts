@@ -3,9 +3,12 @@
  * откатывается и изменение (миграция 410, ревью 11.12). Состояние ключа читается под блокировкой строки, поэтому проверка
  * полномочий и запись видят одно и то же: два одновременных сохранения не обойдут проверку права на учётки портала.
  *
- * Ключ с доступом к учёткам портала (сейчас или после изменения) меняет только админ «вся организация» с кодом 2FA
- * (data-api-portal-authority.service.ts); право сохраняется только вместе с разрешёнными IP. Отзыв — любому редактору.
+ * Ключ с правами на учётки портала — чтение учёток (410) или проверка пароля (412), сейчас или после изменения — меняет
+ * только админ «вся организация» с кодом 2FA (data-api-portal-authority.service.ts); права сохраняются только вместе с
+ * разрешёнными IP. Отзыв — любому редактору. Удалить такой ключ нельзя (только отозвать): удаление стёрло бы журнал
+ * его запросов.
  */
+import type { PoolClient } from 'pg';
 import type { Request } from 'express';
 import { withTransaction } from '../config/postgres.js';
 import { hasAllowedIps } from '../utils/ip-allowlist.js';
@@ -19,6 +22,16 @@ import {
 } from './data-api-portal-authority.service.js';
 
 export const PORTAL_KEY_IPS_REQUIRED = 'PORTAL_KEY_IPS_REQUIRED';
+export const PORTAL_KEY_PURGE_FORBIDDEN = 'PORTAL_KEY_PURGE_FORBIDDEN';
+
+interface IPortalRights {
+  allow_portal_accounts_read?: boolean;
+  allow_portal_password_verify?: boolean;
+}
+
+/** Есть ли у ключа (или у ключа после изменения) хоть одно право на учётки портала. */
+const hasPortalRights = (rights: IPortalRights): boolean =>
+  rights.allow_portal_accounts_read === true || rights.allow_portal_password_verify === true;
 
 export interface IKeyChangeContext {
   req: Request;
@@ -36,7 +49,7 @@ function assertPortalIps(allowPortal: boolean, ips: readonly string[] | null | u
     throw new DataApiKeyChangeError(
       400,
       PORTAL_KEY_IPS_REQUIRED,
-      'Ключу с доступом к учёткам портала нужен хотя бы один разрешённый IP',
+      'Ключу с правами на учётки портала нужен хотя бы один разрешённый IP',
     );
   }
 }
@@ -58,9 +71,23 @@ async function guardPortalKey(ctx: IKeyChangeContext): Promise<void> {
 
 const hasPatchChanges = (patch: DataApiKeyPatch): boolean => Object.values(patch).some(v => v !== undefined);
 
+/** Были ли у ключа успешные запросы к учёткам портала (путь в журнале — относительно /api/public/v1, регистр любой). */
+async function hasPortalRequestHistory(client: PoolClient, id: string): Promise<boolean> {
+  const { rows } = await client.query(
+    `SELECT 1
+       FROM data_api_request_logs
+      WHERE key_id = $1
+        AND lower(table_name) LIKE 'portal-accounts%'
+        AND status_code < 400
+      LIMIT 1`,
+    [id],
+  );
+  return rows.length > 0;
+}
+
 export const dataApiKeyChangesService = {
   async createKey(ctx: IKeyChangeContext, input: Omit<CreateKeyInput, 'created_by'>): Promise<CreateKeyResult> {
-    const allowPortal = input.allow_portal_accounts_read === true;
+    const allowPortal = hasPortalRights(input);
     assertPortalIps(allowPortal, input.allowed_ips);
     if (allowPortal) await guardPortalKey(ctx);
     return withTransaction(async client => {
@@ -71,7 +98,8 @@ export const dataApiKeyChangesService = {
         details: {
           name: input.name,
           prefix: result.prefix,
-          allow_portal_accounts_read: allowPortal,
+          allow_portal_accounts_read: input.allow_portal_accounts_read === true,
+          allow_portal_password_verify: input.allow_portal_password_verify === true,
           allowed_ips: input.allowed_ips ?? null,
         },
       });
@@ -86,9 +114,12 @@ export const dataApiKeyChangesService = {
       if (!existing) throw notFound();
       if (!hasPatchChanges(patch)) return;
 
-      const finalAllowPortal = patch.allow_portal_accounts_read ?? existing.allow_portal_accounts_read === true;
+      const finalAllowPortal = hasPortalRights({
+        allow_portal_accounts_read: patch.allow_portal_accounts_read ?? existing.allow_portal_accounts_read,
+        allow_portal_password_verify: patch.allow_portal_password_verify ?? existing.allow_portal_password_verify,
+      });
       const finalIps = patch.allowed_ips !== undefined ? patch.allowed_ips : existing.allowed_ips;
-      if (existing.allow_portal_accounts_read === true || finalAllowPortal) await guardPortalKey(ctx);
+      if (hasPortalRights(existing) || finalAllowPortal) await guardPortalKey(ctx);
       assertPortalIps(finalAllowPortal, finalIps);
 
       await dataApiKeyService.updateKey(id, patch, client);
@@ -118,6 +149,8 @@ export const dataApiKeyChangesService = {
   /**
    * Безвозвратное удаление — только отозванного или истёкшего ключа: действующий сначала отзывают, иначе одним кликом
    * обрывается боевая интеграция. Журнал запросов ключа удаляется вместе с ним; след в audit_logs остаётся.
+   * Ключ с правами на учётки портала — сейчас или по истории успешных запросов к ним — не удаляется: его журнал запросов
+   * должен остаться (право могли снять перед удалением).
    */
   async purgeKey(ctx: IKeyChangeContext, id: string): Promise<void> {
     await withTransaction(async client => {
@@ -131,7 +164,13 @@ export const dataApiKeyChangesService = {
           'Удалить можно только отозванный или истёкший ключ — сначала отзовите его',
         );
       }
-      if (existing.allow_portal_accounts_read === true) await guardPortalKey(ctx);
+      if (hasPortalRights(existing) || (await hasPortalRequestHistory(client, id))) {
+        throw new DataApiKeyChangeError(
+          409,
+          PORTAL_KEY_PURGE_FORBIDDEN,
+          'Ключ с правами на учётки портала удалить нельзя — только отозвать: журнал его запросов должен сохраниться',
+        );
+      }
       await dataApiKeyService.deleteKey(id, client);
       await auditService.logFromRequestWithClient(client, ctx.req, ctx.actor.userId, 'DATA_API_KEY_DELETED', {
         entityType: 'data_api_key',
@@ -150,7 +189,7 @@ export const dataApiKeyChangesService = {
     await withTransaction(async client => {
       const existing = await dataApiKeyService.lockKey(client, id);
       if (!existing) throw notFound();
-      if (existing.allow_portal_accounts_read === true) await guardPortalKey(ctx);
+      if (hasPortalRights(existing)) await guardPortalKey(ctx);
       await dataApiKeyService.replaceKeyTables(id, tables, client);
       await auditService.logFromRequestWithClient(client, ctx.req, ctx.actor.userId, 'DATA_API_KEY_TABLES_UPDATED', {
         entityType: 'data_api_key',

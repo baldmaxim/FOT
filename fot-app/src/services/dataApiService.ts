@@ -23,6 +23,8 @@ export interface DataApiKey {
   allow_payroll_remainder_read?: boolean;
   /** Учётки портала для auth (GET /portal-accounts, миграция 410); нет у старого бэкенда. */
   allow_portal_accounts_read?: boolean;
+  /** Проверка пароля для единого входа (POST /portal-accounts/verify-password, миграция 412); нет у старого бэкенда. */
+  allow_portal_password_verify?: boolean;
   /** Разрешённые IP; null — без ограничения (миграция 410); нет у старого бэкенда. */
   allowed_ips?: string[] | null;
   created_by: string | null;
@@ -66,6 +68,7 @@ export interface CreateKeyInput {
   rate_limit_per_minute?: number;
   allow_timesheet_ack?: boolean;
   allow_portal_accounts_read?: boolean;
+  allow_portal_password_verify?: boolean;
   allowed_ips?: string[] | null;
   expires_at?: string | null;
   /** Код 2FA — для ключа с доступом к учёткам портала. */
@@ -82,6 +85,7 @@ export interface UpdateKeyInput {
   rate_limit_per_minute?: number;
   allow_timesheet_ack?: boolean;
   allow_portal_accounts_read?: boolean;
+  allow_portal_password_verify?: boolean;
   allowed_ips?: string[] | null;
   expires_at?: string | null;
   /** Код 2FA — для ключа с доступом к учёткам портала (сейчас или после изменения). */
@@ -115,12 +119,12 @@ export const dataApiService = {
     await apiClient.delete(`${BASE}/keys/${id}`);
   },
 
-  /** Безвозвратное удаление (только отозванный/истёкший ключ) — вместе с логами. Ключ с учётками — с кодом 2FA. */
-  async deleteKey(id: string, totpCode?: string): Promise<void> {
-    await apiClient.delete(
-      `${BASE}/keys/${id}/purge`,
-      totpCode ? { body: JSON.stringify({ totp_code: totpCode }) } : undefined,
-    );
+  /**
+   * Безвозвратное удаление (только отозванный/истёкший ключ) — вместе с логами. Ключ с правами на учётки портала
+   * (сейчас или по истории запросов) не удаляется — сервер ответит 409 (миграция 412).
+   */
+  async deleteKey(id: string): Promise<void> {
+    await apiClient.delete(`${BASE}/keys/${id}/purge`);
   },
 
   async getKeyTables(id: string): Promise<DataApiKeyTable[]> {

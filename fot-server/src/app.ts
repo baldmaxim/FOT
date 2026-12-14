@@ -199,7 +199,17 @@ app.use((_req, res) => {
 Sentry.setupExpressErrorHandler(app);
 
 // Error handler
-app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+app.use((err: Error, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  // Ошибка разбора тела (битый JSON, слишком большое тело): в объекте ошибки body-parser лежит всё тело запроса, а в нём
+  // бывают пароли (вход, проверка пароля для единого входа). Тело не печатаем, отвечаем 4xx, а не 500.
+  const bodyError = err as Error & { type?: unknown; status?: unknown };
+  if (typeof bodyError.type === 'string' && typeof bodyError.status === 'number'
+    && bodyError.status >= 400 && bodyError.status < 500) {
+    console.warn(`Request body rejected (${bodyError.type}): ${req.method} ${req.originalUrl.split('?')[0]}`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(bodyError.status).json({ success: false, error: 'Invalid request body' });
+    return;
+  }
   console.error('Unhandled error:', err);
   res.status(500).json({ success: false, error: 'Internal server error' });
 });

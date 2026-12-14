@@ -1,14 +1,16 @@
 openapi: 3.1.0
 
 info:
-  title: FOT — учётки портала для синхронизации с auth (этап 1)
-  version: 1.0.0
+  title: FOT — учётки портала для auth (синхронизация и проверка пароля)
+  version: 1.1.0
   description: |
-    Чтение учёток портала ФОТ сервисом auth (fot-sync). Только чтение, без паролей и хэшей.
-    Правила синхронизации и ответы на вопросы auth — docs/API_auth_portal_accounts.md.
+    Этап 1 — чтение учёток портала ФОТ сервисом auth (fot-sync), без паролей и хэшей. Этап 2 — проверка пароля
+    учётки при входе в Keycloak (`POST /portal-accounts/verify-password`); хэш из ФОТ не уходит.
+    Правила синхронизации, подключение в Keycloak и ответы на вопросы auth — docs/API_auth_portal_accounts.md.
 
-    Ключ: право `allow_portal_accounts_read` и обязательный список разрешённых IP. С другого адреса — 403
-    `IP_NOT_ALLOWED` на всех методах ключа. Все ответы этих методов — `Cache-Control: no-store`.
+    Ключ: право `allow_portal_accounts_read` (этап 1) или `allow_portal_password_verify` (этап 2) и обязательный
+    список разрешённых IP. С другого адреса — 403 `IP_NOT_ALLOWED` на всех методах ключа. Все ответы этих методов —
+    `Cache-Control: no-store`.
 
     `login_allowed` — разрешение по состоянию учётки, а не подтверждение личности.
 
@@ -72,6 +74,34 @@ paths:
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/Internal' }
         '503': { $ref: '#/components/responses/AuditUnavailable' }
+
+  /portal-accounts/verify-password:
+    post:
+      operationId: verifyPortalPassword
+      summary: Проверка пароля учётки ФОТ при входе в единый вход (этап 2)
+      description: |
+        Право ключа `allow_portal_password_verify`. `valid = true` — пароль совпадает с паролем ФОТ и учётке сейчас
+        разрешён вход (правило `login_allowed`). Причина отказа не сообщается; время ответа от неё не зависит.
+        10 неверных паролей одной учётки за 15 минут — 429 `TOO_MANY_ATTEMPTS` до конца окна. Лимит ключа — 120
+        проверок в минуту, отдельно от лимита синхронизации.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PasswordCheckRequest' }
+      responses:
+        '200':
+          description: Пароль проверен
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PasswordCheckResult' }
+        '400': { $ref: '#/components/responses/VerifyBadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/VerifyForbidden' }
+        '429': { $ref: '#/components/responses/VerifyTooManyRequests' }
+        '500': { $ref: '#/components/responses/Internal' }
 
 components:
   securitySchemes:
@@ -197,6 +227,33 @@ components:
         position_id: { type: [string, 'null'], format: uuid }
         position_name: { type: [string, 'null'] }
 
+    PasswordCheckRequest:
+      type: object
+      description: Лишние поля игнорируются
+      required: [id, password]
+      properties:
+        id: { type: string, format: uuid, description: 'id учётки ФОТ (этап 1)' }
+        password:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: |
+            Как ввёл сотрудник — без обрезки пробелов и смены регистра. Короче 6 символов вход ФОТ не принимает —
+            ответ `valid: false`
+
+    PasswordCheckResult:
+      type: object
+      additionalProperties: false
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: object
+          additionalProperties: false
+          required: [valid]
+          properties:
+            valid: { type: boolean, description: 'true — пароль верен и вход учётке разрешён' }
+
     Error:
       type: object
       required: [success, error]
@@ -229,6 +286,30 @@ components:
           schema: { $ref: '#/components/schemas/Error' }
     TooManyRequests:
       description: Больше лимита ключа в минуту
+      headers:
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    VerifyBadRequest:
+      description: '`INVALID_BODY` — нет id (uuid) или password (строка 1–1024); тело не JSON — 400 без code'
+      headers:
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    VerifyForbidden:
+      description: '`IP_NOT_ALLOWED`, `PORTAL_PASSWORD_VERIFY_FORBIDDEN` или `PORTAL_KEY_IPS_REQUIRED`'
+      headers:
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    VerifyTooManyRequests:
+      description: |
+        `TOO_MANY_ATTEMPTS` — перебор пароля этой учётки (Retry-After — до конца блокировки);
+        без code — больше 120 проверок в минуту по ключу
       headers:
         Cache-Control: { $ref: '#/components/headers/NoStore' }
         Retry-After: { $ref: '#/components/headers/RetryAfter' }

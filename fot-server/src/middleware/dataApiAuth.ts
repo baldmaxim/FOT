@@ -18,6 +18,8 @@ export interface DataApiKeyContext {
   allow_payroll_remainder_read: boolean;
   /** Чтение учёток портала для auth (GET /portal-accounts, миграция 410). */
   allow_portal_accounts_read: boolean;
+  /** Проверка пароля учётки для единого входа (POST /portal-accounts/verify-password, миграция 412). */
+  allow_portal_password_verify: boolean;
   /** Разрешённые IP ключа; null — без ограничения (миграция 410). */
   allowed_ips: string[] | null;
 }

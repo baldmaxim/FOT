@@ -5,6 +5,7 @@ import { useOverlayDismiss } from '../../hooks/useOverlayDismiss';
 import { DataApiPortalAccessFields } from '../../components/admin/DataApiPortalAccessFields';
 import {
   formatIps,
+  hasPortalRights,
   isPortalTotpRequired,
   isTotpCodeValid,
   parseIpsText,
@@ -76,10 +77,12 @@ const CreateKeyModal: FC<ICreateModalProps> = ({ onClose, onCreated }) => {
   const [rateLimit, setRateLimit] = useState(60);
   const [allowTimesheetAck, setAllowTimesheetAck] = useState(false);
   const [expiresAt, setExpiresAt] = useState('');
-  // Учётки портала для auth и разрешённые IP (миграция 410).
+  // Права на учётки портала (410 — учётки, 412 — проверка пароля) и разрешённые IP.
   const [allowPortal, setAllowPortal] = useState(false);
+  const [allowPasswordVerify, setAllowPasswordVerify] = useState(false);
   const [ipsText, setIpsText] = useState('');
   const [totpCode, setTotpCode] = useState('');
+  const portalRights = allowPortal || allowPasswordVerify;
 
   const mutation = useMutation({
     mutationFn: () => {
@@ -90,9 +93,10 @@ const CreateKeyModal: FC<ICreateModalProps> = ({ onClose, onCreated }) => {
         rate_limit_per_minute: rateLimit,
         allow_timesheet_ack: allowTimesheetAck,
         allow_portal_accounts_read: allowPortal,
+        allow_portal_password_verify: allowPasswordVerify,
         allowed_ips: ips.length > 0 ? ips : null,
         expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
-        ...(allowPortal ? { totp_code: totpCode.trim() } : {}),
+        ...(portalRights ? { totp_code: totpCode.trim() } : {}),
       });
     },
     onSuccess: result => {
@@ -112,11 +116,11 @@ const CreateKeyModal: FC<ICreateModalProps> = ({ onClose, onCreated }) => {
       toast.error('Лимит запросов в минуту должен быть не меньше 1');
       return;
     }
-    if (allowPortal && parseIpsText(ipsText).length === 0) {
-      toast.error('Ключу с доступом к учёткам портала нужен хотя бы один разрешённый IP');
+    if (portalRights && parseIpsText(ipsText).length === 0) {
+      toast.error('Ключу с правами на учётки портала нужен хотя бы один разрешённый IP');
       return;
     }
-    if (allowPortal && !isTotpCodeValid(totpCode)) {
+    if (portalRights && !isTotpCodeValid(totpCode)) {
       toast.error('Введите код 2FA — 6 цифр из приложения');
       return;
     }
@@ -174,9 +178,11 @@ const CreateKeyModal: FC<ICreateModalProps> = ({ onClose, onCreated }) => {
           <DataApiPortalAccessFields
             allowPortal={allowPortal}
             onAllowPortalChange={setAllowPortal}
+            allowPasswordVerify={allowPasswordVerify}
+            onAllowPasswordVerifyChange={setAllowPasswordVerify}
             ipsText={ipsText}
             onIpsTextChange={setIpsText}
-            needsTotp={allowPortal}
+            needsTotp={portalRights}
             totpCode={totpCode}
             onTotpCodeChange={setTotpCode}
           />
@@ -292,12 +298,15 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
   const [allowFss, setAllowFss] = useState(apiKey.allow_payroll_fss_import === true);
   // Чтение «Остатка к выплате» (миграция 390): 1С по нему платит премии — включают после сверки с 1С.
   const [allowRemainder, setAllowRemainder] = useState(apiKey.allow_payroll_remainder_read === true);
-  // Учётки портала для auth и разрешённые IP (миграция 410): ключ с правом меняется только с кодом 2FA.
+  // Права на учётки портала (410, 412) и разрешённые IP: ключ с правами меняется только с кодом 2FA.
   const keyHasPortal = apiKey.allow_portal_accounts_read === true;
+  const keyHasPasswordVerify = apiKey.allow_portal_password_verify === true;
   const [allowPortal, setAllowPortal] = useState(keyHasPortal);
+  const [allowPasswordVerify, setAllowPasswordVerify] = useState(keyHasPasswordVerify);
   const [ipsText, setIpsText] = useState(formatIps(apiKey.allowed_ips));
   const [totpCode, setTotpCode] = useState('');
-  const needsTotp = isPortalTotpRequired(keyHasPortal, allowPortal);
+  const portalRights = allowPortal || allowPasswordVerify;
+  const needsTotp = isPortalTotpRequired(hasPortalRights(apiKey), portalRights);
 
   const initialSelection = useMemo(() => {
     const map = new Map<string, Set<string>>();
@@ -372,10 +381,12 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
       // Право на учётки и адреса — первым: неверный код 2FA остановит сохранение до любых изменений.
       const ips = parseIpsText(ipsText);
       const portalChanged = allowPortal !== keyHasPortal;
+      const verifyChanged = allowPasswordVerify !== keyHasPasswordVerify;
       const ipsChanged = !sameIps(ips, apiKey.allowed_ips);
-      if (portalChanged || ipsChanged) {
+      if (portalChanged || verifyChanged || ipsChanged) {
         await dataApiService.updateKey(apiKey.id, {
           ...(portalChanged ? { allow_portal_accounts_read: allowPortal } : {}),
+          ...(verifyChanged ? { allow_portal_password_verify: allowPasswordVerify } : {}),
           ...(ipsChanged ? { allowed_ips: ips.length > 0 ? ips : null } : {}),
           ...withCode,
         });
@@ -410,8 +421,8 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
   });
 
   const handleSave = () => {
-    if (allowPortal && parseIpsText(ipsText).length === 0) {
-      toast.error('Ключу с доступом к учёткам портала нужен хотя бы один разрешённый IP');
+    if (portalRights && parseIpsText(ipsText).length === 0) {
+      toast.error('Ключу с правами на учётки портала нужен хотя бы один разрешённый IP');
       return;
     }
     if (needsTotp && !isTotpCodeValid(totpCode)) {
@@ -575,6 +586,8 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
                   <DataApiPortalAccessFields
                     allowPortal={allowPortal}
                     onAllowPortalChange={setAllowPortal}
+                    allowPasswordVerify={allowPasswordVerify}
+                    onAllowPasswordVerifyChange={setAllowPasswordVerify}
                     ipsText={ipsText}
                     onIpsTextChange={setIpsText}
                     needsTotp={needsTotp}
@@ -783,8 +796,8 @@ export const DataApiPage: FC = () => {
   });
 
   const deleteMutation = useMutation({
-    mutationFn: ({ id, totpCode }: { id: string; totpCode?: string }) => dataApiService.deleteKey(id, totpCode),
-    onSuccess: (_data, { id }) => {
+    mutationFn: (id: string) => dataApiService.deleteKey(id),
+    onSuccess: (_data, id) => {
       toast.success('Ключ удалён');
       // Убираем строку из кэша сразу: invalidateQueries сам по себе оставлял
       // удалённый ключ в таблице до ручного обновления страницы.
@@ -805,17 +818,7 @@ export const DataApiPage: FC = () => {
 
   const handleDelete = (key: DataApiKey) => {
     if (!confirm(`Удалить ключ «${key.name}» безвозвратно? Вместе с ним удалятся его доступы и лог запросов.`)) return;
-    if (key.allow_portal_accounts_read) {
-      // Ключ с доступом к учёткам портала удаляется только с кодом 2FA (миграция 410).
-      const code = prompt('Код 2FA — 6 цифр из приложения-аутентификатора') ?? '';
-      if (!isTotpCodeValid(code)) {
-        toast.error('Нужен код 2FA — 6 цифр');
-        return;
-      }
-      deleteMutation.mutate({ id: key.id, totpCode: code.trim() });
-      return;
-    }
-    deleteMutation.mutate({ id: key.id });
+    deleteMutation.mutate(key.id);
   };
 
   return (
@@ -881,6 +884,7 @@ export const DataApiPage: FC = () => {
                       {key.allow_payroll_fss_import && <span className={styles.tag}>ФСС</span>}
                       {key.allow_payroll_remainder_read && <span className={styles.tag}>Остаток</span>}
                       {key.allow_portal_accounts_read && <span className={styles.tag}>Учётки</span>}
+                      {key.allow_portal_password_verify && <span className={styles.tag}>Пароль</span>}
                       {(key.allowed_ips?.length ?? 0) > 0 && (
                         <span className={styles.tag} title={formatIps(key.allowed_ips)}>IP: {key.allowed_ips?.length}</span>
                       )}
@@ -909,7 +913,8 @@ export const DataApiPage: FC = () => {
                             Отозвать
                           </button>
                         )}
-                        {isInactive && (
+                        {/* Ключ с правами на учётки портала только отзывается: журнал его запросов должен остаться. */}
+                        {isInactive && !hasPortalRights(key) && (
                           <button
                             type="button"
                             className={`${styles.btn} ${styles.btnDanger}`}

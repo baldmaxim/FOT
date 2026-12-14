@@ -142,13 +142,12 @@ export function mapPortalAccountRow(row: IPortalAccountRow): IPortalAccount {
   };
 }
 
-/** Страница учёток: id > afterId, по возрастанию id, не больше limit; надгробие не отдаётся. */
-export async function listPortalAccounts(input: { afterId: string | null; limit: number }): Promise<IPortalAccountsPage> {
-  const limit = Math.min(Math.max(Math.trunc(input.limit), 1), PORTAL_ACCOUNTS_MAX_LIMIT);
-  const params: unknown[] = [TOMBSTONE_USER_ID, input.afterId, limit + 1];
-  const accessColumns = employmentAccessColumnsSql(params, await loadAutoInactiveDepartmentIds());
-  const rows = await query<IPortalAccountRow>(
-    `SELECT u.id::text AS id,
+/**
+ * Общий SELECT учётки: выдача этапа 1 и проверка пароля этапа 2 считают состояние входа одним запросом и одним правилом
+ * (mapPortalAccountRow). password_hash выбирается только для проверки пароля и наружу не уходит.
+ */
+function portalAccountSelectSql(accessColumns: string, withPasswordHash = false): string {
+  return `SELECT u.id::text AS id,
             u.email,
             (up.id IS NOT NULL) AS has_profile,
             up.full_name,
@@ -170,13 +169,23 @@ export async function listPortalAccounts(input: { afterId: string | null; limit:
             e.org_department_id::text AS employee_org_department_id,
             e.position_id::text AS position_id,
             p.name AS position_name,
-            now() AS as_of
+            now() AS as_of${withPasswordHash ? ',\n            u.password_hash' : ''}
        FROM app_auth.users u
        LEFT JOIN user_profiles up ON up.id = u.id
        LEFT JOIN system_roles sr ON sr.id = up.system_role_id
        LEFT JOIN employees e ON e.id = up.employee_id
        LEFT JOIN positions p ON p.id = e.position_id
        LEFT JOIN contractor_org_access coa ON coa.user_id = u.id
+`;
+}
+
+/** Страница учёток: id > afterId, по возрастанию id, не больше limit; надгробие не отдаётся. */
+export async function listPortalAccounts(input: { afterId: string | null; limit: number }): Promise<IPortalAccountsPage> {
+  const limit = Math.min(Math.max(Math.trunc(input.limit), 1), PORTAL_ACCOUNTS_MAX_LIMIT);
+  const params: unknown[] = [TOMBSTONE_USER_ID, input.afterId, limit + 1];
+  const accessColumns = employmentAccessColumnsSql(params, await loadAutoInactiveDepartmentIds());
+  const rows = await query<IPortalAccountRow>(
+    `${portalAccountSelectSql(accessColumns)}
       WHERE u.id <> $1::uuid
         AND ($2::uuid IS NULL OR u.id > $2::uuid)
       ORDER BY u.id
@@ -190,6 +199,26 @@ export async function listPortalAccounts(input: { afterId: string | null; limit:
     next_after_id: rows.length > limit ? page[page.length - 1].id : null,
     as_of: asOf,
   };
+}
+
+export interface IPortalAccountCredentials {
+  account: IPortalAccount;
+  /** Только для bcrypt.compare в portal-password-verify.service.ts — никуда не отдаётся и не логируется. */
+  passwordHash: string | null;
+}
+
+/** Учётка с хэшем пароля для проверки пароля (этап 2); надгробие и несуществующая — null. */
+export async function loadPortalAccountForPasswordCheck(id: string): Promise<IPortalAccountCredentials | null> {
+  const params: unknown[] = [TOMBSTONE_USER_ID, id];
+  const accessColumns = employmentAccessColumnsSql(params, await loadAutoInactiveDepartmentIds());
+  const row = await queryOne<IPortalAccountRow & { password_hash: string | null }>(
+    `${portalAccountSelectSql(accessColumns, true)}
+      WHERE u.id <> $1::uuid
+        AND u.id = $2::uuid`,
+    params,
+  );
+  if (!row) return null;
+  return { account: mapPortalAccountRow(row), passwordHash: row.password_hash };
 }
 
 /** Все id учёток (кроме надгробия) одним запросом — согласованный снимок для сверки исчезнувших учёток. */
