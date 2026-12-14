@@ -1,3 +1,4 @@
+import type { IRegistryRowTone } from '../components/ui/registry/RegistryTable';
 import type {
   IDeductionFile,
   IPlannedDeduction,
@@ -6,6 +7,7 @@ import type {
 } from '../services/staffDeductionService';
 import { distributionExportColumns } from './deductionDistribution';
 import { deletedExportColumn } from './deletedDocument';
+import { formatDate } from './formatMoney';
 import { moscowTodayIso, shiftMonth } from './moscowDate';
 import { formatPayrollMoney } from './payrollFormat';
 import { staffDeductionColumns, staffDeductionKindLabel } from './staffDeductionTable';
@@ -83,6 +85,9 @@ export interface IDeductionMonthRow {
   full_name: string;
   department: string | null;
   position: string | null;
+  /** Статус и дата увольнения сотрудника (старый сервер — null): уволенный подсвечен, галочки «Уволенные». */
+  employment_status: string | null;
+  dismissal_date: string | null;
   kind_name: string;
   subkind_name: string | null;
   /** YYYY-MM. */
@@ -102,6 +107,21 @@ export interface IDeductionMonthRow {
   staff?: IStaffDeduction;
   planned?: IPlannedDeductionMonth;
 }
+
+/** Уволен ли сотрудник строки удержания (статус карточки) — галочки «Уволенные» в фильтре «ФИО». */
+export const isDismissedDeductionRow = (row: { employment_status?: string | null }): boolean =>
+  row.employment_status === 'fired';
+
+/**
+ * Подсветка уволенного, как в «Проживании»: подсказка «Уволен дд.мм.гггг»; работающий — null. «Отдел» у него —
+ * бригада, из которой уволен (сервер), поэтому фильтр по бригаде строку не прячет.
+ */
+export const deductionDismissedTone = (
+  row: { employment_status?: string | null; dismissal_date?: string | null },
+): IRegistryRowTone | null => {
+  if (!isDismissedDeductionRow(row)) return null;
+  return { tone: 'dismissed', hint: row.dismissal_date ? `Уволен ${formatDate(row.dismissal_date)}` : 'Уволен' };
+};
 
 export const DEDUCTION_SOURCE_LABELS: Record<DeductionMonthSource, string> = {
   staff: 'Разовое',
@@ -123,6 +143,8 @@ export const buildDeductionMonthRows = <Staff extends IStaffDeduction>(
     full_name: row.full_name,
     department: row.department,
     position: row.position,
+    employment_status: row.employment_status ?? null,
+    dismissal_date: row.dismissal_date ?? null,
     kind_name: row.kind_name,
     subkind_name: row.subkind_name,
     month: row.month,

@@ -44,6 +44,8 @@ const STAFF_DEDUCTIONS_API: IDeductionRegistryApi<IStaffDeduction> = {
   exportPlanned: staffDeductionService.exportPlannedTable,
   // «Питание на участок» (миграция 404): сумма участка по дням табеля — только у кадров.
   distribution: deductionDistributionService,
+  // Список кадров отдаёт и уволенных (под бригадой, из которой уволен) — галочки «Уволенные» в фильтре «ФИО».
+  listsDismissed: true,
 };
 
 /**

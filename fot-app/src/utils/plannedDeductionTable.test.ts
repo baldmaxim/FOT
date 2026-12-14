@@ -7,6 +7,8 @@ import {
   buildDeductionMonthRows,
   buildPlannedDeductionExport,
   DEDUCTION_MONTH_COLUMNS,
+  deductionDismissedTone,
+  isDismissedDeductionRow,
   PLANNED_DEDUCTION_COLUMNS,
   plannedDeductionPeriodLabel,
   plannedDeductionRemoval,
@@ -157,5 +159,27 @@ describe('период и «Убрать»', () => {
       .toBe('Убрать плановое удержание с 11.2026: Каримов Акмал, Займ, с 09.2026? По 10.2026 удержание останется.');
     expect(plannedDeductionRemovalQuestion({ ...row, month_from: '2026-11' }, '2026-11-10'))
       .toBe('Удалить плановое удержание: Каримов Акмал, Займ, с 11.2026?');
+  });
+});
+
+describe('уволенный в «Удержаниях»', () => {
+  it('статус и дата увольнения переходят в строку месяца; старый сервер — null', () => {
+    const fired = { ...staff(1, 1142, 'Мирзаев Азимбек', '2026-11', '2259.00'),
+      department: 'бр.Менгбоев Г.И.', employment_status: 'fired', dismissal_date: '2026-11-13' };
+    const rows = buildDeductionMonthRows([fired, staff(2, 7, 'Каримов Акмал', '2026-11')], [], () => true)!;
+    expect(rows.map(row => [row.full_name, row.department, row.employment_status, row.dismissal_date])).toEqual([
+      ['Каримов Акмал', 'ЛИНИЯ', null, null],
+      ['Мирзаев Азимбек', 'бр.Менгбоев Г.И.', 'fired', '2026-11-13'],
+    ]);
+    expect(rows.map(isDismissedDeductionRow)).toEqual([false, true]);
+  });
+
+  it('подсветка: «Уволен дд.мм.гггг», без даты — «Уволен»; работающий и статус не прислан — нет', () => {
+    expect(deductionDismissedTone({ employment_status: 'fired', dismissal_date: '2026-11-13' }))
+      .toEqual({ tone: 'dismissed', hint: 'Уволен 13.11.2026' });
+    expect(deductionDismissedTone({ employment_status: 'fired', dismissal_date: null }))
+      .toEqual({ tone: 'dismissed', hint: 'Уволен' });
+    expect(deductionDismissedTone({ employment_status: 'active', dismissal_date: '2026-12-20' })).toBeNull();
+    expect(deductionDismissedTone({})).toBeNull();
   });
 });

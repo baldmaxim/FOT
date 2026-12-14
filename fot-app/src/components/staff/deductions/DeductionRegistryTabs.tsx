@@ -33,6 +33,8 @@ import {
   buildDeductionMonthRows,
   buildPlannedDeductionExport,
   DEDUCTION_MONTH_COLUMNS,
+  deductionDismissedTone,
+  isDismissedDeductionRow,
   PLANNED_DEDUCTION_COLUMNS,
   plannedDeductionRemovalQuestion,
   type IDeductionMonthRow,
@@ -84,6 +86,11 @@ export interface IDeductionRegistryApi<Staff extends IStaffDeduction> {
    * только для чтения.
    */
   distribution?: IDeductionDistributionApi;
+  /**
+   * Список раздела отдаёт и уволенных (кадры): в фильтре «ФИО» галочки «Уволенные» / «Только уволенные». В «Зарплате»
+   * «штат» — только работающие, галочек нет.
+   */
+  listsDismissed?: boolean;
 }
 
 interface IDeductionRegistryTabsProps<Staff extends IStaffDeduction> {
@@ -114,6 +121,8 @@ const monthRowKey = (row: IDeductionMonthRow): string => row.key;
 const plannedRowKey = (row: IPlannedDeduction): string => `planned:${row.id}`;
 const canEditMonthRow = (row: IDeductionMonthRow): boolean => row.can_edit;
 const canEditPlannedRow = (row: IPlannedDeduction): boolean => row.can_edit;
+/** Удалённая строка — зачёркнута (важнее); иначе уволенный — подсвечен с «Уволен дд.мм.гггг». */
+const deductionRowTone = (row: IDeductionMonthRow | IPlannedDeduction) => deletedRowTone(row) ?? deductionDismissedTone(row);
 /** «Копировать» — у разового и планового, и у удалённых; строку участка (миграция 404) — нет: её создаёт документ. */
 const canCopyMonthRow = (row: IDeductionMonthRow): boolean => (
   row.planned !== undefined || (row.staff !== undefined && !isDistributionRow(row.staff))
@@ -358,7 +367,8 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
           busyKey={busyKey}
           groupRows={EMPLOYEE_ROW_GROUP}
           isDeleted={isDeletedDocument}
-          rowTone={deletedRowTone}
+          isDismissed={api.listsDismissed ? isDismissedDeductionRow : undefined}
+          rowTone={deductionRowTone}
           cellRenderers={monthCellRenderers}
           raisedFilters={raised}
           onFilterOpenChange={setFilterOpen}
@@ -389,7 +399,8 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
           canEditRow={canEditPlannedRow}
           busyKey={busyKey}
           isDeleted={isDeletedDocument}
-          rowTone={deletedRowTone}
+          isDismissed={api.listsDismissed ? isDismissedDeductionRow : undefined}
+          rowTone={deductionRowTone}
           cellRenderers={plannedCellRenderers}
           raisedFilters={raised}
           onFilterOpenChange={setFilterOpen}

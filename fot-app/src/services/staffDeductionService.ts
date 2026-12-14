@@ -32,8 +32,13 @@ export interface IStaffDeduction {
   id: number;
   employee_id: number;
   full_name: string;
+  /** Отдел карточки; у уволенного — тот, из которого уволен (бригада), а не «Уволенные». */
   department: string | null;
   position: string | null;
+  /** Статус сотрудника: 'fired' — уволен (строка подсвечена «Уволен дд.мм.гггг»); старый сервер не присылает. */
+  employment_status?: string;
+  /** Дата увольнения YYYY-MM-DD; не уволен — null. */
+  dismissal_date?: string | null;
   kind_id: number;
   kind_name: string;
   /** Без подвида — null. */
@@ -106,8 +111,13 @@ export interface IPlannedDeduction {
   id: number;
   employee_id: number;
   full_name: string;
+  /** Отдел карточки; у уволенного — тот, из которого уволен, а не «Уволенные». */
   department: string | null;
   position: string | null;
+  /** Статус сотрудника: 'fired' — уволен (строка подсвечена «Уволен дд.мм.гггг»); старый сервер не присылает. */
+  employment_status?: string;
+  /** Дата увольнения YYYY-MM-DD; не уволен — null. */
+  dismissal_date?: string | null;
   kind_id: number;
   kind_name: string;
   subkind_id: number | null;
