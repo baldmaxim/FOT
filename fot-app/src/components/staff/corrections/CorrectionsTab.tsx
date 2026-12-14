@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, Download } from 'lucide-react';
 
 import { useAuth } from '../../../contexts/AuthContext';
 import { useIsMobile } from '../../../hooks/useIsMobile';
+import { useSharedFioSearch } from '../../../hooks/useSharedFioSearch';
 import { useSnapshotExport } from '../../../hooks/useSnapshotExport';
 import {
   STAFF_CORRECTIONS_KEY,
@@ -45,7 +46,7 @@ export const CorrectionsTab: FC = () => {
   const compact = useIsMobile(768);
   const [currentMonth] = useState(moscowCurrentMonth);
   const [month, setMonth] = useState(currentMonth);
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useSharedFioSearch();
   // Ручной выбор: автовыбор (поиск, отдел исчез) его не меняет и не сбрасывается при загрузке или смене месяца.
   const [manualBranchId, setManualBranchId] = useState<string | null>(() => readStoredBranch(BRANCH_STORAGE_KEY));
 

@@ -18,6 +18,7 @@ import type {
 } from '../types/schedule';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
+import { useSharedFioSearch } from '../hooks/useSharedFioSearch';
 import { useStaffData } from '../hooks/useStaffData';
 import { useStaffScreenTree } from '../hooks/useStructure';
 import { useManagedDepartments } from '../hooks/useManagedDepartments';
@@ -1537,7 +1538,9 @@ export const StaffControlPage: FC = () => {
   const navigate = useNavigate();
   const [urlParams, setUrlParams] = useSearchParams();
   const isMobile = useIsMobile(768);
-  const [search, setSearch] = useState(() => urlParams.get('q') || '');
+  // Поиск по ФИО — общий с «Зарплатой» и «Согласованиями» (useSharedFioSearch); в адресе его нет: старая запись истории
+  // с ?q= вернула бы поиск, стёртый в другом разделе или прежней учёткой.
+  const [search, setSearch] = useSharedFioSearch();
   const [deptId, setDeptId] = useState(() => urlParams.get('dept') || '');
   const [scheduleFilter, setScheduleFilter] = useState(() => urlParams.get('schedule') || '');
   // Раздел: явный валидный из URL сохраняется; иначе null — дефолт по скоупу ниже.
@@ -1875,7 +1878,6 @@ export const StaffControlPage: FC = () => {
   useEffect(() => {
     const p = new URLSearchParams();
     if (deptId) p.set('dept', deptId);
-    if (debouncedSearch) p.set('q', debouncedSearch);
     if (scheduleFilter) p.set('schedule', scheduleFilter);
     if (sectionChoice) p.set('section', sectionChoice);
     if (statusFilter !== 'active') p.set('status', statusFilter);
@@ -1887,7 +1889,7 @@ export const StaffControlPage: FC = () => {
     if (columnFiltersKey) p.set('cf', columnFiltersKey);
     if (category) p.set('category', category);
     setUrlParams(p, { replace: true });
-  }, [deptId, debouncedSearch, scheduleFilter, sectionChoice, statusFilter, sortKey, sortDir, period, columnFiltersKey, category, setUrlParams]);
+  }, [deptId, scheduleFilter, sectionChoice, statusFilter, sortKey, sortDir, period, columnFiltersKey, category, setUrlParams]);
 
   // history panel
   const [panelEmp, setPanelEmp] = useState<Employee | null>(null);
@@ -2088,7 +2090,7 @@ export const StaffControlPage: FC = () => {
 
   const handleSearchChange = useCallback((value: string) => {
     setSearch(value);
-  }, []);
+  }, [setSearch]);
 
   const handleDeptChange = useCallback((value: string) => {
     setDeptId(value);

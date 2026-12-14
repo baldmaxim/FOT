@@ -3,8 +3,10 @@ import { describe, expect, it } from 'vitest';
 import {
   clearSessionStates,
   parseOneOf,
+  parseString,
   readSessionState,
   sessionStateKey,
+  SHARED_FIO_SEARCH_KEY,
   writeSessionState,
 } from './sessionState';
 
@@ -53,5 +55,18 @@ describe('состояние экрана в sessionStorage', () => {
     storage.setItem('2fa_verified', 'true');
     clearSessionStates(storage);
     expect([...Array(storage.length).keys()].map(index => storage.key(index))).toEqual(['2fa_verified']);
+  });
+
+  it('общий поиск ФИО — свой у учётки, при выходе стирается; похожие ключи не трогает', () => {
+    const storage = memoryStorage();
+    writeSessionState(storage, sessionStateKey(SHARED_FIO_SEARCH_KEY, 'u1'), 'Гладкая');
+    expect(readSessionState(storage, sessionStateKey(SHARED_FIO_SEARCH_KEY, 'u1'), parseString)).toBe('Гладкая');
+    expect(readSessionState(storage, sessionStateKey(SHARED_FIO_SEARCH_KEY, 'u2'), parseString)).toBeNull();
+    // Стёртый поиск хранится пустой строкой — это значение, а не «нет сохранённого».
+    writeSessionState(storage, sessionStateKey(SHARED_FIO_SEARCH_KEY, 'u2'), '');
+    expect(readSessionState(storage, sessionStateKey(SHARED_FIO_SEARCH_KEY, 'u2'), parseString)).toBe('');
+    storage.setItem('fio-search-legacy', '"x"');
+    clearSessionStates(storage);
+    expect([...Array(storage.length).keys()].map(index => storage.key(index))).toEqual(['fio-search-legacy']);
   });
 });

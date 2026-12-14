@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { useAuth } from '../../contexts/AuthContext';
+import { useSharedFioSearch } from '../../hooks/useSharedFioSearch';
 import { payrollService, type IPayrollTermsRow } from '../../services/payrollService';
 import { moscowTodayIso } from '../../utils/moscowDate';
 import {
@@ -69,8 +70,9 @@ export const PaymentsTab: FC = () => {
   // как на сервере. Дата браузера в другом поясе давала бы соседний день. Ею же карточка
   // предзаполняет «Действует с».
   const [date] = useState(moscowTodayIso);
-  // Поиск по ФИО — один на «Условия оплаты» и «Расчёты».
-  const [search, setSearch] = useState(restore?.search ?? '');
+  // Поиск по ФИО — один на «Условия оплаты» и «Расчёты», общий с Кадрами и «Согласованиями» (useSharedFioSearch).
+  // На возврате берётся оттуда же, а не из записи истории: стёртый в другом разделе поиск не возвращается.
+  const [search, setSearch] = useSharedFioSearch();
   // Отдел или бригада — тоже один на оба списка.
   const [departmentId, setDepartmentId] = useState(restore?.departmentId ?? '');
   // Сотрудник вкладки «Подробно» — строка списка на момент клика.

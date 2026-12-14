@@ -36,6 +36,7 @@ import { DepartmentTreeSelect } from '../../components/staff/DepartmentTreeSelec
 import { useStructureTree } from '../../hooks/useStructure';
 import { collectDescendantIds } from '../../utils/departmentUtils';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
+import { useSharedFioSearch } from '../../hooks/useSharedFioSearch';
 import { matchApprovalEmployees, normalizeFio } from '../../utils/approvalEmployeeSearch';
 import { createFioMatcher, withFioFallback } from '../../utils/fioSearch';
 import { useAuth } from '../../contexts/AuthContext';
@@ -101,7 +102,8 @@ const CorrectionsTab: FC<ICorrectionsTabProps> = ({ period }) => {
     month: string;
   } | null>(null);
   const [deptId, setDeptId] = useState('');
-  const [nameQuery, setNameQuery] = useState('');
+  // Поиск по ФИО — общий с Кадрами и «Зарплатой» (useSharedFioSearch).
+  const [nameQuery, setNameQuery] = useSharedFioSearch();
   const debouncedName = useDebouncedValue(nameQuery, 200);
 
   const structureTree = useStructureTree();
@@ -886,7 +888,8 @@ const TimesheetsTab: FC<ITimesheetsTabProps> = ({ period }) => {
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [commentModal, setCommentModal] = useState<{ row: IApprovalReviewItem; mode: 'rework' | 'return' } | null>(null);
   const [deptId, setDeptId] = useState('');
-  const [nameQuery, setNameQuery] = useState('');
+  // Поиск по ФИО — общий с Кадрами и «Зарплатой» (useSharedFioSearch).
+  const [nameQuery, setNameQuery] = useSharedFioSearch();
   const debouncedName = useDebouncedValue(nameQuery, 200);
   const searchActive = normalizeFio(debouncedName) !== '';
 

@@ -75,8 +75,11 @@ export const navGroups: INavGroup[] = [
     area: 'admin',
     items: [
       { id: 'staff-control', path: '/staff-control', label: 'Управление кадрами', icon: UsersIcon, requiredPage: ['/staff-control', '/staff-control/hiring', '/staff-control/onboarding', '/staff-control/weekends', '/staff-control/corrections', '/staff-control/dormitory', '/staff-control/deductions'] },
-      { id: 'timesheet', path: '/timesheet', label: 'Табель', icon: CalendarIcon, requiredPage: '/timesheet' },
+      // Раздел «Зарплата». Доступ — только по списку payroll_section_access (миграция 310), и у
+      // администратора тоже: canViewPage смотрит эти ключи в page_access (utils/pageAccess).
+      { id: 'salary', path: '/salary', label: 'Зарплата', icon: DollarIcon, requiredPage: ['/salary/payments', '/salary/terms', '/salary/sick-leaves', '/salary/vacations', '/salary/deductions'] },
       { id: 'approvals', path: '/approvals', label: 'Согласования', icon: CalendarIcon, requiredPage: '/timesheet-hr' },
+      { id: 'timesheet', path: '/timesheet', label: 'Табель', icon: CalendarIcon, requiredPage: '/timesheet' },
       { id: 'timesheet-hr', path: '/timesheet-hr', label: 'Табели HR', icon: CalendarIcon, requiredPage: '/timesheet-hr' },
       // Массив = ЛЮБОЙ из ключей: экономист попадает в «Аналитику» только ради
       // вкладки «KPI объектов», доступа к дисциплине у него нет.
@@ -88,9 +91,6 @@ export const navGroups: INavGroup[] = [
     area: 'admin',
     items: [
       { id: 'payroll-hub', path: '/admin/schedules', label: 'Графики работы', icon: ClockIcon, requiredPage: ['/admin/schedules', '/admin/schedules/templates'] },
-      // Раздел «Зарплата». Доступ — только по списку payroll_section_access (миграция 310), и у
-      // администратора тоже: canViewPage смотрит эти ключи в page_access (utils/pageAccess).
-      { id: 'salary', path: '/salary', label: 'Зарплата', icon: DollarIcon, requiredPage: ['/salary/payments', '/salary/terms', '/salary/sick-leaves', '/salary/vacations', '/salary/deductions'] },
       { id: 'patent-receipts', path: '/admin/patent-receipts', label: 'Чеки за патент', icon: FileTextIcon, requiredPage: '/admin/patent-receipts' },
       { id: 'timesheet-transfers', path: '/admin/timesheet-transfers', label: 'Переводы и исключения', icon: CalendarIcon, requiredPage: '/admin/timesheet-transfers' },
       { id: 'skud-hub', path: '/skud-settings', label: 'СКУД', icon: DatabaseIcon, requiredPage: ['/skud-settings', '/skud-settings/directory'] },

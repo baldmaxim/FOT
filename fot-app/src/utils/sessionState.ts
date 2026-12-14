@@ -3,8 +3,14 @@
  * sessionStorage, под ключом пользователя: следующая учётка в той же вкладке чужого не получит, при выходе — стирается.
  */
 
+/**
+ * «Поиск по ФИО», общий для «Управления кадрами» («Текущие сотрудники», «Выходные», «Корректировки»), «Зарплаты»
+ * («Условия оплаты», «Расчёты») и «Согласований» («Выходные дни», «Табели»): стёрли в одном — пусто во всех.
+ */
+export const SHARED_FIO_SEARCH_KEY = 'fio-search';
+
 /** Префиксы ключей, которые стираются при выходе. */
-export const SESSION_STATE_PREFIXES: ReadonlyArray<string> = ['housing.', 'registry-view:'];
+export const SESSION_STATE_PREFIXES: ReadonlyArray<string> = ['housing.', 'registry-view:', `${SHARED_FIO_SEARCH_KEY}:`];
 
 /** Ключ хранилища: «<ключ>:<id пользователя>»; без пользователя — не храним. */
 export const sessionStateKey = (key: string | null, userId: string | null | undefined): string | null => (
