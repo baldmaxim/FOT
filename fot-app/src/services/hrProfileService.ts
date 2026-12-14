@@ -110,7 +110,7 @@ export const hrProfileService = {
     const form = new FormData();
     form.append('file', file);
     form.append('type', type);
-    return (await apiClient.post<ApiResponse<IHrDocument>>(`/hr-profiles/${employeeId}/documents`, form, { timeoutMs: 120_000 })).data;
+    return (await apiClient.post<ApiResponse<IHrDocument>>(`/hr-profiles/${employeeId}/documents`, form, { timeoutMs: 300_000 })).data;
   },
 
   async deleteDocument(documentId: number): Promise<void> {
@@ -188,7 +188,7 @@ export const hrProfileService = {
     form.append('file', file);
     form.append('type', type);
     if (passportType) form.append('passport_type', passportType);
-    return (await apiClient.post<ApiResponse<IHrDocument>>(`/hr-profiles/drafts/${draftId}/documents`, form, { timeoutMs: 120_000 })).data;
+    return (await apiClient.post<ApiResponse<IHrDocument>>(`/hr-profiles/drafts/${draftId}/documents`, form, { timeoutMs: 300_000 })).data;
   },
   /** Сотрудник создан существующим POST /api/employees — фиксируем до прикрепления. */
   async markDraftEmployeeCreated(draftId: string, employeeId: number): Promise<void> {

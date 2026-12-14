@@ -5,9 +5,9 @@
  * должна быть подтверждена). Staging — только is_admin.
  */
 import { Router } from 'express';
-import multer from 'multer';
 import type { NextFunction, Request, Response } from 'express';
 import { authenticate, require2FA, requireAdmin, requireAnyPageAccess, requirePageAccess } from '../middleware/auth.js';
+import { acceptHrDocumentFile } from '../middleware/hrDocumentUpload.js';
 
 // Персональные данные — никакого кэширования ни в браузере, ни в прокси.
 const noStore = (_req: Request, res: Response, next: NextFunction): void => {
@@ -18,11 +18,9 @@ import { hrProfilesController } from '../controllers/hr-profiles.controller.js';
 import { hrDocumentsController } from '../controllers/hr-documents.controller.js';
 import { hrDraftsController } from '../controllers/hr-drafts.controller.js';
 import { hrStagingController } from '../controllers/hr-staging.controller.js';
-import { HR_FILE_MAX_BYTES } from '../services/hr-documents.service.js';
 import { requireHrEnabled } from '../services/hr-feature-flag.service.js';
 
 const router = Router();
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: HR_FILE_MAX_BYTES, files: 1 } });
 
 const view = requirePageAccess('/staff-control/hr-profiles', 'view');
 const edit = [requirePageAccess('/staff-control/hr-profiles', 'edit'), require2FA] as const;
@@ -56,7 +54,7 @@ router.post('/drafts', ...edit, hrDraftsController.create);
 router.get('/drafts', ...edit, hrDraftsController.listMine);
 router.get('/drafts/:draftId', ...edit, hrDraftsController.get);
 router.patch('/drafts/:draftId', ...edit, hrDraftsController.patch);
-router.post('/drafts/:draftId/documents', ...edit, upload.single('file'), hrDocumentsController.uploadForDraft);
+router.post('/drafts/:draftId/documents', ...edit, acceptHrDocumentFile, hrDocumentsController.uploadForDraft);
 router.get('/drafts/:draftId/documents', ...edit, hrDocumentsController.listForDraft);
 router.post('/drafts/:draftId/attach', ...edit, hrDraftsController.attach);
 router.post('/drafts/:draftId/mark-created', ...edit, hrDraftsController.markCreated);
@@ -82,7 +80,7 @@ router.post('/:employeeId', ...editOrDocuments, hrProfilesController.create);
 router.put('/:employeeId', ...edit, hrProfilesController.update);
 router.get('/:employeeId/history', view, hrProfilesController.history);
 router.get('/:employeeId/documents', view, hrDocumentsController.listForEmployee);
-router.post('/:employeeId/documents', ...editOrDocuments, upload.single('file'), hrDocumentsController.uploadForEmployee);
+router.post('/:employeeId/documents', ...editOrDocuments, acceptHrDocumentFile, hrDocumentsController.uploadForEmployee);
 router.get('/:employeeId/ocr-conflicts', view, hrProfilesController.conflicts);
 router.patch('/:employeeId/zup', ...edit, hrProfilesController.zupToggle);
 

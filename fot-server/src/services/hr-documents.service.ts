@@ -17,7 +17,8 @@ import { recordHistory, type IHrActor } from './hr-profile.service.js';
 import { enqueueHrOcr } from './hr-ocr/worker.js';
 import type { IOcrNormalized } from './hr-ocr/normalize.js';
 
-export const HR_FILE_MAX_BYTES = 10 * 1024 * 1024;
+/** Предел скана «Реквизитов» (все слоты, карточка и мастер) — как у служебок. */
+export const HR_FILE_MAX_BYTES = 25 * 1024 * 1024;
 const ALLOWED_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']);
 /** Что модель умеет читать: HEIC на загрузке уже сконвертирован в JPEG. */
 export const RECOGNIZABLE_MIME: ReadonlySet<string> = ALLOWED_MIME;
@@ -144,7 +145,7 @@ export interface IUploadInput {
   /**
    * Предел размера для этой загрузки. Нужен переносу из PassDesk: там 31 скан
    * крупнее 10 МБ (военные билеты, многостраничные «иные»), и обычный лимит их
-   * отбрасывал. Ручная загрузка через UI его не передаёт и остаётся на 10 МБ.
+   * отбрасывал. Ручная загрузка через UI его не передаёт и остаётся на HR_FILE_MAX_BYTES.
    */
   maxBytes?: number;
   /** Дополнительно разрешённые типы для этой загрузки (перенос: офисные файлы). */
