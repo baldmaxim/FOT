@@ -22,6 +22,7 @@
 import type { PoolClient } from 'pg';
 
 import { query, withTransaction } from '../../config/postgres.js';
+import { effectiveDepartmentSql } from '../employees-export.service.js';
 import { hasPgCode, PG_FOREIGN_KEY_VIOLATION, pgConstraintName } from './payroll-pg-errors.js';
 import { plannedDeductionMonthsSql } from './payroll-month-deductions.sql.js';
 import { payrollContractorDeptsCte, payrollStaffWhereSql } from './payroll-registry-scope.service.js';
@@ -42,8 +43,13 @@ export interface IPlannedDeduction {
   id: number;
   employee_id: number;
   full_name: string;
+  /** Отдел карточки; у уволенного — отдел, из которого уволен (не «Уволенные»). */
   department: string | null;
   position: string | null;
+  /** Статус сотрудника: 'active' | 'fired' — пометка «Уволен» в реестре. */
+  employment_status: string;
+  /** Дата увольнения YYYY-MM-DD; не уволен — null. */
+  dismissal_date: string | null;
   kind_id: number;
   kind_name: string;
   subkind_id: number | null;
@@ -143,6 +149,7 @@ const refMissing = (err: unknown): PlannedDeductionRefMissing | null => {
 
 const SELECT_COLUMNS = `
   p.id, p.employee_id, e.full_name, d.name AS department, ps.name AS position,
+  e.employment_status, to_char(e.dismissal_date, 'YYYY-MM-DD') AS dismissal_date,
   p.kind_id, k.name AS kind_name, p.subkind_id, sk.name AS subkind_name,
   p.amount::text AS amount,
   to_char(p.month_from, 'YYYY-MM') AS month_from,
@@ -157,7 +164,7 @@ const SELECT_JOINS = `
     JOIN employees e ON e.id = p.employee_id
     JOIN payroll_deduction_kinds k ON k.id = p.kind_id
     LEFT JOIN payroll_deduction_subkinds sk ON sk.id = p.subkind_id
-    LEFT JOIN org_departments d ON d.id = e.org_department_id
+    LEFT JOIN org_departments d ON d.id = ${effectiveDepartmentSql('e')}
     LEFT JOIN positions ps ON ps.id = e.position_id`;
 
 /** Условие охвата для сотрудника e и параметры с номера firstParam; CTE — для «штата зарплаты». */

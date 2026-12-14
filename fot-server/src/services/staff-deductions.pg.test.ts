@@ -93,7 +93,7 @@ describe.skipIf(!PG_URL)('«Удержания» кадров на PostgreSQL', 
         payroll_planned_deduction_changes, payroll_planned_deductions,
         staff_deductions, payroll_employee_deductions, payroll_deduction_subkinds,
         payroll_deduction_kinds, payroll_compensation_terms, employee_dormitory_stays, role_page_access, access_pages,
-        user_profiles, employees, positions, org_departments, skud_objects CASCADE;
+        user_profiles, employee_dismissal_events, employees, positions, org_departments, skud_objects CASCADE;
       DROP FUNCTION IF EXISTS public.get_descendant_department_ids(uuid[]);
       CREATE TABLE org_departments (id uuid PRIMARY KEY, name text, parent_id uuid);
       CREATE TABLE positions (id uuid PRIMARY KEY, name text);
@@ -109,7 +109,13 @@ describe.skipIf(!PG_URL)('«Удержания» кадров на PostgreSQL', 
         org_department_id uuid REFERENCES org_departments(id),
         position_id uuid REFERENCES positions(id),
         employment_status text NOT NULL DEFAULT 'active',
-        is_archived boolean NOT NULL DEFAULT false
+        is_archived boolean NOT NULL DEFAULT false,
+        dismissal_date date
+      );
+      -- Отдел уволенного — из события увольнения (effectiveDepartmentSql), столбцы — как на проде.
+      CREATE TABLE employee_dismissal_events (
+        id serial PRIMARY KEY, employee_id integer NOT NULL, from_department_id uuid, dismissal_date date,
+        cancelled boolean, created_at timestamptz NOT NULL DEFAULT now()
       );
       -- 357 (плановые удержания): автор записи истории.
       CREATE TABLE user_profiles (id uuid PRIMARY KEY, full_name text);
@@ -276,7 +282,7 @@ describe.skipIf(!PG_URL)('«Удержания» кадров на PostgreSQL', 
     const first = await addDeduction(1, { kind_id: garbage, subkind_id: null, month: '2026-10', amount: 5000 });
     expect(first).toEqual({
       id: expect.any(Number), employee_id: 1, full_name: 'Каримов Акмал', department: 'бр.Менгбоев Г.И.',
-      position: 'Монтажник', kind_id: garbage, kind_name: 'Штраф за мусор', subkind_id: null, subkind_name: null,
+      position: 'Монтажник', employment_status: 'active', dismissal_date: null, kind_id: garbage, kind_name: 'Штраф за мусор', subkind_id: null, subkind_name: null,
       month: '2026-10', amount: '5000.00', ...NO_VIOLATION, deleted_at: null, deleted_by_name: null,
       comment: null, files: [],
       // 404: не строка «Питания на участок» — полей документа нет.
@@ -404,6 +410,38 @@ describe.skipIf(!PG_URL)('«Удержания» кадров на PostgreSQL', 
     expect(people(await listPayrollDeductions({ ...scope, departmentIds: [D1], period: { monthStarts: ['2026-10-01'] } })))
       .toEqual(['Борисов Антон 2026-10', 'Каримов Акмал 2026-10']);
     await run(`DELETE FROM staff_deductions WHERE employee_id IN (3, 4, 5)`);
+  });
+
+  it('уволенный: отдел — тот, из которого уволен (не «Уволенные»), статус и дата увольнения; без события — карточка', async () => {
+    const meals = await kindId('Питание');
+    const fired = '00000000-0000-0000-0000-0000000000f1';
+    const other = '00000000-0000-0000-0000-0000000000f2';
+    await run(`
+      INSERT INTO org_departments (id, name) VALUES ('${fired}', 'Уволенные'), ('${other}', 'бр.Жабаров Т.А.');
+      INSERT INTO employees (id, full_name, org_department_id, employment_status, dismissal_date) VALUES
+        (6, 'Мирзаев Азимбек', '${fired}', 'fired', '2026-11-13'),
+        (7, 'Нуриев Без события', '${fired}', 'fired', '2026-11-20');
+      -- Отменённое позже событие не в счёт: отдел — из последнего действующего.
+      INSERT INTO employee_dismissal_events (employee_id, from_department_id, dismissal_date, cancelled, created_at) VALUES
+        (6, '${D1}', '2026-11-13', false, '2026-11-13 10:00+03'),
+        (6, '${other}', '2026-11-20', true, '2026-11-20 10:00+03');
+    `);
+    const mirzaev = await addDeduction(6, { kind_id: meals, subkind_id: null, month: '2026-11', amount: 2259 });
+    await addDeduction(7, { kind_id: meals, subkind_id: null, month: '2026-11', amount: 500 });
+    if (typeof mirzaev === 'string') throw new Error('не добавлено');
+    expect(mirzaev).toMatchObject({
+      department: 'бр.Менгбоев Г.И.', employment_status: 'fired', dismissal_date: '2026-11-13',
+    });
+    expect((await listDeductions({ employeeIds: [1, 6, 7] }))
+      .filter(row => row.month === '2026-11')
+      .map(row => [row.full_name, row.department, row.employment_status, row.dismissal_date]))
+      .toEqual([
+        ['Каримов Акмал', 'бр.Менгбоев Г.И.', 'active', null],
+        ['Мирзаев Азимбек', 'бр.Менгбоев Г.И.', 'fired', '2026-11-13'],
+        ['Нуриев Без события', 'Уволенные', 'fired', '2026-11-20'],
+      ]);
+    expect(await getDeduction(mirzaev.id)).toEqual(mirzaev);
+    await run(`DELETE FROM staff_deductions WHERE employee_id IN (6, 7)`);
   });
 
   it('383: место и дата нарушения — у вида ТБ обязательны, прежние строки правятся пустыми, объект не удалить', async () => {

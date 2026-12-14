@@ -117,7 +117,7 @@ describe.skipIf(!PG_URL)('плановые удержания на PostgreSQL', 
         payroll_planned_deduction_changes, payroll_planned_deductions, staff_deductions,
         payroll_employee_deductions, payroll_deduction_subkinds, payroll_deduction_kinds, payroll_compensation_terms,
         employee_dormitory_stays, role_page_access, access_pages, user_profiles, payroll_one_time_supplements,
-        employees, positions,
+        employee_dismissal_events, employees, positions,
         org_departments, skud_objects CASCADE;
       DROP FUNCTION IF EXISTS public.get_descendant_department_ids(uuid[]);
       CREATE TABLE org_departments (id uuid PRIMARY KEY, name text, parent_id uuid);
@@ -131,6 +131,11 @@ describe.skipIf(!PG_URL)('плановые удержания на PostgreSQL', 
         is_archived boolean NOT NULL DEFAULT false,
         hire_date date,
         dismissal_date date
+      );
+      -- Отдел уволенного в реестре — из события увольнения (effectiveDepartmentSql), столбцы — как на проде.
+      CREATE TABLE employee_dismissal_events (
+        id serial PRIMARY KEY, employee_id integer NOT NULL, from_department_id uuid, dismissal_date date,
+        cancelled boolean, created_at timestamptz NOT NULL DEFAULT now()
       );
       CREATE TABLE user_profiles (id uuid PRIMARY KEY, full_name text);
       -- 383: место нарушения удержания — объект СКУД.
@@ -429,6 +434,21 @@ describe.skipIf(!PG_URL)('плановые удержания на PostgreSQL', 
       .toEqual([SECOND, FIRED_NOV]);
     expect(await listPlannedDeductions({ kind: 'employees', employeeIds: [] }, null)).toEqual([]);
     expect((await listEmployeePlannedDeductions(FIRED_NOV)).map(row => row.month_from)).toEqual(['2026-10']);
+
+    // Уволенный — под отделом, из которого уволен (событие увольнения), со статусом и датой; работающий — карточка.
+    const brigade = '00000000-0000-0000-0000-0000000000f2';
+    await run(`
+      INSERT INTO org_departments (id, name) VALUES ('${brigade}', 'бр.Жабаров Т.А.');
+      INSERT INTO employee_dismissal_events (employee_id, from_department_id, dismissal_date) VALUES
+        (${FIRED_NOV}, '${brigade}', '2026-11-14');
+    `);
+    const kadry = { kind: 'employees' as const, employeeIds: [FIRED_NOV, SECOND] };
+    const marks = (rows: Array<{ employee_id: number; department: string | null; employment_status: string; dismissal_date: string | null }>) =>
+      [...new Map(rows.map(row => [row.employee_id, [row.department, row.employment_status, row.dismissal_date]])).values()];
+    const expected = [['бр.Менгбоев Г.И.', 'active', null], ['бр.Жабаров Т.А.', 'fired', '2026-11-14']];
+    expect(marks(await listPlannedDeductions(kadry, null))).toEqual(expected);
+    expect(marks(await listPlannedDeductionMonths(kadry, ['2026-10-01', '2026-11-01']))).toEqual(expected);
+    await run(`DELETE FROM employee_dismissal_events; DELETE FROM org_departments WHERE id = '${brigade}'`);
   });
 
   it('вид и подвид с плановыми не удалить; число — разных сотрудников по обеим таблицам', async () => {

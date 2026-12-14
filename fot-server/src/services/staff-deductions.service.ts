@@ -5,7 +5,8 @@
  * Строка — одно удержание; повторное того же вида в том же месяце — новая строка. Одни и те же записи ведут
  * кадры («Управление кадрами» → «Удержания») и «Зарплата» («Справочник» → «Удержания»); окно сотрудника на
  * «Расчётах» их показывает. Вид и подвид — из общего справочника (payroll_deduction_kinds/_subkinds); подвид
- * чужого вида не даёт записать составной FK. Отдел и должность — текущие, как в списке кадров.
+ * чужого вида не даёт записать составной FK. Отдел и должность — текущие, как в списке кадров; у уволенного отдел —
+ * тот, из которого уволен (effectiveDepartmentSql), а не «Уволенные»: строка остаётся под своей бригадой.
  */
 import type { PoolClient } from 'pg';
 
@@ -23,14 +24,20 @@ import { hasPgCode, PG_FOREIGN_KEY_VIOLATION, pgConstraintName } from './payroll
 import { payrollContractorDeptsCte, payrollStaffWhereSql } from './payroll/payroll-registry-scope.service.js';
 import type { INewOneTimeSupplementFile } from './payroll/payroll-supplements.service.js';
 import { termsPeriodParams, type PayrollTermsPeriod } from './payroll/payroll-terms-amount.service.js';
+import { effectiveDepartmentSql } from './employees-export.service.js';
 import { resolveViolationFields, type IStaffDeductionViolation } from './staff-deduction-violation.js';
 
 export interface IStaffDeduction extends IStaffDeductionViolation {
   id: number;
   employee_id: number;
   full_name: string;
+  /** Отдел карточки; у уволенного — отдел, из которого уволен. */
   department: string | null;
   position: string | null;
+  /** Статус сотрудника: 'active' | 'fired' — пометка «Уволен» в реестре. */
+  employment_status: string;
+  /** Дата увольнения YYYY-MM-DD; не уволен — null. */
+  dismissal_date: string | null;
   kind_id: number;
   kind_name: string;
   /** Подвид вида; без подвида — null. */
@@ -124,6 +131,7 @@ const readKindRequiresPlaceDate = async (client: PoolClient, kindId: number): Pr
 
 const DEDUCTION_SELECT = `
   SELECT s.id, s.employee_id, e.full_name, d.name AS department, p.name AS position,
+         e.employment_status, to_char(e.dismissal_date, 'YYYY-MM-DD') AS dismissal_date,
          s.kind_id, k.name AS kind_name,
          s.subkind_id, sk.name AS subkind_name,
          to_char(s.month, 'YYYY-MM') AS month,
@@ -141,7 +149,7 @@ const DEDUCTION_SELECT = `
     JOIN payroll_deduction_kinds k ON k.id = s.kind_id
     LEFT JOIN payroll_deduction_subkinds sk ON sk.id = s.subkind_id
     LEFT JOIN skud_objects vo ON vo.id = s.violation_object_id
-    LEFT JOIN org_departments d ON d.id = e.org_department_id
+    LEFT JOIN org_departments d ON d.id = ${effectiveDepartmentSql('e')}
     LEFT JOIN positions p ON p.id = e.position_id
     LEFT JOIN staff_deduction_distribution_versions dv
       ON dv.distribution_id = s.distribution_id AND dv.revision = s.distribution_revision`;
