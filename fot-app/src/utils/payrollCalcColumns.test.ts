@@ -48,7 +48,16 @@ describe('столбцы без данных на «Расчётах»', () => {
           timesheet: '250000.00', overtime: '1420.45', overtime_hours: 1, travel: '2730.00', net: '254150.45',
         }),
       }),
-    ])).toEqual(['deductions', 'calc_vacation', 'calc_sick', 'fss_payments', 'fss_salary', 'paid_recalc', 'calc_deductions']);
+    ])).toEqual(['deductions', 'calc_vacation', 'calc_sick', 'fss_payments', 'fss_salary', 'deductions_1c', 'paid_recalc', 'calc_deductions']);
+  });
+
+  it('«Удержания 1С в ЗП»: сразу после «ФСС в ЗП»; виден при сумме или препятствии (нет снимка), иначе скрыт', () => {
+    const keys = PAYROLL_CALC_TABLE_COLUMNS.map(column => column.key);
+    expect(keys.indexOf('deductions_1c')).toBe(keys.indexOf('fss_salary') + 1);
+    expect(empty([row({ deductions_1c: '30000.00' }), row()])).not.toContain('deductions_1c');
+    const pending = { source: null, issues: ['pending' as const], duplicates: [], lines: [] };
+    expect(empty([row({ deductions_1c: null, deductions_1c_info: pending })])).not.toContain('deductions_1c');
+    expect(empty([row({ deductions_1c: null, deductions_1c_info: null }), row()])).toContain('deductions_1c');
   });
 
   it('«Выплаты ФСС (1С)»: есть сумма — столбец виден сразу после «Больничных»; нет ни у кого — скрыт', () => {
@@ -153,6 +162,16 @@ describe('«Остаток к выплате»', () => {
     expect(calcSumAmount(row({ ...base, fss_salary: '2584.20' }), 'calc_net')).toBe('120000.00');
     // Копейки: 0,30 − 0,10 − 0,20 = 0,00, а не −0,00 или 5,55e-17.
     expect(calcRemainderAmount(row({ calc: calc({ net: '0.30' }), card_payouts_by_method: pay('0.10'), fss_salary: '0.20' }))).toBe('0.00');
+  });
+
+  it('учтённые удержания 1С (займ, исп. документ, третье лицо) вычитаются, «Сумма» та же; вместе с «ФСС в ЗП»', () => {
+    const base = { calc: calc({ net: '100000.00' }), card_payouts_by_method: pay('40000.00') };
+    expect(calcRemainderAmount(row({ ...base, deductions_1c: '30000.00' }))).toBe('30000.00');
+    expect(calcRemainderAmount(row({ ...base, deductions_1c: null }))).toBe('60000.00');
+    expect(calcRemainderAmount(row({ ...base, deductions_1c: '30000.00', fss_salary: '2584.20' }))).toBe('27415.80');
+    expect(calcSumAmount(row({ ...base, deductions_1c: '30000.00' }), 'calc_net')).toBe('100000.00');
+    // Сторно больше удержания — минус в удержаниях, остаток растёт; копейки без хвостов.
+    expect(calcRemainderAmount(row({ calc: calc({ net: '0.30' }), card_payouts_by_method: pay('0.10'), deductions_1c: '0.20' }))).toBe('0.00');
   });
 
   it('единственный вид выплаты тоже вычитается, хотя «Итого» у него нет', () => {

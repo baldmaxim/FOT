@@ -17,6 +17,7 @@ import { deductionSubkindsController } from '../controllers/deduction-subkinds.c
 import { payrollDeductionsController } from '../controllers/payroll-deductions.controller.js';
 import { payrollDormitoryAllowancesController } from '../controllers/payroll-dormitory-allowances.controller.js';
 import { payrollFssController } from '../controllers/payroll-fss.controller.js';
+import { payrollDeductions1cController } from '../controllers/payroll-deductions-1c.controller.js';
 import { payrollHousingController } from '../controllers/payroll-housing.controller.js';
 import { payrollLiveCounterController } from '../controllers/payroll-live-counter.controller.js';
 import { payrollOvertimeStopsController } from '../controllers/payroll-overtime-stops.controller.js';
@@ -232,6 +233,10 @@ router.post('/fss/export', paymentsView, payrollFssController.exportTable);
 router.patch('/fss/registries/:id/lines/:lineId', paymentsEdit, payrollFssController.editLine);
 router.post('/fss/registries/:id/lines', paymentsEdit, payrollFssController.copyLine);
 router.delete('/fss/registries/:id/lines/:lineId', paymentsEdit, payrollFssController.deleteLine);
+// «Удержания 1С» (миграция 413): только чтение, права — как у «Реестров ФСС».
+router.get('/deductions-1c/months', paymentsView, payrollDeductions1cController.months);
+router.get('/deductions-1c', paymentsView, payrollDeductions1cController.get);
+router.post('/deductions-1c/export', paymentsView, payrollDeductions1cController.exportTable);
 
 // «К выплате» (391): 1С получает положительный остаток только отправленных. Отметки видит журнал ведомостей, отправляет и
 // снимает правка ведомостей — весь штат (canViewPayouts1cJournal / canEditPayouts1c в контроллере).

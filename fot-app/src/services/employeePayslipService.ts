@@ -45,6 +45,12 @@ export interface IEmployeePayslipPayout {
   amount: string;
 }
 
+/** Удержано при выплате (миграция 413): займ, исп. документ, третье лицо, банк. издержки — по видам. */
+export interface IEmployeePayslipWithheld {
+  kind: 'loan_repayment' | 'writ_deduction' | 'third_party' | 'bank_fees';
+  amount: string;
+}
+
 export interface IEmployeePayslipReady {
   state: 'ready';
   month: string;
@@ -64,7 +70,10 @@ export interface IEmployeePayslipReady {
   net_total: string;
   payouts: IEmployeePayslipPayout[];
   paid_total: string | null;
-  /** Сальдо = итого − выплачено; null — выплат за месяц нет (только у старых месяцев). */
+  /** Удержано при выплате — по видам; нет у старого бэкенда. */
+  withheld?: IEmployeePayslipWithheld[];
+  withheld_total?: string | null;
+  /** Сальдо = итого − выплачено − удержано при выплате; null — выплат за месяц нет (только у старых месяцев). */
   balance: string | null;
   /** Первый просмотр сотрудником (ISO, UTC); null — ещё не открывал. */
   viewed_at: string | null;

@@ -86,6 +86,12 @@ import {
 import { TRAVEL_RATE_CODE } from '../services/payroll/payroll-rates.service.js';
 import { listEmployeePlannedSupplements } from '../services/payroll/payroll-supplements.service.js';
 import { payrollQueueServerTiming, runInPayrollCalcSlot } from '../services/payroll/payroll-calc-slot.js';
+import {
+  deductionsRowInfo,
+  loadDeductions1c,
+  type IDeductions1cRowInfo,
+  type IEmployeeDeductions1c,
+} from '../services/payroll/payroll-1c-deductions.service.js';
 import { recordTermsRecalc } from '../services/payroll/payroll-terms-recalc.service.js';
 import {
   payrollCalcStaffWhereSql,
@@ -601,9 +607,20 @@ interface IPayrollTermsListRow {
   fss_payments?: string | null;
   /** Только при paid_months: «ФСС в ЗП» — строки с галочкой по месяцу отражения (миграция 411); вычитается из «Остатка». */
   fss_salary?: string | null;
+  /** Только при paid_months: удержания 1С, учтённые в «Остатке» (миграция 413); строк из 1С нет — null. */
+  deductions_1c?: string | null;
+  /** Только при paid_months: что пришло из 1С, почему не учтено и что мешает отдать остаток; ничего — null. */
+  deductions_1c_info?: IDeductions1cRowInfo | null;
   sort_key?: unknown;
   sort_key_text?: string | null;
 }
+
+const deductionsRowFields = (
+  item: IEmployeeDeductions1c | undefined,
+): Pick<IPayrollTermsListRow, 'deductions_1c' | 'deductions_1c_info'> => ({
+  deductions_1c: item?.counted ?? null,
+  deductions_1c_info: item ? deductionsRowInfo(item) : null,
+});
 
 /** Параметры выборки, общие для списка, вариантов фильтра и «Расчётов». */
 export const baseQuerySchema = z.object({
@@ -933,6 +950,9 @@ const list = async (req: AuthenticatedRequest, res: Response): Promise<void> => 
       if (slot.status === 'aborted') return;
       calcColumns = slot.result;
     }
+    // Удержания 1С (миграция 413): тем же правилом, что остаток для 1С; «весь период» — месяцы со строками.
+    const deductions = paidMonths === null ? null
+      : await loadDeductions1c(pageRows.map(row => row.employee_id), paidMonths === 'all' ? null : paidMonths);
     // Служебные поля ключа и снимок категории из условий наружу не отдаём.
     const data = pageRows.map(({
       sort_key: _sortKey, sort_key_text: _sortKeyText, staff_category: _stored, card_payouts_raw: cardPayoutsRaw, ...row
@@ -941,6 +961,7 @@ const list = async (req: AuthenticatedRequest, res: Response): Promise<void> => 
       // Каждый способ выплаты 1С отдельно; новое имя поля — старый фронт покажет «—», а не три вида.
       ...(paidMonths !== null ? { card_payouts_by_method: cardPayoutsRaw ?? null } : {}),
       ...(calcColumns ? { calc: calcColumns.get(row.employee_id) ?? null } : {}),
+      ...(deductions ? deductionsRowFields(deductions.get(row.employee_id)) : {}),
       category: categories.get(row.employee_id) ?? 'office',
       can_edit: canEditRow(row.employee_id),
     }));

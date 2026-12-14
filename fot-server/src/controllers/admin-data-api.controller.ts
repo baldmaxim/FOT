@@ -24,6 +24,8 @@ const createKeySchema = z.object({
   allow_payroll_payouts_import: z.boolean().optional(),
   // Приём реестров прямых выплат ФСС из 1С — справочник «Реестры ФСС», по умолчанию закрыт.
   allow_payroll_fss_import: z.boolean().optional(),
+  // Приём удержаний из 1С (займ, исп. документ, третье лицо, банк. издержки) — вычет из «Остатка», по умолчанию закрыт.
+  allow_payroll_deductions_import: z.boolean().optional(),
   // Чтение «Остатка к выплате» — 1С по нему платит премии, по умолчанию закрыт.
   allow_payroll_remainder_read: z.boolean().optional(),
   // Учётки портала для auth (миграция 410): только с allowed_ips, ставит админ «вся организация» с кодом 2FA.
@@ -43,6 +45,7 @@ const updateKeySchema = z.object({
   allow_payroll_dismissal_import: z.boolean().optional(),
   allow_payroll_payouts_import: z.boolean().optional(),
   allow_payroll_fss_import: z.boolean().optional(),
+  allow_payroll_deductions_import: z.boolean().optional(),
   allow_payroll_remainder_read: z.boolean().optional(),
   allow_portal_accounts_read: z.boolean().optional(),
   allow_portal_password_verify: z.boolean().optional(),
@@ -110,6 +113,7 @@ export const adminDataApiController = {
         allow_payroll_dismissal_import: payload.allow_payroll_dismissal_import,
         allow_payroll_payouts_import: payload.allow_payroll_payouts_import,
         allow_payroll_fss_import: payload.allow_payroll_fss_import,
+        allow_payroll_deductions_import: payload.allow_payroll_deductions_import,
         allow_payroll_remainder_read: payload.allow_payroll_remainder_read,
         allow_portal_accounts_read: payload.allow_portal_accounts_read,
         allow_portal_password_verify: payload.allow_portal_password_verify,

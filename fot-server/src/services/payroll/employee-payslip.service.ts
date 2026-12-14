@@ -23,6 +23,7 @@ import { assembleMonthBasis, loadMonthBasisSources } from './payroll-month-basis
 import { getPaidAmounts } from './payroll-paid.service.js';
 import { listEmployeePayouts1c } from './payroll-1c-payouts.service.js';
 import { listEmployeeFssSalary } from './payroll-fss.journal.js';
+import { loadDeductions1c } from './payroll-1c-deductions.service.js';
 import { toCents } from './payroll-summary.attribution.js';
 import { loadPayslipSchedules, splitWorkedDays } from './payroll-payslip.service.js';
 import { lastDayOfMonth, type IPayslipWorkedDays } from './payroll-payslip.rules.js';
@@ -161,8 +162,15 @@ export const buildEmployeePayslip = async (
   // «ФСС в ЗП» месяца — в сальдо, как в «Остатке к выплате».
   const fssCents = async (): Promise<number> => (await listEmployeeFssSalary(employeeId, month))
     .reduce((sum, line) => sum + toCents(line.amount), 0);
+  // Удержания 1С (миграция 413) — тем же правилом, что «Остаток к выплате»; что-то мешает их учесть (нет снимка,
+  // дубль с удержанием ФОТ…) — листок «ещё не готов»: сальдо было бы неверным.
+  const deductions = (await loadDeductions1c([employeeId], [month])).get(employeeId) ?? null;
+  if (deductions && deductions.issues.length > 0) return { state: 'not_ready', month };
+  const withheld = (deductions?.lines ?? []).filter(line => line.counted).map(line => ({ kind: line.kind, amount: line.amount }));
   let payslip: EmployeePayslip;
   if (source === '1c') {
+    // Месяц 1С: «Оплачено» могло уже включать удержание 1С — не гадаем.
+    if (withheld.some(line => toCents(line.amount) !== 0)) return { state: 'not_ready', month };
     const [paid, payouts, workedDays, fss] = await Promise.all([
       getPaidAmounts(employeeId, month, month),
       listEmployeePayouts1c(employeeId, month, month),
@@ -191,7 +199,7 @@ export const buildEmployeePayslip = async (
       worked_days: calc.worked_days,
       schedules,
     };
-    payslip = buildPayslipFromFot(header, calc, payouts, fss);
+    payslip = buildPayslipFromFot(header, calc, payouts, fss, withheld);
   }
   if (payslip.state !== 'ready') return payslip;
   return { ...payslip, viewed_at: await loadPayslipViewedAt(employeeId, month) };

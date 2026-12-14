@@ -8,6 +8,12 @@ import { PAYOUT_ORIGIN_LABELS, payoutOrganizationLabel } from '../../utils/payro
 import { isCalcCounted, payslipRemainder } from '../../utils/payrollCalc';
 import { formatPaidAmount, paidPayout, type PayrollPaidTotals } from '../../utils/payrollPaid';
 import { payslipRateLines } from '../../utils/payrollPayslip';
+import {
+  DEDUCTION_1C_KIND_LABELS,
+  DEDUCTION_1C_SKIP_LABELS,
+  DEDUCTION_1C_SOURCE_LABELS,
+  deductions1cIssuesText,
+} from '../../utils/payrollDeductions1c';
 import { PayslipCalcSection } from './PayslipCalcSection';
 import { PayslipDebtSection } from './PayslipDebtSection';
 import { PayslipHoursDays } from './PayslipHoursDays';
@@ -55,7 +61,9 @@ const fssPeriodText = (line: IPayslipFssLine): string => {
  *  - «Перечислено (1С)» — ведомости выплаты за месяц начисления (дата ведомости бывает уже в следующем месяце): вид,
  *    организация, откуда пришла, комментарий ведомости и основание строк;
  *  - «ФСС в ЗП» — строки реестров ФСС с галочкой «Отражать в ЗП» по месяцу отражения («Справочник» → «Реестры ФСС»);
- *  - «Остаток» — итог ФОТ минус перечисленное и «ФСС в ЗП»: НДФЛ в итоге ФОТ не вычтен, поэтому он сидит в остатке.
+ *  - «Удержания 1С в ЗП» — займ, исп. документ, третье лицо, банк. издержки из 1С (миграция 413): учтено или почему нет;
+ *  - «Остаток» — итог ФОТ минус перечисленное, «ФСС в ЗП» и учтённые удержания 1С: НДФЛ в итоге ФОТ не вычтен, поэтому
+ *    он сидит в остатке.
  */
 export const PaidPayslip: FC<IPaidPayslipProps> = ({
   employeeId, month, amounts, totals, transfers, transferred, transfersFailed,
@@ -66,8 +74,10 @@ export const PaidPayslip: FC<IPaidPayslipProps> = ({
   const calc = info?.calc;
   const hasPaid = totals.accrued !== null || totals.deducted !== null;
   const fssLines = info?.fss_salary ?? [];
-  const remainder = payslipRemainder(calc, transfersFailed ? 'error' : transferred ?? 0, fssLines);
+  const remainder = payslipRemainder(calc, transfersFailed ? 'error' : transferred ?? 0, fssLines, info?.deductions_1c ?? null);
   const fssTotal = payslipFssTotal(fssLines);
+  const withheldLines = info?.deductions_1c_info?.lines ?? [];
+  const withheldIssues = deductions1cIssuesText(info?.deductions_1c_info);
 
   return (
     <div className={styles.payslip}>
@@ -208,6 +218,52 @@ export const PaidPayslip: FC<IPaidPayslipProps> = ({
               )}
             </table>
           </div>
+        </section>
+      )}
+
+      {(withheldLines.length > 0 || withheldIssues) && (
+        <section className={styles.part} aria-label="Удержания 1С в ЗП">
+          <p className={styles.partTitle}>Удержания 1С в ЗП</p>
+          {withheldIssues && <p className={styles.kindNote}>Остаток не отдаётся в 1С: {withheldIssues}</p>}
+          {withheldLines.length > 0 && (
+            <div className={styles.scroll}>
+              <table className={styles.table}>
+                <colgroup>
+                  <col />
+                  <col className={styles.sumCol} />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th scope="col">Удержание</th>
+                    <th scope="col" className={styles.num}>Сумма</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {withheldLines.map((line, index) => (
+                    <tr key={`${line.organization_inn}-${line.kind}-${index}`}>
+                      <th scope="row" className={styles.kind}>
+                        <span className={styles.kindName}>{DEDUCTION_1C_KIND_LABELS[line.kind]}</span>
+                        <span className={styles.kindNote}>
+                          {DEDUCTION_1C_SOURCE_LABELS[line.source]}
+                          {' · '}
+                          {line.counted ? 'в остатке' : DEDUCTION_1C_SKIP_LABELS[line.skip_reason ?? 'unknown_source']}
+                        </span>
+                      </th>
+                      <td className={styles.num}>{formatPaidAmount(Number(line.amount))}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                {info?.deductions_1c && withheldLines.length > 1 && (
+                  <tfoot>
+                    <tr>
+                      <th scope="row">Всего в остатке</th>
+                      <td className={styles.num}>{formatPaidAmount(Number(info.deductions_1c))}</td>
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+          )}
         </section>
       )}
 

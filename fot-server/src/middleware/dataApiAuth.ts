@@ -14,6 +14,8 @@ export interface DataApiKeyContext {
   allow_payroll_payouts_import: boolean;
   /** Разрешено ли ключу присылать реестры прямых выплат ФСС из 1С (POST /payroll/fss, миграция 411). */
   allow_payroll_fss_import: boolean;
+  /** Разрешено ли ключу присылать удержания из 1С — займ, исп. документ, третье лицо, банк. издержки (POST /payroll/deductions, миграция 413). */
+  allow_payroll_deductions_import: boolean;
   /** Разрешено ли ключу читать «Остаток к выплате» (GET /payroll/remainder) — по нему 1С платит премии. */
   allow_payroll_remainder_read: boolean;
   /** Чтение учёток портала для auth (GET /portal-accounts, миграция 410). */

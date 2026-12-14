@@ -3,8 +3,8 @@
  *
  * Решения пользователя 02.12.2026: 1С по остатку формирует ведомость «Премии» и платит её, поэтому число отдаётся
  * только там, где по нему можно платить, — иначе remainder null и причины. Остаток = «Сумма» ФОТ (как на экране
- * «Расчёты»: начислено − удержания «Справочника», на руки) − все ведомости выплаты 1С месяца начисления, в копейках.
- * Удержания, которые 1С сделала сама, остаток возвращает (1С платит его целиком). Минус и 0 отдаются как есть.
+ * «Расчёты»: начислено − удержания «Справочника», на руки) − все ведомости выплаты 1С месяца начисления − «ФСС в ЗП» −
+ * удержания 1С (с ноября 2026), в копейках. Минус и 0 отдаются как есть.
  *
  * Сверх экрана (внешнее ревью, сверено с кодом) остаток блокируют случаи, где закрытый табель и положительное число
  * дали бы неверную или повторную выплату: отпуск/больничный без суммы 1С или с суммой «Оплачено» без ведомости,
@@ -16,6 +16,11 @@
  *
  * Подтверждение 1С (решение пользователя 03.12.2026, миграция 394): 1С сообщает, что взяла остаток в ведомость «Премии»;
  * по подтверждению у строки export_state — взят, выплачен или изменился после этого (remainderExportState).
+ *
+ * Удержания 1С (решение пользователя 14.12.2026, миграция 413): займ, исполнительный документ, третье лицо и банковские
+ * издержки, которые 1С удержала из зарплаты с месяца начисления ноябрь 2026, вычитаются из остатка, как ведомость: 1С
+ * заплатила эти деньги за сотрудника. Что учтено — одно правило payroll-1c-deductions.rules (evaluateDeductionMonth);
+ * нет снимка подключённой организации, похожая ненайденная строка, документ «прочее», дубль с удержанием ФОТ — причины.
  */
 import { createHash } from 'node:crypto';
 
@@ -24,6 +29,7 @@ import type { PayrollCalc } from './payroll-calc.service.js';
 import { ABSENCE_PAYOUT_METHODS, type PayrollCalcLineCode, type PayrollCalcMissing } from './payroll-calc.rules.js';
 import { normalizePayoutName } from './payroll-1c-payouts.parser.js';
 import { centsToAmount, toCents } from './payroll-summary.attribution.js';
+import type { Deduction1cIssue } from './payroll-1c-deductions.rules.js';
 
 /** Причины «остаток не отдаётся» — в этом порядке и в ответе. */
 export const REMAINDER_REASONS = [
@@ -32,10 +38,19 @@ export const REMAINDER_REASONS = [
   'no_days', 'vacation_pay', 'sick_pay', 'educational_pay',
   'absence_payout_mismatch', 'dismissal_payout_pending', 'to_pay_pending',
   'unmatched_payout', 'payout_id_conflict', 'organization_changed', 'organization_unknown', 'organization_not_connected',
+  'deductions_pending', 'unmatched_deduction', 'deduction_unknown_source', 'deduction_duplicate',
   'gph', 'not_approved',
 ] as const;
 
 export type RemainderReason = typeof REMAINDER_REASONS[number];
+
+/** Что мешает учесть удержания 1С → причина остатка (миграция 413). */
+export const DEDUCTION_ISSUE_REASONS: Readonly<Record<Deduction1cIssue, RemainderReason>> = {
+  pending: 'deductions_pending',
+  unmatched: 'unmatched_deduction',
+  unknown_source: 'deduction_unknown_source',
+  duplicate: 'deduction_duplicate',
+};
 
 const REASON_ORDER = new Map<RemainderReason, number>(REMAINDER_REASONS.map((reason, index) => [reason, index]));
 
@@ -88,6 +103,13 @@ export interface IRemainderRowInput {
    * undefined — 0. Отдельно от ведомостей: проверки отпускных, больничных и увольнения по ведомостям его не видят.
    */
   fss?: string;
+  /**
+   * Удержания 1С месяца, учтённые в остатке (миграция 413), NUMERIC текстом; undefined — 0. Как «ФСС в ЗП» — отдельно от
+   * ведомостей: проверки отпускных, больничных и увольнения их не видят.
+   */
+  deductions1c?: string;
+  /** Что мешает учесть удержания 1С месяца (evaluateDeductionMonth). */
+  deductionIssues?: readonly Deduction1cIssue[];
 }
 
 export interface IRemainderRowResult {
@@ -100,6 +122,8 @@ export interface IRemainderRowResult {
   paid: string;
   /** «ФСС в ЗП» месяца — вычитается из остатка вместе с выплатами. */
   fss: string;
+  /** Удержания 1С месяца, учтённые в остатке (миграция 413). */
+  deductions_1c: string;
 }
 
 const sumCents = (amounts: readonly string[]): number => amounts.reduce((sum, amount) => sum + toCents(amount), 0);
@@ -151,17 +175,19 @@ export interface IRemainderApproval {
   paid: string;
   /** «ФСС в ЗП» в момент отправки (миграция 411; у прежних отметок 0). */
   fss: string;
+  /** Удержания 1С в момент отправки (миграция 413; у прежних отметок 0, нет — 0). */
+  deductions_1c?: string;
 }
 
 /**
- * Ворота «К выплате» для 1С: положительный готовый остаток отдаётся, только если есть отметка и «Сумма», выплаты и
- * «ФСС в ЗП» с тех пор те же до копейки; иначе not_approved (изменился — отправить заново). 0,00 и минус — без отметки: платить
+ * Ворота «К выплате» для 1С: положительный готовый остаток отдаётся, только если есть отметка и «Сумма», выплаты,
+ * «ФСС в ЗП» и удержания 1С с тех пор те же до копейки; иначе not_approved (изменился — отправить заново). 0,00 и минус — без отметки: платить
  * нечего, а 0,00 после «Премий» — шаг проверки 1С «мои "Премии" учтены».
  */
 export const approvalGate = (row: IRemainderRowResult, approval: IRemainderApproval | null): IRemainderRowResult => {
   if (!row.ready || row.remainder === null || toCents(row.remainder) <= 0) return row;
   if (approval && row.net !== null && toCents(approval.net) === toCents(row.net) && toCents(approval.paid) === toCents(row.paid)
-    && toCents(approval.fss) === toCents(row.fss)) {
+    && toCents(approval.fss) === toCents(row.fss) && toCents(approval.deductions_1c ?? '0.00') === toCents(row.deductions_1c)) {
     return row;
   }
   return { ...row, ready: false, reasons: ['not_approved'], remainder: null };
@@ -182,6 +208,8 @@ export interface IRemainderHashInput {
   paid: string;
   /** «ФСС в ЗП»; undefined или 0 — в хеш не входит. */
   fss?: string;
+  /** Удержания 1С; undefined или 0 — в хеш не входят, иначе — отдельной меткой (не путаются с «ФСС в ЗП» той же суммы). */
+  deductions1c?: string;
 }
 
 const centsOrNull = (amount: string | null): number | null => (amount === null ? null : toCents(amount));
@@ -190,15 +218,18 @@ const centsOrNull = (amount: string | null): number | null => (amount === null ?
  * Хеш строки остатка (sha256, hex): готовность, причины, остаток и его суммы — «Сумма» ФОТ и все выплаты месяца, в
  * копейках ("100.5" и "100.50" — одно), и «ФСС в ЗП», если не 0. Меняется любая из них — меняется хеш: 1С по нему
  * видит, что строка уже не та, которую она взяла. «ФСС в ЗП» 0 в хеш не входит — хеши строк, взятых до реестров ФСС
- * (миграция 411), не меняются. Объект табелирования и список ведомостей не входят: важны деньги.
+ * (миграция 411), не меняются. Удержания 1С — так же, меткой ['deductions_1c', копейки] только не при нуле (миграция 413).
+ * Объект табелирования и список ведомостей не входят: важны деньги.
  */
 export const remainderContentHash = (input: IRemainderHashInput): string => {
   const fssCents = input.fss === undefined ? 0 : toCents(input.fss);
+  const deductionCents = input.deductions1c === undefined ? 0 : toCents(input.deductions1c);
   return createHash('sha256')
     .update(JSON.stringify([
       input.employeeId, input.month, input.ready, [...input.reasons],
       centsOrNull(input.remainder), centsOrNull(input.net), toCents(input.paid),
       ...(fssCents !== 0 ? [fssCents] : []),
+      ...(deductionCents !== 0 ? [['deductions_1c', deductionCents]] : []),
     ]))
     .digest('hex');
 };
@@ -239,19 +270,22 @@ export const remainderRow = (input: IRemainderRowInput): IRemainderRowResult => 
   if (input.organizations > 1) reasons.add('organization_changed');
   if (input.organizations === 0) reasons.add('organization_unknown');
   if (input.organizationConnected === false) reasons.add('organization_not_connected');
+  for (const issue of input.deductionIssues ?? []) reasons.add(DEDUCTION_ISSUE_REASONS[issue]);
   if (input.gph) reasons.add('gph');
 
   const paidCents = sumCents(input.payouts.map(payout => payout.amount));
   const fssCents = input.fss === undefined ? 0 : toCents(input.fss);
+  const deductionCents = input.deductions1c === undefined ? 0 : toCents(input.deductions1c);
   const ordered = [...reasons].sort((a, b) => REASON_ORDER.get(a)! - REASON_ORDER.get(b)!);
   const ready = ordered.length === 0 && input.net !== null;
   return {
     ready,
     reasons: ready || ordered.length > 0 ? ordered : ['unknown_amount'],
-    remainder: ready ? centsToAmount(toCents(input.net as string) - paidCents - fssCents) : null,
+    remainder: ready ? centsToAmount(toCents(input.net as string) - paidCents - fssCents - deductionCents) : null,
     net: input.net,
     paid: centsToAmount(paidCents),
     fss: centsToAmount(fssCents),
+    deductions_1c: centsToAmount(deductionCents),
   };
 };
 

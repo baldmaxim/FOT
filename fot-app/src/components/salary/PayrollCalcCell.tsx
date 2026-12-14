@@ -18,11 +18,12 @@ import {
   type PayrollCalcAmountColumn,
 } from '../../utils/payrollCalcColumns';
 import { formatPaidAmount } from '../../utils/payrollPaid';
+import { deductions1cIssuesText, deductions1cSourceNote, deductions1cTitle } from '../../utils/payrollDeductions1c';
 import styles from './PayrollTermsTable.module.css';
 
 /** Столбцы состава зарплаты «Расчётов»: ФОТ по табелю и суммы 1С (payrollCalcColumns.ts). */
 export type PayrollCalcCellColumn =
-  | PayrollCalcAmountColumn | 'calc_rate' | 'paid_recalc' | 'fss_payments' | 'fss_salary' | 'card_payouts';
+  | PayrollCalcAmountColumn | 'calc_rate' | 'paid_recalc' | 'fss_payments' | 'fss_salary' | 'deductions_1c' | 'card_payouts';
 
 interface IPayrollCalcCellProps {
   column: PayrollCalcCellColumn;
@@ -70,6 +71,19 @@ export const PayrollCalcCell: FC<IPayrollCalcCellProps> = ({ column, row, classN
       return <td className={cellClass}>{formatAmount(row.fss_payments)}</td>;
     case 'fss_salary':
       return <td className={cellClass}>{formatAmount(row.fss_salary)}</td>;
+    case 'deductions_1c': {
+      // Учтённое в «Остатке»; пришло больше или есть препятствия — подпись и ⚠ (что и почему — в подсказке).
+      const info = row.deductions_1c_info;
+      const issues = deductions1cIssuesText(info);
+      const sourceNote = deductions1cSourceNote(row.deductions_1c, info);
+      return (
+        <td className={cellClass} title={deductions1cTitle(info) ?? undefined}>
+          {formatAmount(row.deductions_1c)}
+          {issues && <AlertTriangle size={12} className={styles.calcWarn} role="img" aria-label={issues} />}
+          {sourceNote && <span className={styles.calcSub}>{sourceNote}</span>}
+        </td>
+      );
+    }
     case 'card_payouts': {
       const lines = cardPayoutLines(row.card_payouts_by_method);
       const total = cardPayoutsTotal(lines);

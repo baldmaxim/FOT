@@ -33,6 +33,7 @@ import {
 } from './payrollColumnFilters';
 import type { PayrollTableColumn, PayrollTableColumns } from './payrollColumns';
 import { formatPaidPeriod } from './payrollPaid';
+import { deductions1cIssuesText } from './payrollDeductions1c';
 import {
   isExpandablePayrollColumn,
   payrollSubColumns,
@@ -123,6 +124,7 @@ const entryColumns = (entry: PayrollTableColumnEntry, rows: readonly IPayrollTer
     case 'paid_recalc': return [exportColumn(key, label, 'money', row => row.paid_recalc_prev ?? NO_VALUE)];
     case 'fss_payments': return [exportColumn(key, label, 'money', row => row.fss_payments ?? NO_VALUE)];
     case 'fss_salary': return [exportColumn(key, label, 'money', row => row.fss_salary ?? NO_VALUE)];
+    case 'deductions_1c': return [exportColumn(key, label, 'money', row => row.deductions_1c ?? NO_VALUE)];
     case 'card_payouts': return cardPayoutColumns(rows, label);
     default:
       if (key !== 'calc_remainder' && !isCalcSumColumn(key)) return [];
@@ -136,7 +138,7 @@ const entryColumns = (entry: PayrollTableColumnEntry, rows: readonly IPayrollTer
  */
 const rowNote = (row: IPayrollTermsRow): string | null => {
   const output = calcSumAmount(row, 'calc_timesheet') === null ? null : calcBrigadeOutputSub(row.calc);
-  return [calcIssuesNote(row.calc), output].filter(Boolean).join('; ') || null;
+  return [calcIssuesNote(row.calc), output, deductions1cIssuesText(row.deductions_1c_info)].filter(Boolean).join('; ') || null;
 };
 
 const isCalcEntry = (entry: PayrollTableColumnEntry): boolean => (

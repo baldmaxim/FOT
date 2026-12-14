@@ -141,7 +141,8 @@ const setProfile = (employeeId: number, month: string, objectKey: string) => {
 describe.skipIf(!PG_URL)('«Расчёты»: группы отделов и объект месяца на PostgreSQL', () => {
   beforeAll(async () => {
     await pg.pool!.query(`
-      DROP TABLE IF EXISTS payroll_fss_journal, payroll_fss_payments, payroll_fss_registries, payroll_remainder_approvals,
+      DROP TABLE IF EXISTS payroll_1c_deduction_journal, payroll_1c_deduction_lines, payroll_1c_deduction_snapshots,
+        payroll_fss_journal, payroll_fss_payments, payroll_fss_registries, payroll_remainder_approvals,
         payroll_remainder_exports, data_api_keys, payroll_1c_payout_imports, payroll_1c_payout_lines, payroll_1c_payout_documents,
         employee_hr_profiles, employee_assignments, employee_dismissal_events, skud_daily_summary, attendance_adjustments,
         employee_dormitory_stays, payroll_compensation_stops, payroll_rate_values, payroll_rates,
@@ -241,6 +242,8 @@ describe.skipIf(!PG_URL)('«Расчёты»: группы отделов и о�
       CREATE TABLE payroll_remainder_approvals (employee_id integer, month date, net numeric, paid numeric, amount numeric);
       CREATE TABLE payroll_remainder_exports (employee_id integer, month date, net numeric, paid numeric, remainder numeric)`);
     await pg.pool!.query(migration('411_payroll_fss_registries.sql'));
+    // Удержания 1С (413): «Удержания 1С в ЗП» и «Остаток к выплате» читают снимки.
+    await pg.pool!.query(migration('413_payroll_1c_deductions.sql'));
 
     // Акимов: Химки в сентябре, Мытищи в октябре.
     setProfile(1, '2026-09', KHIMKI);

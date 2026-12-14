@@ -1,6 +1,6 @@
 import { lazy, Suspense, useId, useState, type FC } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Ban, BedDouble, CalendarDays, CircleMinus, CirclePlus, HeartPulse, ReceiptText, TimerOff, X } from 'lucide-react';
+import { Ban, BedDouble, CalendarDays, CircleMinus, CirclePlus, HandCoins, HeartPulse, ReceiptText, TimerOff, X } from 'lucide-react';
 
 import { useAuth } from '../../contexts/AuthContext';
 import { FSS_KEYS, payrollFssService } from '../../services/payrollFssService';
@@ -19,6 +19,7 @@ import styles from './PayrollDictionary.module.css';
 
 const PayslipsModal = lazy(() => import('./PayslipsModal').then(m => ({ default: m.PayslipsModal })));
 const FssRegistriesModal = lazy(() => import('./FssRegistriesModal').then(m => ({ default: m.FssRegistriesModal })));
+const Deductions1cModal = lazy(() => import('./Deductions1cModal').then(m => ({ default: m.Deductions1cModal })));
 
 interface IPayrollDictionaryModalProps {
   /** «Расчётные листы»: месяц, если в ЛК не показан ни один, — последний из выбранных на «Расчётах». */
@@ -29,7 +30,8 @@ interface IPayrollDictionaryModalProps {
 }
 
 /** Окно поверх «Справочника»; открыто одно. */
-type RegistryWindow = 'dormitory' | 'stops' | 'supplements' | 'overtime' | 'byDays' | 'payslips' | 'deductions' | 'fss';
+type RegistryWindow =
+  | 'dormitory' | 'stops' | 'supplements' | 'overtime' | 'byDays' | 'payslips' | 'deductions' | 'fss' | 'deductions1c';
 
 /**
  * Окно «Справочник» на «Расчётах»: виды удержаний, ставки и кому доступен раздел. Каждая правка
@@ -37,7 +39,7 @@ type RegistryWindow = 'dormitory' | 'stops' | 'supplements' | 'overtime' | 'byDa
  * «Доступ к разделу» — всегда только просмотр. В шапке слева — «Общежитие» (кто живёт и кому доплата за
  * общежитие), «Без проезда», «Без переработки», «Расчёты по дням» (кому оклад по дням, а не по часам табеля),
  * «Расчётные листы», «Реестры ФСС» (прямые выплаты СФР из 1С, галочка «Отражать в ЗП»; видит весь штат, как «Ведомости
- * 1С»); справа, у крестика, — «Доплата» (в ней — вкладки
+ * 1С»), «Удержания 1С» (займ, исп. документ, третье лицо, банк. издержки из 1С — только чтение, те же права); справа, у крестика, — «Доплата» (в ней — вкладки
  * «Доплата за месяц», «Плановые доплаты» и «Квартира») и «Удержания» (удержания сотрудников). Каждая — своим окном поверх.
  */
 export const PayrollDictionaryModal: FC<IPayrollDictionaryModalProps> = ({
@@ -99,6 +101,12 @@ export const PayrollDictionaryModal: FC<IPayrollDictionaryModalProps> = ({
                   <span>Реестры ФСС</span>
                 </button>
               )}
+              {fssCapability.data?.can_view && (
+                <button type="button" className={styles.headerButton} aria-haspopup="dialog" onClick={() => setOpened('deductions1c')}>
+                  <HandCoins size={16} aria-hidden="true" />
+                  <span>Удержания 1С</span>
+                </button>
+              )}
               <div className={styles.headerActionsEnd}>
                 <button type="button" className={styles.headerButton} onClick={() => setOpened('supplements')}>
                   <CirclePlus size={16} aria-hidden="true" />
@@ -130,6 +138,11 @@ export const PayrollDictionaryModal: FC<IPayrollDictionaryModalProps> = ({
           {opened === 'fss' && (
             <Suspense fallback={null}>
               <FssRegistriesModal initialMonth={payslipsInitialMonth} monthOptions={payslipsMonthOptions} onClose={close} />
+            </Suspense>
+          )}
+          {opened === 'deductions1c' && (
+            <Suspense fallback={null}>
+              <Deductions1cModal initialMonth={payslipsInitialMonth} monthOptions={payslipsMonthOptions} onClose={close} />
             </Suspense>
           )}
           {opened === 'payslips' && (

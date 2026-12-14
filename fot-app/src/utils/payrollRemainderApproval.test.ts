@@ -6,6 +6,7 @@ import {
   chunkRows,
   remainderApprovalMark,
   remainderMarkText,
+  remainderBlockedText,
   remainderReasonsText,
   summarizeApprovalSelection,
 } from './payrollRemainderApproval';
@@ -87,6 +88,52 @@ describe('remainderMarkText — подтверждение 1С', () => {
 
   it('расчёт строки ещё не готов — без пометки', () => {
     expect(remainderMarkText(row(1, '120000.00', ['50000.00'], { calc_status: 'pending' }), sent, taken())).toBeNull();
+  });
+});
+
+describe('удержания 1С (413)', () => {
+  const info = (issues: Array<'pending' | 'unmatched' | 'unknown_source' | 'duplicate'>) => ({
+    source: '30000.00', issues, duplicates: issues.includes('duplicate') ? [{ month: '2026-11', kinds: ['loan_repayment' as const] }] : [],
+    lines: [],
+  });
+  const withDeduction = { deductions_1c: '30000.00' };
+
+  it('отметка хранит удержание: то же — к выплате; пришло позже или изменилось — изменился', () => {
+    const sentWith = { ...approval(1, '30000.00', '100000.00', '40000.00'), deductions_1c: '30000.00' };
+    expect(remainderApprovalMark(row(1, '100000.00', ['40000.00'], withDeduction), sentWith)).toBe('approved');
+    // Отправили 60 000 до прихода удержания — после него остаток 30 000: изменился.
+    expect(remainderApprovalMark(row(1, '100000.00', ['40000.00'], withDeduction), approval(1, '60000.00', '100000.00', '40000.00')))
+      .toBe('changed');
+    // Тот же остаток, но выплаты и удержание поменялись местами — сервер не примет (сравнивает и удержание).
+    expect(remainderApprovalMark(row(1, '100000.00', ['45000.00'], { deductions_1c: '25000.00' }), sentWith)).toBe('changed');
+  });
+
+  it('препятствие — «не отдаётся: …» вместо пометки «К выплате»; после подтверждения 1С — изменился', () => {
+    const blocked = row(1, '100000.00', ['40000.00'], { ...withDeduction, deductions_1c_info: info(['pending']) });
+    expect(remainderBlockedText(blocked)).toBe('не отдаётся: нет удержаний 1С за месяц');
+    expect(remainderApprovalMark(blocked, approval(1, '30000.00', '100000.00', '40000.00'))).toBeNull();
+    expect(remainderMarkText(blocked, undefined, undefined)).toBe('не отдаётся: нет удержаний 1С за месяц');
+    const duplicate = row(1, '100000.00', ['40000.00'], { ...withDeduction, deductions_1c_info: info(['duplicate']) });
+    expect(remainderBlockedText(duplicate)).toBe('не отдаётся: удержание 1С повторяет удержание ФОТ (погашение займа)');
+    const taken: IRemainderExport = {
+      employee_id: 1, doc_guid: 'g', document_ref: 'ПР-11', remainder: '30000.00', net: '100000.00', paid: '40000.00',
+      deductions_1c: '30000.00', acked_at: '2026-12-03T10:00:00Z', consumed: false,
+    };
+    expect(remainderMarkText(blocked, undefined, taken)).toBe('изменился после выгрузки в 1С');
+    // Без препятствий и с теми же суммами — «1С взяла».
+    const sentWith = { ...approval(1, '30000.00', '100000.00', '40000.00'), deductions_1c: '30000.00' };
+    expect(remainderMarkText(row(1, '100000.00', ['40000.00'], withDeduction), sentWith, taken)).toBe('1С взяла · № ПР-11');
+    expect(remainderBlockedText(row(1, '100000.00', ['40000.00'], withDeduction))).toBeNull();
+  });
+
+  it('выбранные с препятствием не отправляются — пропущены', () => {
+    const rows = [
+      row(1, '100000.00', ['40000.00'], withDeduction),
+      row(2, '100000.00', ['40000.00'], { ...withDeduction, deductions_1c_info: info(['unknown_source']) }),
+    ];
+    expect(summarizeApprovalSelection(rows, new Set([1, 2]), new Map())).toMatchObject({
+      send: [{ employee_id: 1, remainder: '30000.00' }], sendTotal: '30000.00', skipped: 1,
+    });
   });
 });
 

@@ -7,6 +7,7 @@ import {
   payslipShortName,
 } from './employeePayslip';
 import { formatDate } from './formatMoney';
+import { DEDUCTION_1C_KIND_LABELS } from './payrollDeductions1c';
 import { formatPayslipSchedules } from './payrollPayslip';
 import { formatMonthLabel } from './timesheetApprovalPeriod';
 
@@ -57,7 +58,7 @@ export const payslipAccruedMeta = (payslip: IEmployeePayslipReady): string | nul
   return meta.length > 0 ? meta.join(' · ') : null;
 };
 
-/** Листок → строки документа в порядке экрана: «Начислено», «Удержано», «Итого», «Выплачено». */
+/** Листок → строки документа в порядке экрана: «Начислено», «Удержано», «Итого», «Выплачено», «Удержано при выплате». */
 export const buildPayslipDocument = (payslip: IEmployeePayslipReady): IPayslipDocument => {
   const name = payslipShortName(payslip.full_name);
   const sections: IPayslipDocumentSection[] = [
@@ -89,6 +90,15 @@ export const buildPayslipDocument = (payslip: IEmployeePayslipReady): IPayslipDo
         amount: formatPayslipAmount(payout.amount),
       })),
       total: total('Всего выплачено', payslip.paid_total),
+    });
+  }
+  const withheld = payslip.withheld ?? [];
+  if (withheld.length > 0 && payslip.withheld_total) {
+    sections.push({
+      title: 'Удержано при выплате',
+      meta: null,
+      rows: withheld.map(line => ({ label: DEDUCTION_1C_KIND_LABELS[line.kind], notes: [], amount: formatPayslipAmount(line.amount) })),
+      total: total('Всего удержано при выплате', payslip.withheld_total),
     });
   }
   return {

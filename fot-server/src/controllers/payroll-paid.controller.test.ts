@@ -25,6 +25,13 @@ const fss = vi.hoisted(() => ({ listEmployeeFssSalary: vi.fn(async () => [] as u
 
 vi.mock('../services/payroll/payroll-fss.journal.js', () => fss);
 
+const deductions = vi.hoisted(() => ({
+  loadDeductions1c: vi.fn(async () => new Map<number, unknown>()),
+  deductionsRowInfo: vi.fn((item: { source: string }) => ({ source: item.source, issues: [], duplicates: [], lines: [] })),
+}));
+
+vi.mock('../services/payroll/payroll-1c-deductions.service.js', () => deductions);
+
 import { payrollPaidController } from './payroll-paid.controller.js';
 
 const makeRes = () => {
@@ -148,7 +155,7 @@ describe('Расчётный листок месяца', () => {
     await payrollPaidController.getPayslip(makeReq({ query: { month: '2026-07' } } as Partial<AuthenticatedRequest>), res);
 
     expect(res.statusCode).toBe(200);
-    expect(res.body.data).toEqual({ ...info, fss_salary: [] });
+    expect(res.body.data).toEqual({ ...info, fss_salary: [], deductions_1c: null, deductions_1c_info: null });
     expect(fss.listEmployeeFssSalary).toHaveBeenCalledWith(42, '2026-07');
     expect(payslip.getPayslipInfo).toHaveBeenCalledWith(
       42, '2026-07', expect.objectContaining({ user: expect.any(Object) }), { preliminary: false },
@@ -183,7 +190,19 @@ describe('Расчётный листок месяца', () => {
     await payrollPaidController.getPayslip(makeReq({ query: { month: '2026-11' } } as Partial<AuthenticatedRequest>), res);
 
     expect(res.statusCode).toBe(200);
-    expect(res.body.data).toEqual({ month: '2026-11', fss_salary: [line] });
+    expect(res.body.data).toEqual({ month: '2026-11', fss_salary: [line], deductions_1c: null, deductions_1c_info: null });
+  });
+
+  it('удержания 1С месяца (413) — учтённое и строки в ответе листка', async () => {
+    payslip.getPayslipInfo.mockResolvedValue({ month: '2026-11' });
+    deductions.loadDeductions1c.mockResolvedValueOnce(new Map([[42, { counted: '30000.00', source: '30000.00' }]]));
+    const res = makeRes();
+
+    await payrollPaidController.getPayslip(makeReq({ query: { month: '2026-11' } } as Partial<AuthenticatedRequest>), res);
+
+    expect(res.statusCode).toBe(200);
+    expect(deductions.loadDeductions1c).toHaveBeenCalledWith([42], ['2026-11']);
+    expect(res.body.data).toMatchObject({ deductions_1c: '30000.00', deductions_1c_info: { source: '30000.00' } });
   });
 
   it('без доступа к сотруднику — 403, табель не собирается', async () => {

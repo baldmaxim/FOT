@@ -454,6 +454,13 @@ describe('листок: «Остаток»', () => {
     expect(payslipRemainder(closed(), 'error', [{ amount: '1.00' }])).toBeNull();
   });
 
+  it('учтённые удержания 1С (413) вычитаются вместе с «ФСС в ЗП»; нет — как раньше', () => {
+    expect(payslipRemainder(closed({ net: '100000.00' }), 40_000, [], '30000.00')).toBe(30_000);
+    expect(payslipRemainder(closed({ net: '100000.00' }), 40_000, [{ amount: '2584.20' }], '30000.00')).toBe(27_415.8);
+    expect(payslipRemainder(closed({ net: '100000.00' }), 40_000, [], null)).toBe(60_000);
+    expect(payslipRemainder(preliminary({ net: '0.30' }), 0.1, [], '0.20')).toBe(0);
+  });
+
   it('ведомости не загрузились, итог неизвестен или расчёта нет — остатка нет', () => {
     expect(payslipRemainder(closed(), 'error')).toBeNull();
     expect(payslipRemainder(preliminary({ net: null }), 0)).toBeNull();

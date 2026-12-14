@@ -114,6 +114,34 @@ export interface IPayrollCalcColumnsResult {
 /** Столбцы ФОТ строки ещё считаются (pending) или расчёт не удался (error); нет поля — готово. Только на фронте. */
 export type PayrollCalcStatus = 'pending' | 'error';
 
+/** Вид удержания 1С (статья «Оплачено»). */
+export type Deduction1cKind = 'loan_repayment' | 'writ_deduction' | 'third_party' | 'bank_fees';
+/** Документ 1С, которым удержано. */
+export type Deduction1cSource = 'salary' | 'bonus' | 'dismissal' | 'vacation' | 'sick_leave' | 'other';
+export type Deduction1cSkipReason =
+  | 'before_counted_from' | 'unmatched' | 'organization_mismatch' | 'gph' | 'already_in_payout' | 'unknown_source';
+/** Что мешает отдать остаток: нет снимка, строка без сотрудника/другой организации, документ «прочее», дубль с ФОТ. */
+export type Deduction1cIssue = 'pending' | 'unmatched' | 'unknown_source' | 'duplicate';
+
+export interface IDeduction1cLine {
+  month: string;
+  organization_inn: string;
+  kind: Deduction1cKind;
+  source: Deduction1cSource;
+  amount: string;
+  counted: boolean;
+  skip_reason: Deduction1cSkipReason | null;
+}
+
+/** Удержания 1С сотрудника за месяцы (миграция 413). */
+export interface IDeductions1cInfo {
+  /** Всё, что пришло из 1С, справочно. */
+  source: string | null;
+  issues: Deduction1cIssue[];
+  duplicates: Array<{ month: string; kinds: Deduction1cKind[] }>;
+  lines: IDeduction1cLine[];
+}
+
 export interface IPayrollTermsRow {
   /** «Расчёты» за месяцы: 'fired' — уволенный, под ФИО подпись с dismissal_date (YYYY-MM-DD). Нет у старого бэкенда. */
   employment_status?: string | null;
@@ -193,6 +221,13 @@ export interface IPayrollTermsRow {
    * 411), NUMERIC строкой; вычитается из «Остатка к выплате», в «Сумму» не входит. null — нет; нет у старого бэкенда.
    */
   fss_salary?: string | null;
+  /**
+   * Только при paid_months: удержания 1С (займ, исп. документ, третье лицо, банк. издержки; миграция 413), учтённые в
+   * «Остатке к выплате», NUMERIC строкой; строк из 1С нет — null; нет у старого бэкенда.
+   */
+  deductions_1c?: string | null;
+  /** Что пришло из 1С, почему не учтено и что мешает отдать остаток; ничего — null. */
+  deductions_1c_info?: IDeductions1cInfo | null;
   /** «Расчёты»: перечислено по ведомостям 1С за месяцы, по способам выплаты; null — ведомостей нет. */
   card_payouts_by_method?: IPayrollCardPayoutByMethod[] | null;
   /** «Расчёты»: столбцы по расчёту ФОТ закрытого табеля; нет поля — сервер не считал (старый бэкенд, «весь период»). */
@@ -450,6 +485,9 @@ export interface IPayrollPayslipInfo {
   schedules?: IPayslipSchedule[];
   /** «ФСС в ЗП» месяца — строки реестров ФСС с галочкой «Отражать в ЗП» (миграция 411); нет у старого бэкенда. */
   fss_salary?: IPayslipFssLine[];
+  /** Удержания 1С месяца, учтённые в «Остатке» (миграция 413); нет — null; нет у старого бэкенда. */
+  deductions_1c?: string | null;
+  deductions_1c_info?: IDeductions1cInfo | null;
 }
 
 /** Строка «ФСС в ЗП» листка: реестр, период больничного, дни, сумма к выплате (NUMERIC строкой). */

@@ -11,7 +11,7 @@ export type PayrollTableColumn =
   | 'deductions' | 'calc_remainder'
   | 'calc_rate' | 'calc_timesheet' | 'calc_timesheet_base' | 'calc_overtime' | 'calc_travel' | 'calc_vacation'
   | 'calc_sick' | 'calc_housing' | 'paid_recalc' | 'calc_supplements' | 'calc_deductions' | 'calc_net' | 'card_payouts'
-  | 'fss_payments' | 'fss_salary';
+  | 'fss_payments' | 'fss_salary' | 'deductions_1c';
 
 /** Столбцы условий с сортировкой и фильтром; суммы «Выплачено» и «Расчётов» их не имеют. */
 const SORTABLE_COLUMNS: ReadonlySet<PayrollTableColumn> = new Set<PayrollTableColumn>([
@@ -58,6 +58,7 @@ export const PAYROLL_CALC_TABLE_COLUMNS: PayrollTableColumns = [
   { key: 'calc_sick', label: 'Больничные' },
   { key: 'fss_payments', label: 'Выплаты ФСС (1С)' },
   { key: 'fss_salary', label: 'ФСС в ЗП' },
+  { key: 'deductions_1c', label: 'Удержания 1С в ЗП' },
   { key: 'paid_recalc', label: 'Перерасчёт за пред. месяц' },
   { key: 'calc_supplements', label: 'Доплаты' },
   { key: 'calc_deductions', label: 'Удержания (ФОТ)' },

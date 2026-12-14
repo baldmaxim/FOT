@@ -8,7 +8,8 @@
  * Выплаты — ведомости 1С за месяц начисления, в ЛК одной строкой на вид («Аванс — 55 000,50»): номеров и дат ведомостей
  * сотрудник не видит (решение 03.12.2026), ведомости одного вида сложены.
  *
- * Сальдо = итог − выплачено − «ФСС в ЗП» (строки реестров ФСС с галочкой «Отражать в ЗП», миграция 411), за месяц: у месяца ФОТ итоги берутся из расчёта (calc.accrued/deducted/net) — то же число,
+ * Сальдо = итог − выплачено − «ФСС в ЗП» (строки реестров ФСС с галочкой «Отражать в ЗП», миграция 411) − удержания
+ * 1С, учтённые в остатке (займ, исп. документ, третье лицо, банк. издержки, миграция 413; блок «Удержано при выплате»), за месяц: у месяца ФОТ итоги берутся из расчёта (calc.accrued/deducted/net) — то же число,
  * что «Остаток к выплате» на «Расчётах». Месяц ФОТ без единой ведомости не «оплачен» — листок «ещё не готов» (иначе
  * сальдо было бы всем начисленным). У месяца 1С сальдо — только при ведомостях. Деньги — в целых копейках, NUMERIC-строки
  * на выходе.
@@ -24,6 +25,7 @@ import {
 import type { IEmployeePayout1c } from './payroll-1c-payouts.service.js';
 import type { IPayslipSchedule, IPayslipWorkedDays } from './payroll-payslip.rules.js';
 import { centsToAmount, toCents } from './payroll-summary.attribution.js';
+import { DEDUCTION_1C_KINDS, type Deduction1cKind } from './payroll-1c-deductions.rules.js';
 
 type BrigadePart = Extract<PayrollCalcLinePart, { kind: 'brigade' }>;
 
@@ -70,6 +72,12 @@ export interface IEmployeePayslipPayout {
   amount: string;
 }
 
+/** Удержано при выплате (миграция 413): вид удержания (подпись — статья «Оплачено» на фронте) и сумма за месяц. */
+export interface IEmployeePayslipWithheld {
+  kind: Deduction1cKind;
+  amount: string;
+}
+
 export interface IEmployeePayslipReady {
   state: 'ready';
   month: string;
@@ -93,6 +101,9 @@ export interface IEmployeePayslipReady {
   payouts: IEmployeePayslipPayout[];
   /** null — ведомостей за месяц нет (только у месяца 1С). */
   paid_total: string | null;
+  /** Удержано при выплате — по видам, нулевые не показываются; пусто — удержаний нет. */
+  withheld: IEmployeePayslipWithheld[];
+  withheld_total: string | null;
   balance: string | null;
   /** Первый просмотр сотрудником (ISO, UTC); null — ещё не открывал. Заполняет сервис. */
   viewed_at: string | null;
@@ -145,6 +156,15 @@ interface IPayslipTotals {
   netCents: number;
 }
 
+/** Удержания 1С по видам, в порядке видов; нулевые итоги видов (сторно) не показываются. */
+export const groupWithheld = (lines: readonly IEmployeePayslipWithheld[]): IEmployeePayslipWithheld[] => {
+  const byKind = new Map<Deduction1cKind, number>();
+  for (const line of lines) byKind.set(line.kind, (byKind.get(line.kind) ?? 0) + toCents(line.amount));
+  return DEDUCTION_1C_KINDS
+    .filter(kind => (byKind.get(kind) ?? 0) !== 0)
+    .map(kind => ({ kind, amount: centsToAmount(byKind.get(kind) as number) }));
+};
+
 /** Итоги, выплаты и сальдо — общий хвост обоих источников. */
 const finish = (
   header: IEmployeePayslipHeader,
@@ -154,9 +174,12 @@ const finish = (
   payoutRows: readonly IEmployeePayout1c[],
   totals: IPayslipTotals,
   fssCents: number,
+  withheldLines: readonly IEmployeePayslipWithheld[],
 ): IEmployeePayslipReady => {
   const payouts = groupPayouts(payoutRows);
   const paidCents = payouts.length > 0 ? sumCents(payouts.map(payout => payout.amount)) : null;
+  const withheld = groupWithheld(withheldLines);
+  const withheldCents = sumCents(withheld.map(line => line.amount));
   return {
     state: 'ready',
     month: header.month,
@@ -174,7 +197,9 @@ const finish = (
     net_total: centsToAmount(totals.netCents),
     payouts,
     paid_total: paidCents === null ? null : centsToAmount(paidCents),
-    balance: paidCents === null ? null : centsToAmount(totals.netCents - paidCents - fssCents),
+    withheld,
+    withheld_total: withheld.length > 0 ? centsToAmount(withheldCents) : null,
+    balance: paidCents === null ? null : centsToAmount(totals.netCents - paidCents - fssCents - withheldCents),
     viewed_at: null,
   };
 };
@@ -189,6 +214,7 @@ export const buildPayslipFrom1c = (
   paid: readonly IPayrollPaidAmount[],
   payoutRows: readonly IEmployeePayout1c[],
   fssCents = 0,
+  withheld: readonly IEmployeePayslipWithheld[] = [],
 ): IEmployeePayslipReady => {
   const rows = paid
     .filter(row => row.month === header.month && toCents(row.amount) !== 0)
@@ -207,7 +233,7 @@ export const buildPayslipFrom1c = (
     accruedCents,
     deductedCents,
     netCents: accruedCents - deductedCents,
-  }, fssCents);
+  }, fssCents, withheld);
 };
 
 /** Пропуски расчёта, при которых листок ФОТ неполон: нет отпускных/больничных/учебных из 1С. */
@@ -274,6 +300,7 @@ export const buildPayslipFromFot = (
   calc: IPayrollCalcResult,
   payoutRows: readonly IEmployeePayout1c[],
   fssCents = 0,
+  withheld: readonly IEmployeePayslipWithheld[] = [],
 ): EmployeePayslip => {
   if (payoutRows.length === 0 || calc.net === null) return { state: 'not_ready', month: header.month };
   const accruals = calc.lines
@@ -291,5 +318,5 @@ export const buildPayslipFromFot = (
     accruedCents: toCents(calc.accrued),
     deductedCents: toCents(calc.deducted),
     netCents: toCents(calc.net),
-  }, fssCents);
+  }, fssCents, withheld);
 };

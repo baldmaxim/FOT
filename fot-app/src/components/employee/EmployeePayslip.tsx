@@ -10,6 +10,7 @@ import {
 } from '../../utils/employeePayslip';
 import { formatDate } from '../../utils/formatMoney';
 import { payslipAccrualLabel, payslipAccruedMeta } from '../../utils/payslipDocument';
+import { DEDUCTION_1C_KIND_LABELS } from '../../utils/payrollDeductions1c';
 import { formatPayslipSchedules } from '../../utils/payrollPayslip';
 import { formatMonthLabel } from '../../utils/timesheetApprovalPeriod';
 import styles from './EmployeePayslip.module.css';
@@ -46,7 +47,8 @@ const TotalRow: FC<{ label: string; amount: string }> = ({ label, amount }) => (
 
 /**
  * Расчётный лист месяца в ЛК: как бумажный листок 1С, но компактно — «Начислено» с расшифровкой строк (как в окне
- * «Расчётов») слева, «Удержано», «Итого» и «Выплачено» по видам справа (на телефоне — друг под другом), внизу — без сальдо (скрыто).
+ * «Расчётов») слева, «Удержано», «Итого», «Выплачено» по видам и «Удержано при выплате» (займ, исп. документ — миграция
+ * 413) справа (на телефоне — друг под другом), внизу — без сальдо (скрыто).
  * У выплаты под видом — дата ведомости; источник сумм и номера ведомостей не показываются. Тот же вид — в окне
  * «Расчётные листы».
  */
@@ -121,6 +123,22 @@ export const EmployeePayslip: FC<IEmployeePayslipProps> = ({ payslip, note = nul
                 </tbody>
                 <tfoot>
                   <TotalRow label="Всего выплачено" amount={payslip.paid_total} />
+                </tfoot>
+              </table>
+            </>
+          )}
+
+          {(payslip.withheld?.length ?? 0) > 0 && payslip.withheld_total && (
+            <>
+              <h3 className={styles.blockTitle}>Удержано при выплате</h3>
+              <table className={styles.table}>
+                <tbody>
+                  {payslip.withheld?.map(line => (
+                    <Row key={line.kind} label={DEDUCTION_1C_KIND_LABELS[line.kind]} amount={line.amount} />
+                  ))}
+                </tbody>
+                <tfoot>
+                  <TotalRow label="Всего удержано при выплате" amount={payslip.withheld_total} />
                 </tfoot>
               </table>
             </>

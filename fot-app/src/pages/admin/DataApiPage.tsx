@@ -296,6 +296,8 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
   const [allowPayouts, setAllowPayouts] = useState(apiKey.allow_payroll_payouts_import === true);
   // Приём реестров прямых выплат ФСС из 1С (миграция 411): «Справочник» → «Реестры ФСС», в зарплату — по галочке.
   const [allowFss, setAllowFss] = useState(apiKey.allow_payroll_fss_import === true);
+  // Приём удержаний из 1С (миграция 413): займ, исп. документ, третье лицо, банк. издержки — вычет из «Остатка» с ноября 2026.
+  const [allowDeductions, setAllowDeductions] = useState(apiKey.allow_payroll_deductions_import === true);
   // Чтение «Остатка к выплате» (миграция 390): 1С по нему платит премии — включают после сверки с 1С.
   const [allowRemainder, setAllowRemainder] = useState(apiKey.allow_payroll_remainder_read === true);
   // Права на учётки портала (410, 412) и разрешённые IP: ключ с правами меняется только с кодом 2FA.
@@ -405,6 +407,9 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
       }
       if (allowFss !== (apiKey.allow_payroll_fss_import === true)) {
         await dataApiService.updateKey(apiKey.id, { allow_payroll_fss_import: allowFss, ...withCode });
+      }
+      if (allowDeductions !== (apiKey.allow_payroll_deductions_import === true)) {
+        await dataApiService.updateKey(apiKey.id, { allow_payroll_deductions_import: allowDeductions, ...withCode });
       }
       if (allowRemainder !== (apiKey.allow_payroll_remainder_read === true)) {
         await dataApiService.updateKey(apiKey.id, { allow_payroll_remainder_read: allowRemainder, ...withCode });
@@ -566,6 +571,20 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
                       Разрешить приём реестров прямых выплат ФСС из 1С (POST /payroll/fss)
                       <div className={styles.muted}>
                         Реестры — в «Справочник» → «Реестры ФСС». Зарплату уменьшают только строки с галочкой «Отражать в ЗП».
+                      </div>
+                    </span>
+                  </label>
+                  <label className={styles.permissionRow}>
+                    <input
+                      type="checkbox"
+                      checked={allowDeductions}
+                      onChange={e => setAllowDeductions(e.target.checked)}
+                      className={styles.permissionCheck}
+                    />
+                    <span>
+                      Разрешить приём удержаний из 1С (POST /payroll/deductions)
+                      <div className={styles.muted}>
+                        Займ, исполнительный документ, третье лицо, банковские издержки. С ноября 2026 вычитаются из «Остатка к выплате»; список — «Справочник» → «Удержания 1С».
                       </div>
                     </span>
                   </label>
@@ -882,6 +901,7 @@ export const DataApiPage: FC = () => {
                       {key.allow_payroll_dismissal_import && <span className={styles.tag}>Увольнения</span>}
                       {key.allow_payroll_payouts_import && <span className={styles.tag}>Ведомости</span>}
                       {key.allow_payroll_fss_import && <span className={styles.tag}>ФСС</span>}
+                      {key.allow_payroll_deductions_import && <span className={styles.tag}>Удержания</span>}
                       {key.allow_payroll_remainder_read && <span className={styles.tag}>Остаток</span>}
                       {key.allow_portal_accounts_read && <span className={styles.tag}>Учётки</span>}
                       {key.allow_portal_password_verify && <span className={styles.tag}>Пароль</span>}

@@ -218,6 +218,26 @@ describe('buildPayslipFromFot', () => {
     expect(slip.net_total).toBe('183230.00');
   });
 
+  it('удержано при выплате (413): по видам, сальдо минус учтённое; пусто — блока нет', () => {
+    const slip = ready(buildPayslipFromFot(header({ month: '2026-11' }), fotCalc, paidOctober.map(p => ({ ...p, month: '2026-11' })), 0, [
+      { kind: 'writ_deduction', amount: '10000.00' },
+      { kind: 'loan_repayment', amount: '30000.00' },
+      { kind: 'writ_deduction', amount: '875.00' },
+      { kind: 'bank_fees', amount: '100.00' },
+      { kind: 'bank_fees', amount: '-100.00' },
+    ]));
+    expect(slip.withheld).toEqual([
+      { kind: 'loan_repayment', amount: '30000.00' },
+      { kind: 'writ_deduction', amount: '10875.00' },
+    ]);
+    expect(slip.withheld_total).toBe('40875.00');
+    expect(slip.balance).toBe('59125.00');
+    const plain = ready(buildPayslipFromFot(header({ month: '2026-10' }), fotCalc, paidOctober));
+    expect(plain.withheld).toEqual([]);
+    expect(plain.withheld_total).toBeNull();
+    expect(plain.balance).toBe('100000.00');
+  });
+
   it('итоги — из расчёта, а не суммой показанных строк', () => {
     const slip = ready(buildPayslipFromFot(header({ month: '2026-10' }), { ...fotCalc, accrued: '183730.01', net: '183230.01' }, paidOctober));
     expect(slip.accrued_total).toBe('183730.01');

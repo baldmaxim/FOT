@@ -52,12 +52,14 @@ const pay = (method: string, amount: string) => ({ method, amount });
 describe('remainderRow — сумма (как calcRemainderAmount экрана)', () => {
   it('«Сумма» минус все ведомости месяца, в копейках', () => {
     const row = remainderRow(input({ payouts: [pay('Аванс', '50000.00'), pay('Зарплата за месяц', '35000.00')] }));
-    expect(row).toEqual({ ready: true, reasons: [], remainder: '35000.00', net: '120000.00', paid: '85000.00', fss: '0.00' });
+    expect(row).toEqual({ ready: true, reasons: [], remainder: '35000.00', net: '120000.00', paid: '85000.00', fss: '0.00', deductions_1c: '0.00',
+    });
   });
 
   it('«ФСС в ЗП» (411) вычитается отдельно от ведомостей: paid прежний, проверки ведомостей его не видят', () => {
     const row = remainderRow(input({ payouts: [pay('Аванс', '50000.00')], fss: '2584.20' }));
-    expect(row).toEqual({ ready: true, reasons: [], remainder: '67415.80', net: '120000.00', paid: '50000.00', fss: '2584.20' });
+    expect(row).toEqual({ ready: true, reasons: [], remainder: '67415.80', net: '120000.00', paid: '50000.00', fss: '2584.20', deductions_1c: '0.00',
+    });
   });
 
   it('выплат нет — вся «Сумма»; ноль — 0.00', () => {
@@ -233,7 +235,9 @@ describe('approvalGate — отметка «К выплате»', () => {
   });
 
   it('нет отметки, изменилась «Сумма» или выплаты — not_approved, суммы нет', () => {
-    const blocked = { ready: false, reasons: ['not_approved'], remainder: null, net: '120000.00', paid: '50000.00', fss: '0.00' };
+    const blocked = {
+      ready: false, reasons: ['not_approved'], remainder: null, net: '120000.00', paid: '50000.00', fss: '0.00', deductions_1c: '0.00',
+    };
     expect(approvalGate(ready, null)).toEqual(blocked);
     expect(approvalGate(ready, { net: '119999.99', paid: '50000.00', fss: '0.00' })).toEqual(blocked);
     expect(approvalGate(ready, { net: '120000.00', paid: '40000.00', fss: '0.00' })).toEqual(blocked);
@@ -301,6 +305,45 @@ describe('remainderContentHash — хеш строки для 1С', () => {
     expect(remainderContentHash({ ...base, fss: '0.00' })).toBe(hash);
     expect(remainderContentHash({ ...base, fss: '2584.20', remainder: '67415.80' }))
       .not.toBe(remainderContentHash({ ...base, remainder: '67415.80' }));
+  });
+
+  it('удержания 1С (413): 0 — хеш прежний (и со «ФСС в ЗП»); не 0 — своей меткой, не путаются с ФСС той же суммы', () => {
+    const hash = remainderContentHash(base);
+    expect(remainderContentHash({ ...base, deductions1c: '0.00' })).toBe(hash);
+    const withFss = { ...base, fss: '2584.20', remainder: '67415.80' };
+    expect(remainderContentHash({ ...withFss, deductions1c: '0.00' })).toBe(remainderContentHash(withFss));
+    const asDeduction = remainderContentHash({ ...base, deductions1c: '2584.20', remainder: '67415.80' });
+    expect(asDeduction).not.toBe(remainderContentHash(withFss));
+    expect(asDeduction).not.toBe(remainderContentHash({ ...base, remainder: '67415.80' }));
+  });
+});
+
+describe('удержания 1С (413) в остатке', () => {
+  it('вычитаются отдельно от ведомостей и ФСС: paid и проверки ведомостей прежние', () => {
+    const row = remainderRow(input({ payouts: [pay('Аванс', '50000.00')], fss: '2584.20', deductions1c: '30000.00' }));
+    expect(row).toEqual({
+      ready: true, reasons: [], remainder: '37415.80', net: '120000.00', paid: '50000.00', fss: '2584.20', deductions_1c: '30000.00',
+    });
+  });
+
+  it('сторно (минус) возвращает в остаток', () => {
+    expect(remainderRow(input({ deductions1c: '-100.10' })).remainder).toBe('120100.10');
+  });
+
+  it('препятствия — причины строки, остатка нет', () => {
+    const row = remainderRow(input({ deductions1c: '30000.00', deductionIssues: ['pending', 'unmatched', 'unknown_source', 'duplicate'] }));
+    expect(row).toMatchObject({
+      ready: false, remainder: null,
+      reasons: ['deductions_pending', 'unmatched_deduction', 'deduction_unknown_source', 'deduction_duplicate'],
+    });
+  });
+
+  it('ворота «К выплате»: отметка без удержания не пропускает остаток с удержанием; с той же суммой — пропускает', () => {
+    const withDeduction = remainderRow(input({ payouts: [pay('Аванс', '50000.00')], deductions1c: '10875.00' }));
+    const before = { net: '120000.00', paid: '50000.00', fss: '0.00' };
+    expect(approvalGate(withDeduction, before)).toMatchObject({ ready: false, reasons: ['not_approved'] });
+    expect(approvalGate(withDeduction, { ...before, deductions_1c: '0.00' })).toMatchObject({ reasons: ['not_approved'] });
+    expect(approvalGate(withDeduction, { ...before, deductions_1c: '10875.00' })).toMatchObject({ ready: true, remainder: '59125.00' });
   });
 });
 

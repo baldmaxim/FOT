@@ -84,6 +84,8 @@ tags:
     description: Ведомости выплаты из 1С — зарплата, аванс, отпуска, больничные, увольнения, премии («Выплаты на карту (1С)»).
   - name: fss
     description: Реестры прямых выплат ФСС из 1С — справочник ФОТ; в «Остаток» — только строки «Отражать в ЗП».
+  - name: deductions
+    description: Удержания из 1С (займ, исп. документ, третье лицо, банк. издержки) — снимок месяца; с 2026-11 вычитаются из «Остатка».
   - name: remainder
     description: «Остаток к выплате» — премия, которую 1С должна выплатить сотруднику за месяц (по нему 1С формирует «Премии»).
   - name: employees
@@ -1295,6 +1297,182 @@ paths:
           description: '`unsupported_media_type` — нужен application/xml.'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+  /payroll/deductions:
+    post:
+      tags: [deductions]
+      operationId: postPayrollDeductions
+      summary: Снимок удержаний 1С за месяц по организации — займ, исполнительный документ, третье лицо, банк. издержки
+      description: |
+        JSON-снимок «организация × месяц начисления»: все строки четырёх видов, каждый новый целиком заменяет прежний
+        (`rows: []` — удержаний нет). С месяца 2026-11 учтённые строки вычитаются из «Остатка к выплате»
+        (`counted_deductions`), «Сумма» не меняется; раньше — только хранятся. `version` назначается при формировании
+        снимка и хранится с телом: повтор — то же тело и номер (`unchanged`), меньший номер после большего — `stale`,
+        тот же номер с другим содержимым — 409. Право ключа — `allow_payroll_deductions_import`. `dry_run=1` — без
+        записи. Подробно — раздел «Удержания из 1С» API_1C.md.
+      parameters:
+        - name: dry_run
+          in: query
+          schema:
+            type: string
+            enum: ['0', '1', 'true', 'false']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [organization_inn, month, version, rows]
+              properties:
+                organization_inn:
+                  type: string
+                  enum: ['7736255508', '7705794997']
+                month:
+                  type: string
+                  pattern: '^\d{4}-(0[1-9]|1[0-2])$'
+                  description: Месяц начисления, к которому относится удержание (ПериодРегистрации).
+                version:
+                  type: integer
+                  minimum: 1
+                  maximum: 9007199254740991
+                rows:
+                  type: array
+                  maxItems: 5000
+                  items:
+                    type: object
+                    required: [employee, kind, source, amount]
+                    properties:
+                      employee:
+                        type: object
+                        description: Нужен `employee_id` (ID_FOT) или `id_all`.
+                        properties:
+                          employee_id:
+                            type: [integer, 'null']
+                            minimum: 1
+                          id_all:
+                            type: [string, 'null']
+                            format: uuid
+                          full_name:
+                            type: [string, 'null']
+                            maxLength: 300
+                      kind:
+                        type: string
+                        enum: [loan_repayment, writ_deduction, third_party, bank_fees]
+                      source:
+                        type: string
+                        enum: [salary, bonus, dismissal, vacation, sick_leave, other]
+                        description: |
+                          Документ 1С: `salary`, `bonus`, `dismissal` — вычитаются; `vacation`, `sick_leave` — уже в
+                          ведомости отпуска или больничного, не вычитаются; `other` — не вычитается и блокирует остаток
+                          сотрудника (`deduction_unknown_source`).
+                      amount:
+                        type: string
+                        pattern: '^-?\d{1,8}\.\d{2}$'
+                        description: Ровно 2 знака после точки, по модулю до 10000000.00; минус — сторно; 0 отбрасывается.
+      responses:
+        '200':
+          description: Снимок принят (или не применён — `stale`), строки с учётом.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    const: true
+                  dry_run:
+                    type: boolean
+                  action:
+                    type: string
+                    enum: [new, replaced, unchanged, stale]
+                  organization_inn:
+                    type: string
+                  month:
+                    type: string
+                  version:
+                    type: integer
+                  stored_version:
+                    type: integer
+                    description: Версия, которая хранится (у `stale` — более новая).
+                  counted_from:
+                    type: string
+                    const: '2026-11'
+                  rows:
+                    type: integer
+                  total:
+                    type: string
+                  counted_total:
+                    type: string
+                    description: Сколько из снимка вычитается из остатка.
+                  lines:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        index:
+                          type: integer
+                        employee_id:
+                          type: [integer, 'null']
+                        kind:
+                          type: string
+                        source:
+                          type: string
+                        amount:
+                          type: string
+                        counted:
+                          type: boolean
+                        skip_reason:
+                          type: [string, 'null']
+                          enum: [before_counted_from, unmatched, organization_mismatch, gph, already_in_payout, unknown_source, null]
+                  unmatched:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        index:
+                          type: integer
+                        employee_id:
+                          type: [integer, 'null']
+                        id_all:
+                          type: [string, 'null']
+                        full_name:
+                          type: [string, 'null']
+                        reason:
+                          type: string
+                          enum: [not_found, id_all_mismatch, id_all_ambiguous]
+                        message:
+                          type: string
+                  fot_duplicates:
+                    type: array
+                    description: Учтённая строка и удержание ФОТ того же вида в месяце — остаток не отдаётся, пока ФОТ не уберёт своё.
+                    items:
+                      type: object
+                      properties:
+                        employee_id:
+                          type: integer
+                        full_name:
+                          type: [string, 'null']
+                        kind:
+                          type: string
+                  warnings:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        code:
+                          type: string
+                        message:
+                          type: string
+        '400':
+          description: '`invalid_body` — поля в `errors[]` (`path`, `message`); `retryable: false`.'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: '`busy` (повторить через `Retry-After`), `revision_conflict` (та же версия с другим содержимым).'
+        '413':
+          description: '`payload_too_large` — больше 5000 строк или 2 МБ.'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /payroll/remainder:
     get:
       tags: [remainder]
@@ -1302,7 +1480,8 @@ paths:
       summary: «Остаток к выплате» сотрудников месяца — премия к оплате
       description: |
         То же число, что в «Зарплата → Расчёты»: «Сумма» ФОТ (на руки, минус удержания ФОТ) минус все ведомости 1С месяца
-        начисления минус «ФСС в ЗП» (`counted_fss`). Только там, где по нему можно платить (`ready: true`), иначе `remainder: null` и `reasons`. Брать
+        начисления минус «ФСС в ЗП» (`counted_fss`) минус удержания 1С с 2026-11 (`counted_deductions`, `POST
+        /payroll/deductions`). Только там, где по нему можно платить (`ready: true`), иначе `remainder: null` и `reasons`. Брать
         `export_state: ready` (`ready: true`, `remainder > 0`, ещё не взят) и подтверждать `POST /payroll/remainder/ack`;
         минус — переплата. Положительный остаток — только по сотрудникам, которых
         бухгалтер отправил «К выплате» в «Расчётах» ФОТ и у которых он с тех пор не изменился; иначе `not_approved`.
@@ -2566,7 +2745,7 @@ components:
     PayrollRemainderRow:
       type: object
       required: [employee_id, timesheet_object, month, ready, reasons, remainder, content_hash, export_state, last_export,
-                 counted_payouts, counted_fss]
+                 counted_payouts, counted_fss, counted_deductions]
       properties:
         employee_id:
           type: integer
@@ -2613,7 +2792,8 @@ components:
             enum: [timesheet_not_closed, dismissed_in_month, brigade_not_fixed, not_worked, hourly, no_terms, no_norm, brigade_output,
                    brigade_no_hours, brigade_error, unknown_amount, no_days, vacation_pay, sick_pay, educational_pay,
                    absence_payout_mismatch, dismissal_payout_pending, to_pay_pending, unmatched_payout,
-                   payout_id_conflict, organization_changed, organization_unknown, organization_not_connected, gph,
+                   payout_id_conflict, organization_changed, organization_unknown, organization_not_connected,
+                   deductions_pending, unmatched_deduction, deduction_unknown_source, deduction_duplicate, gph,
                    not_approved]
         remainder:
           type: [string, 'null']
@@ -2621,7 +2801,7 @@ components:
         content_hash:
           type: string
           pattern: ^[0-9a-f]{64}$
-          description: Хеш сумм строки (остаток, «Сумма», выплаты, готовность, причины) — присылать в подтверждении.
+          description: Хеш сумм строки (остаток, «Сумма», выплаты, «ФСС в ЗП», удержания 1С, готовность, причины) — присылать в подтверждении.
         export_state:
           $ref: '#/components/schemas/PayrollRemainderExportState'
         last_export:
@@ -2671,6 +2851,26 @@ components:
                 format: date
               line_id:
                 type: integer
+              amount:
+                type: string
+        counted_deductions:
+          type: array
+          description: |
+            Строки снимков удержаний 1С (`POST /payroll/deductions`), вычтенные из остатка. Не ведомости: в «Премии» и
+            проверку `paid` не входят. Месяцы до 2026-11 — всегда пусто.
+          items:
+            type: object
+            properties:
+              line_id:
+                type: integer
+              organization_inn:
+                type: string
+              kind:
+                type: string
+                enum: [loan_repayment, writ_deduction, third_party, bank_fees]
+              source:
+                type: string
+                enum: [salary, bonus, dismissal]
               amount:
                 type: string
     PayrollRemainderExportState:

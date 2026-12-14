@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 // Расчётный лист в ЛК (миграции 353, 393) на настоящем PostgreSQL: миграции и повтор, доступ по списку / «всем», виден
 // только последний отмеченный месяц и только если сотрудник в нём есть, листок 1С (статьи, выплаты по виду, сальдо),
-// ФОТ-месяц (не готов без закрытой основы, полного расчёта или ведомостей), первый просмотр.
+// ФОТ-месяц (не готов без закрытой основы, полного расчёта или ведомостей), удержания 1С (413) в сальдо, первый просмотр.
 // Табель и расчёт ФОТ подменены (их проверяют свои тесты). Запускается только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД.
 
 const PG_URL = process.env.FOT_TEST_PG_URL;
@@ -16,6 +16,7 @@ const fx = vi.hoisted(() => ({
   calc: null as unknown,
   calcCalls: [] as unknown[][],
   gph: false,
+  deductions: null as unknown,
 }));
 
 vi.mock('../../config/postgres.js', async () => {
@@ -46,6 +47,10 @@ vi.mock('./payroll-month-basis.service.js', () => ({
 vi.mock('../timesheet-export.service.js', () => ({ fetchTimesheetDataForEmployees: vi.fn(async () => ({})) }));
 // «ФСС в ЗП» (411) — в стабе схемы реестров ФСС нет: без строк.
 vi.mock('./payroll-fss.journal.js', () => ({ listEmployeeFssSalary: vi.fn(async () => []) }));
+// Удержания 1С (413): правило учёта проверяет pg-тест остатка, здесь — что с ними делает листок.
+vi.mock('./payroll-1c-deductions.service.js', () => ({
+  loadDeductions1c: vi.fn(async (ids: number[]) => new Map(fx.deductions ? [[ids[0], fx.deductions]] : [])),
+}));
 vi.mock('./payroll-payslip.service.js', () => ({
   splitWorkedDays: vi.fn(() => fx.live),
   loadPayslipSchedules: vi.fn(async () => [{ name: 'ОФИС пятидневка', from: '2026-10-01', to: '2026-10-31' }]),
@@ -146,6 +151,7 @@ describe.skipIf(!PG_URL)('расчётный лист в ЛК (353)', () => {
     fx.calc = null;
     fx.calcCalls = [];
     fx.gph = false;
+    fx.deductions = null;
   });
 
   afterAll(async () => {
@@ -309,6 +315,49 @@ describe.skipIf(!PG_URL)('расчётный лист в ЛК (353)', () => {
     expect(await getEmployeePayslip(YESENOV, '2026-10', req)).toEqual({ state: 'not_ready', month: '2026-10' });
     fx.calc = { state: 'not_closed', reason: 'brigade_open' };
     expect(await getEmployeePayslip(YESENOV, '2026-10', req)).toEqual({ state: 'not_ready', month: '2026-10' });
+  });
+
+  it('удержания 1С (413): «Удержано при выплате» и сальдо; препятствие или учтённое в месяце 1С — не готов', async () => {
+    await q(`INSERT INTO employee_payslip_months (month, source) VALUES ('2026-11-01', 'fot')`);
+    fx.closed.set('2026-11', { workday: 21, dayoff: 0 });
+    fx.calc = {
+      state: 'closed', period_from: '2026-11-01', period_to: '2026-11-30', worked_days: { workday: 21, dayoff: 0 },
+      lines: [{ code: 'contract', amount: '100000.00', parts: [] }],
+      deductions: [], accrued: '100000.00', deducted: '0.00', net: '100000.00', missing: [],
+    };
+    const docs = await q(`INSERT INTO payroll_1c_payout_documents (doc_number, doc_date, period_month, payment_method) VALUES
+      ('АВ-11', '2026-11-20', '2026-11-01', 'Аванс'), ('ПР-11', '2026-12-05', '2026-11-01', 'Премии') RETURNING id`);
+    await q(`INSERT INTO payroll_1c_payout_lines (document_id, line_no, employee_id, amount) VALUES
+      (${docs[0].id}, 1, ${YESENOV}, 40000), (${docs[1].id}, 1, ${YESENOV}, 25000)`);
+    const line = (kind: string, source: string, amount: string, counted: boolean, skip: string | null = null) => ({
+      lineId: 1, month: '2026-11', organizationInn: '7736255508', kind, source, amount, counted, skip_reason: skip,
+    });
+    // Займ 30 000 и третье лицо 5 000 (сторно 1 000 того же вида) учтены; отпуск — уже в выплате, в листок не идёт.
+    fx.deductions = {
+      counted: '34000.00', source: '34700.00', issues: [], months: [],
+      lines: [
+        line('third_party', 'bonus', '5000.00', true), line('loan_repayment', 'salary', '30000.00', true),
+        line('third_party', 'bonus', '-1000.00', true), line('writ_deduction', 'vacation', '700.00', false, 'already_in_payout'),
+      ],
+    };
+    expect(await getEmployeePayslip(YESENOV, '2026-11', req)).toMatchObject({
+      state: 'ready', net_total: '100000.00', paid_total: '65000.00',
+      withheld: [{ kind: 'loan_repayment', amount: '30000.00' }, { kind: 'third_party', amount: '4000.00' }],
+      withheld_total: '34000.00', balance: '1000.00',
+    });
+    // Что-то мешает учесть удержания (нет снимка, дубль с ФОТ…) — сальдо было бы неверным: «ещё не готов».
+    fx.deductions = { counted: null, source: null, issues: ['pending'], months: [], lines: [] };
+    expect(await getEmployeePayslip(YESENOV, '2026-11', req)).toEqual({ state: 'not_ready', month: '2026-11' });
+
+    // Месяц 1С: «Оплачено» могло уже включать удержание — с учтённой строкой не готов, только с неучтёнными — готов без блока.
+    await q(`UPDATE employee_payslip_months SET source = '1c' WHERE month = '2026-11-01'`);
+    await q(`INSERT INTO payroll_paid_amounts (employee_id, month, item_code, amount) VALUES (${YESENOV}, '2026-11-01', 'contract', 100000)`);
+    fx.deductions = { counted: '30000.00', source: '30000.00', issues: [], months: [], lines: [line('loan_repayment', 'salary', '30000.00', true)] };
+    expect(await getEmployeePayslip(YESENOV, '2026-11', req)).toEqual({ state: 'not_ready', month: '2026-11' });
+    fx.deductions = { counted: '0.00', source: '700.00', issues: [], months: [], lines: [line('writ_deduction', 'vacation', '700.00', false, 'already_in_payout')] };
+    expect(await getEmployeePayslip(YESENOV, '2026-11', req)).toMatchObject({
+      state: 'ready', paid_total: '65000.00', withheld: [], withheld_total: null, balance: '35000.00',
+    });
   });
 
   it('ФОТ-месяц: не работал в месяце (принят позже) — листка нет', async () => {

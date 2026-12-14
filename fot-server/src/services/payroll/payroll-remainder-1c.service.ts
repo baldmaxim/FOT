@@ -24,12 +24,16 @@
  * «ФСС в ЗП» (миграция 411) — строки реестров прямых выплат ФСС с галочкой «Отражать в ЗП», месяц отражения — этот
  * месяц (тот же фрагмент, что у экрана, payroll-fss.sql.ts): вычитаются из остатка отдельно от ведомостей, в ответе —
  * counted_fss.
+ *
+ * Удержания 1С (миграция 413) — займ, исполнительный документ, третье лицо, банковские издержки с месяца начисления
+ * ноябрь 2026: тем же правилом, что экран (loadDeductions1c, организации строки — из ROSTER_SQL), вычитаются из остатка,
+ * в ответе — counted_deductions; что мешает их учесть — причины строки.
  */
 import { query, queryOne, runInReadOnlySnapshot } from '../../config/postgres.js';
 import { getContractorRootId } from '../../config/contractor.js';
 import { ORGANIZATIONS } from '../employees-1c-directory.service.js';
 import { excludedFrom1cSql } from '../employees-1c-exclusion.js';
-import { createDepartmentPlacer, effectiveDepartmentSql, type IExportDepartmentRow } from '../employees-export.service.js';
+import { effectiveDepartmentSql, type IExportDepartmentRow } from '../employees-export.service.js';
 import type { IStaffMonthTimesheetObject } from '../staff-month-1c.rules.js';
 import { resolveExportModes } from '../timesheet-export-mode.service.js';
 import { loadObjectMeta, timesheetObjectFromMode } from '../timesheet-version-objects-api.js';
@@ -37,6 +41,9 @@ import { gphMonths, payoutLinesSql, sumCalcColumns } from './payroll-calc-column
 import { getPayoutForEmployees, type IPayoutMetrics } from './payroll-calc.service.js';
 import { PAYOUT_LINE_MONTH_SQL } from './payroll-1c-payouts.parser.js';
 import { fssSalaryLinesSql } from './payroll-fss.sql.js';
+import { loadDeductions1c } from './payroll-1c-deductions.service.js';
+import type { Deduction1cKind, Deduction1cSource } from './payroll-1c-deductions.rules.js';
+import { companyDepartmentIds, employeeMonthOrgCodesSql } from './payroll-employee-organizations.js';
 import { centsToAmount, toCents } from './payroll-summary.attribution.js';
 import { lastDayOfMonth } from './payroll-payslip.rules.js';
 import {
@@ -110,6 +117,15 @@ export interface ICountedFss {
   amount: string;
 }
 
+/** Строка удержания 1С, вычтенная из остатка (миграция 413). */
+export interface ICountedDeduction {
+  line_id: number;
+  organization_inn: string;
+  kind: Deduction1cKind;
+  source: Deduction1cSource;
+  amount: string;
+}
+
 export interface IRemainderApiRow {
   employee_id: number;
   id_all: string | null;
@@ -130,6 +146,8 @@ export interface IRemainderApiRow {
   counted_payouts: ICountedPayout[];
   /** Строки реестров ФСС, вычтенные из остатка; пусто — ФСС в этом месяце зарплату не уменьшает. */
   counted_fss: ICountedFss[];
+  /** Удержания 1С, вычтенные из остатка; пусто — удержаний нет или они не учитываются. */
+  counted_deductions: ICountedDeduction[];
 }
 
 /** Последнее подтверждение 1С: какой остаток взят и в какую ведомость «Премии». */
@@ -145,6 +163,7 @@ interface IExportRow extends IRemainderLastExport {
   net: string;
   paid: string;
   fss: string;
+  deductions_1c: string;
   content_hash: string;
 }
 
@@ -174,6 +193,8 @@ export interface IRemainderDiagnostics {
   net: string | null;
   paid: string;
   fss: string;
+  /** Удержания 1С, учтённые в остатке. */
+  deductions_1c: string;
   payouts: IRemainderPayout[];
 }
 
@@ -220,27 +241,7 @@ const ROSTER_SQL = `
     FROM employees e
     CROSS JOIN LATERAL (SELECT ${effectiveDepartmentSql('e')} AS id) work_dept
     LEFT JOIN employee_hr_profiles h ON h.employee_id = e.id
-    CROSS JOIN LATERAL (
-      SELECT ARRAY(
-        SELECT a.org_department_id FROM employee_assignments a
-         WHERE a.employee_id = e.id AND a.org_department_id IS NOT NULL
-           AND a.org_department_id IS DISTINCT FROM $3::uuid
-           AND a.effective_from <= $5::date AND (a.effective_to IS NULL OR a.effective_to >= $4::date)
-        UNION
-        SELECT de.from_department_id FROM employee_dismissal_events de
-         WHERE de.employee_id = e.id AND de.cancelled IS NOT TRUE AND de.from_department_id IS NOT NULL
-           AND de.from_department_id IS DISTINCT FROM $3::uuid
-           AND de.dismissal_date BETWEEN $4::date AND $5::date
-      ) AS ids
-    ) month_depts
-    CROSS JOIN LATERAL (
-      SELECT ARRAY(
-        SELECT DISTINCT CASE WHEN d = ANY($10::uuid[]) THEN 'su10' ELSE 'sm' END
-          FROM unnest(CASE WHEN cardinality(month_depts.ids) > 0 THEN month_depts.ids ELSE ARRAY[work_dept.id] END) AS d
-         WHERE d = ANY($10::uuid[]) OR d = ANY($11::uuid[])
-         ORDER BY 1
-      ) AS codes
-    ) org
+    CROSS JOIN LATERAL (SELECT ${employeeMonthOrgCodesSql('e', '$3', '$4::date', '$5::date', '$10', '$11')} AS codes) org
    WHERE ${payrollCalcStaffWhereSql('e', 'work_dept.id', '$2', '$6')}
      AND (e.employment_status = 'fired' OR ${payrollWorkedInMonthsSql('e.id', '$6', '$3')})
      AND NOT ${excludedFrom1cSql('e')}
@@ -265,7 +266,7 @@ const PAYOUTS_SQL = `
    ORDER BY l.employee_id, d.doc_date, d.doc_number, d.id`;
 
 const APPROVALS_SQL = `
-  SELECT employee_id, net::text AS net, paid::text AS paid, fss::text AS fss
+  SELECT employee_id, net::text AS net, paid::text AS paid, fss::text AS fss, deductions_1c::text AS deductions_1c
     FROM payroll_remainder_approvals
    WHERE month = $1::date AND employee_id = ANY($2::int[])`;
 
@@ -276,7 +277,8 @@ const APPROVALS_SQL = `
  */
 const LAST_EXPORTS_SQL = `
   SELECT DISTINCT ON (x.employee_id) x.employee_id, x.doc_guid::text AS doc_guid, x.document_ref,
-         x.remainder::text AS remainder, x.net::text AS net, x.paid::text AS paid, x.fss::text AS fss, x.content_hash,
+         x.remainder::text AS remainder, x.net::text AS net, x.paid::text AS paid, x.fss::text AS fss,
+         x.deductions_1c::text AS deductions_1c, x.content_hash,
          to_char(x.acked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS acked_at
     FROM payroll_remainder_exports x
    WHERE x.month = $1::date AND ($2::int[] IS NULL OR x.employee_id = ANY($2::int[]))
@@ -303,19 +305,6 @@ const UNMATCHED_SQL = `
     JOIN payroll_1c_payout_documents d ON d.id = l.document_id
    WHERE l.employee_id IS NULL AND ${PAYOUT_LINE_MONTH_SQL} = $1::date
    ORDER BY d.doc_date, d.doc_number, l.line_no`;
-
-/** Отделы СУ-10 и СМ (с их бригадами) — по верхнему узлу структуры, как организация справочника сотрудников 1С. */
-const companyDepartmentIds = (departments: IExportDepartmentRow[]): { su10: string[]; sm: string[] } => {
-  const placer = createDepartmentPlacer(departments);
-  const su10: string[] = [];
-  const sm: string[] = [];
-  for (const department of departments) {
-    const company = placer.place(department.id).company;
-    if (company === 'su10') su10.push(department.id);
-    else if (company === 'sm') sm.push(department.id);
-  }
-  return { su10, sm };
-};
 
 const organizationCode = (inn: string | null): string | null => {
   if (inn === null) return null;
@@ -359,10 +348,18 @@ export const listPayrollRemainder = async (
     const payoutRows = ids.length === 0 ? [] : await query<IPayoutRow>(PAYOUTS_SQL, [ids, [monthStart]]);
     const fssRows = ids.length === 0 ? [] : await query<IFssRow>(FSS_SQL, [ids, [monthStart]]);
     const unmatchedRows = await query<IUnmatchedPayoutMeta>(UNMATCHED_SQL, [monthStart]);
+    const gphByEmployee = new Map(ids.map(id => [id, gphMonths(terms.get(id) ?? [], [month])] as const));
+    const deductions = await loadDeductions1c(ids, [month], {
+      orgCodes: new Map(roster.map(person => [Number(person.id), new Map([[month, person.org_codes ?? []]])] as const)),
+      gph: gphByEmployee,
+      persons: new Map(roster.map(person => [Number(person.id), { ...person, employee_id: Number(person.id) }] as const)),
+    });
     const approvals = new Map<number, IRemainderApproval>();
     if (options.requireApproval && ids.length > 0) {
       const approvalRows = await query<IRemainderApproval & { employee_id: number }>(APPROVALS_SQL, [monthStart, ids]);
-      for (const row of approvalRows) approvals.set(Number(row.employee_id), { net: row.net, paid: row.paid, fss: row.fss });
+      for (const row of approvalRows) {
+        approvals.set(Number(row.employee_id), { net: row.net, paid: row.paid, fss: row.fss, deductions_1c: row.deductions_1c });
+      }
     }
     const lastExports = new Map<number, IExportRow>();
     if (ids.length > 0) {
@@ -399,12 +396,14 @@ export const listPayrollRemainder = async (
       const byDocument = payouts.map((payout): IRemainderPayout => ({ method: payout.method, amount: payout.amount }));
       const fssLines = fssByEmployee.get(employeeId) ?? [];
       const fss = centsToAmount(fssLines.reduce((sum, line) => sum + toCents(line.amount), 0));
+      const deduction = deductions.get(employeeId);
+      const countedDeductions = (deduction?.lines ?? []).filter(line => line.counted && toCents(line.amount) !== 0);
       const computed = remainderRow({
         calc,
         net: columns.net,
         issues: columns.incomplete.flatMap(item => item.reasons),
         payouts: byDocument,
-        gph: gphMonths(terms.get(employeeId) ?? [], [month]).length > 0,
+        gph: (gphByEmployee.get(employeeId) ?? []).length > 0,
         organizations: codes.length,
         toPayPending: payouts.some(payout => payout.origin === 'to_pay' && Number(payout.amount) !== 0),
         unmatchedPayout: unmatchedLines.some(line => matchesUnmatchedLine({ ...person, employee_id: employeeId }, line)),
@@ -412,13 +411,17 @@ export const listPayrollRemainder = async (
         dismissedInMonth: person.dismissed_in_month === true,
         organizationConnected: codes.length !== 1 || REMAINDER_CONNECTED_ORGANIZATIONS.has(codes[0]),
         fss,
+        deductions1c: deduction?.counted ?? undefined,
+        deductionIssues: deduction?.issues ?? [],
       });
       const result = options.requireApproval ? approvalGate(computed, approvals.get(employeeId) ?? null) : computed;
-      diagnostics.set(employeeId, { net: result.net, paid: result.paid, fss: result.fss, payouts: byDocument });
+      diagnostics.set(employeeId, {
+        net: result.net, paid: result.paid, fss: result.fss, deductions_1c: result.deductions_1c, payouts: byDocument,
+      });
       const counted = payouts.filter(payout => Number(payout.amount) !== 0);
       const contentHash = remainderContentHash({
         employeeId, month, ready: result.ready, reasons: result.reasons, remainder: result.remainder, net: result.net, paid: result.paid,
-        fss: result.fss,
+        fss: result.fss, deductions1c: result.deductions_1c,
       });
       const lastExport = lastExports.get(employeeId) ?? null;
       const consumed = lastExport !== null && counted.some(payout => payout.doc_guid === lastExport.doc_guid);
@@ -459,6 +462,13 @@ export const listPayrollRemainder = async (
             line_id: Number(line.line_id),
             amount: line.amount,
           })),
+        counted_deductions: countedDeductions.map(line => ({
+          line_id: line.lineId,
+          organization_inn: line.organizationInn,
+          kind: line.kind,
+          source: line.source,
+          amount: line.amount,
+        })),
       };
     });
 
@@ -480,6 +490,8 @@ export interface IRemainderExportItem extends IRemainderLastExport {
   paid: string;
   /** «ФСС в ЗП» при подтверждении (миграция 411; у прежних 0). */
   fss: string;
+  /** Удержания 1С при подтверждении (миграция 413; у прежних 0). */
+  deductions_1c: string;
   /** Ведомость «Премии» этого подтверждения уже учтена в ФОТ. */
   consumed: boolean;
 }
@@ -502,6 +514,7 @@ export const listRemainderExports = async (month: string): Promise<IRemainderExp
       net: row.net,
       paid: row.paid,
       fss: row.fss,
+      deductions_1c: row.deductions_1c,
       acked_at: row.acked_at,
       consumed: counted.has(`${Number(row.employee_id)}|${row.doc_guid}`),
     }));
