@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Маршрут бланка приёма (миграции 399 + 401) на настоящем PostgreSQL: «Согласовать оффер» → руководитель → Чепиков →
-// «Принял оффер» → руководитель ОУП назначает оформление → «Оформлен». Повторы, устаревшая версия, отмена с выбором
+// Маршрут бланка приёма (миграции 399 + 401 + 408) на настоящем PostgreSQL: «Согласовать оффер» → руководитель → проверка
+// кадров → Чепиков → «Принял оффер» → руководитель ОУП назначает оформление → «Оформлен». Повторы, устаревшая версия, отмена с выбором
 // статуса кандидата, кандидат и бланк одной транзакцией. Видимость, напоминания, Telegram и время — в
 // hiring-onboarding-visibility.pg.test.ts. Запускается только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД; таблицы — в
 // своей схеме (search_path).
@@ -61,6 +61,7 @@ import {
   declineOnboardingOffer,
   scheduleOnboarding,
 } from './hiring-onboarding-offer.service.js';
+import { passOnboardingToApprover, returnOnboardingByHr } from './hiring-onboarding-review.service.js';
 import {
   actorOf,
   addCandidate,
@@ -71,6 +72,7 @@ import {
   changeCandidateStatus,
   eventKinds,
   fillAndSubmit,
+  fillSubmitAndPass,
   FIRED_ASSIGNEE,
   form,
   HR_CLERK,
@@ -78,6 +80,7 @@ import {
   IT,
   MANAGER,
   OUTSIDER,
+  passToApprover,
   recipientsOf,
   RECRUITER,
   resetOnboardingSchema,
@@ -140,7 +143,7 @@ describe.skipIf(!PG_URL)('бланк приёма: маршрут на PostgreSQ
     expect(await candidateStatus(q, noLogin)).toBe('interview');
   });
 
-  it('весь путь: Чепиков решает (Фетисова — нет), возврат, старая версия — 409, «Принял оффер», оформление, «Оформлен»', async () => {
+  it('весь путь: кадры передают, Чепиков решает (Фетисова — нет), возврат — снова через кадры, старая версия — 409, «Принял оффер», оформление, «Оформлен»', async () => {
     const candidateId = await addCandidate(q);
     const { formId } = await startOffer(candidateId);
     const empty = await form(formId);
@@ -148,7 +151,26 @@ describe.skipIf(!PG_URL)('бланк приёма: маршрут на PostgreSQ
     expect(missing).toBeInstanceOf(OnboardingError);
     expect((missing as OnboardingError).data.missing).toEqual(expect.arrayContaining(['2. Характер договора']));
 
+    // Отправка — на проверку кадрам: всем кадровым админам и админам (Чепиков — admin, тоже), согласующему пока ничего.
     await fillAndSubmit(formId);
+    const inReview = await form(formId);
+    expect(inReview).toMatchObject({ status: 'hr_review', approver_user_id: null });
+    expect(inReview.submitted_at).not.toBeNull();
+    expect(await recipientsOf(q, formId, 'hr_review')).toEqual(sorted(HR_CLERK, APPROVER, HR_HEAD));
+    expect(await recipientsOf(q, formId, 'submitted')).toEqual([]);
+    expect((await submitOnboardingForm(formId, await actorOf(MANAGER), 'старая')).changed).toBe(false);
+    // До проверки кадров согласующий не решает; передать могут только кадры.
+    await expect(decideOnboardingForm(formId, await actorOf(APPROVER), inReview.version, 'approve'))
+      .rejects.toMatchObject({ status: 409 });
+    for (const who of [MANAGER, RECRUITER, OUTSIDER]) {
+      await expect(passOnboardingToApprover(formId, await actorOf(who), inReview.version)).rejects.toMatchObject({ status: 403 });
+    }
+
+    await passOnboardingToApprover(formId, await actorOf(HR_CLERK), inReview.version);
+    expect((await passOnboardingToApprover(formId, await actorOf(HR_CLERK), 'старая')).changed).toBe(false);
+    // Второй проверяющий из старого окна — 409, а не второй «Передать».
+    await expect(passOnboardingToApprover(formId, await actorOf(HR_HEAD), inReview.version))
+      .rejects.toMatchObject({ status: 409 });
     const submitted = await form(formId);
     expect(submitted).toMatchObject({
       status: 'submitted', approver_user_id: userId(APPROVER), approver_name: 'Чепиков Павел Владимирович',
@@ -170,10 +192,13 @@ describe.skipIf(!PG_URL)('бланк приёма: маршрут на PostgreSQ
     expect(await recipientsOf(q, formId, 'returned_info')).toEqual(sorted(RECRUITER, ASSIGNEE));
     expect((await decideOnboardingForm(formId, approver, 'старая', 'return', 'Уточните график')).changed).toBe(false);
 
+    // Исправленный бланк — снова к кадрам, не сразу Чепикову.
     await submitOnboardingForm(formId, await actorOf(MANAGER), (await form(formId)).version);
+    expect((await form(formId)).status).toBe('hr_review');
     // Решение из окна, открытого до возврата, — 409: бланк уже другой.
     await expect(decideOnboardingForm(formId, approver, submitted.version, 'approve'))
       .rejects.toMatchObject({ status: 409, data: { code: 'stale' } });
+    await passToApprover(formId, HR_HEAD);
     await decideOnboardingForm(formId, approver, (await form(formId)).version, 'approve');
     expect((await decideOnboardingForm(formId, approver, 'старая', 'approve')).changed).toBe(false);
     expect(await recipientsOf(q, formId, 'approved')).toEqual(sorted(RECRUITER, ASSIGNEE, MANAGER));
@@ -217,7 +242,8 @@ describe.skipIf(!PG_URL)('бланк приёма: маршрут на PostgreSQ
     expect((await completeOnboardingForm(formId, await actorOf(HR_CLERK), 'старая')).changed).toBe(false);
     expect(await recipientsOf(q, formId, 'completed')).toEqual(sorted(RECRUITER, ASSIGNEE, MANAGER));
     expect(await eventKinds(q, formId)).toEqual([
-      'created', 'submitted', 'returned', 'submitted', 'approved', 'offer_accepted', 'date_changed', 'scheduled', 'completed',
+      'created', 'submitted', 'hr_checked', 'returned', 'submitted', 'hr_checked', 'approved', 'offer_accepted',
+      'date_changed', 'scheduled', 'completed',
     ]);
 
     // Оформлен: новый бланк не завести, статус кандидата не сменить, бланк не отменить.
@@ -231,7 +257,7 @@ describe.skipIf(!PG_URL)('бланк приёма: маршрут на PostgreSQ
   it('«Не согласовать»: бланк закрыт, итог в строке кандидата; новый бланк заполнен прежним', async () => {
     const candidateId = await addCandidate(q);
     const { formId } = await startOffer(candidateId);
-    await fillAndSubmit(formId);
+    await fillSubmitAndPass(formId);
     await decideOnboardingForm(formId, await actorOf(APPROVER), (await form(formId)).version, 'reject', 'Вилка выше бюджета');
     expect(await form(formId)).toMatchObject({ status: 'rejected', return_comment: 'Вилка выше бюджета' });
     expect(await recipientsOf(q, formId, 'rejected')).toEqual(sorted(RECRUITER, ASSIGNEE, MANAGER));
@@ -279,10 +305,17 @@ describe.skipIf(!PG_URL)('бланк приёма: маршрут на PostgreSQ
     expect(await candidateStatus(q, a)).toBe('reserve');
     expect(await recipientsOf(q, atManager, 'cancelled')).toEqual([MANAGER]);
 
+    // На проверке у кадров → «Резерв»: только руководителю (кадры увидят статус в списке).
+    const r = await addCandidate(q);
+    const atHr = (await startOffer(r)).formId;
+    await fillAndSubmit(atHr);
+    await cancelOnboardingForm(atHr, recruiter, (await form(atHr)).version, 'Выход отложен', 'reserve');
+    expect(await recipientsOf(q, atHr, 'cancelled')).toEqual([MANAGER]);
+
     // На согласовании → «Оффер — переоформить»: руководителю и согласующему; новый бланк — сразу.
     const b = await addCandidate(q);
     const atApprover = (await startOffer(b)).formId;
-    await fillAndSubmit(atApprover);
+    await fillSubmitAndPass(atApprover);
     await cancelOnboardingForm(atApprover, recruiter, (await form(atApprover)).version, 'Изменились условия', 'offer');
     expect(await candidateStatus(q, b)).toBe('offer');
     expect(await recipientsOf(q, atApprover, 'cancelled')).toEqual(sorted(MANAGER, APPROVER));
@@ -365,20 +398,69 @@ describe.skipIf(!PG_URL)('бланк приёма: маршрут на PostgreSQ
     }
   });
 
-  it('руководитель бланка — сам согласующий: «Отправить» сразу даёт «Оффер согласован»; согласующего нет — 409', async () => {
+  it('кадры возвращают на доработку: руководителю и рекрутерам, повтор — без изменений; исправленный — снова к кадрам', async () => {
+    const { formId } = await startOffer(await addCandidate(q));
+    await fillAndSubmit(formId);
+    const inReview = await form(formId);
+    await expect(returnOnboardingByHr(formId, await actorOf(MANAGER), inReview.version, 'Уточните оклад'))
+      .rejects.toMatchObject({ status: 403 });
+
+    const hrHead = await actorOf(HR_HEAD);
+    await returnOnboardingByHr(formId, hrHead, inReview.version, 'Уточните оклад');
+    expect((await returnOnboardingByHr(formId, hrHead, 'старая', 'Уточните оклад')).changed).toBe(false);
+    expect(await form(formId)).toMatchObject({
+      status: 'returned', decided_by: userId(HR_HEAD), decided_by_name: 'Фетисова Александра Александровна',
+      return_comment: 'Уточните оклад', approver_user_id: null,
+    });
+    expect(await recipientsOf(q, formId, 'returned')).toEqual([MANAGER]);
+    expect(await recipientsOf(q, formId, 'returned_info')).toEqual(sorted(RECRUITER, ASSIGNEE));
+    // Вернули — «Передать» по старому окну уже нельзя.
+    await expect(passOnboardingToApprover(formId, await actorOf(HR_CLERK), inReview.version))
+      .rejects.toMatchObject({ status: 409 });
+
+    await submitOnboardingForm(formId, await actorOf(MANAGER), (await form(formId)).version);
+    expect((await form(formId)).status).toBe('hr_review');
+    expect(await eventKinds(q, formId)).toEqual(['created', 'submitted', 'returned', 'submitted']);
+  });
+
+  it('двое проверяющих нажали «Передать» разом — одна передача, одно событие, одно уведомление согласующему', async () => {
+    const { formId } = await startOffer(await addCandidate(q));
+    await fillAndSubmit(formId);
+    const version = (await form(formId)).version;
+    const results = await Promise.allSettled([
+      passOnboardingToApprover(formId, await actorOf(HR_CLERK), version),
+      passOnboardingToApprover(formId, await actorOf(HR_HEAD), version),
+    ]);
+    expect(results.filter(r => r.status === 'fulfilled' && r.value.changed)).toHaveLength(1);
+    const failed = results.filter(r => r.status === 'rejected');
+    expect(failed).toHaveLength(1);
+    expect((failed[0] as PromiseRejectedResult).reason).toMatchObject({ status: 409 });
+    expect((await form(formId)).status).toBe('submitted');
+    expect((await eventKinds(q, formId)).filter(kind => kind === 'hr_checked')).toHaveLength(1);
+    expect(await recipientsOf(q, formId, 'submitted')).toEqual([APPROVER]);
+  });
+
+  it('руководитель бланка — сам согласующий: после проверки кадров сразу «Оффер согласован»; согласующего нет — 409 при передаче', async () => {
     const { formId } = await startOffer(await addCandidate(q), '2027-01-20', APPROVER);
     await fillAndSubmit(formId, APPROVER);
+    expect((await form(formId)).status).toBe('hr_review');
+    expect(await recipientsOf(q, formId, 'hr_review')).toEqual(sorted(HR_CLERK, HR_HEAD));
+
+    await passToApprover(formId, HR_CLERK);
     expect(await form(formId)).toMatchObject({
       status: 'approved', decided_by: userId(APPROVER), approver_user_id: userId(APPROVER),
     });
-    expect(await eventKinds(q, formId)).toEqual(['created', 'submitted', 'approved']);
-    expect(await recipientsOf(q, formId, 'approved')).toEqual(sorted(RECRUITER, ASSIGNEE));
+    expect(await eventKinds(q, formId)).toEqual(['created', 'submitted', 'hr_checked', 'approved']);
+    expect(await recipientsOf(q, formId, 'approved')).toEqual(sorted(RECRUITER, ASSIGNEE, APPROVER));
+    expect(await recipientsOf(q, formId, 'submitted')).toEqual([]);
 
     await q(`UPDATE system_settings SET value = '999999' WHERE key = 'hiring_onboarding_approver_employee_id'`);
     try {
       const other = (await startOffer(await addCandidate(q))).formId;
-      await expect(fillAndSubmit(other)).rejects.toMatchObject({ status: 409 });
-      expect((await form(other)).status).toBe('awaiting_manager');
+      await fillAndSubmit(other);
+      expect((await form(other)).status).toBe('hr_review');
+      await expect(passToApprover(other)).rejects.toMatchObject({ status: 409 });
+      expect((await form(other)).status).toBe('hr_review');
     } finally {
       await q(`UPDATE system_settings SET value = '2063' WHERE key = 'hiring_onboarding_approver_employee_id'`);
     }

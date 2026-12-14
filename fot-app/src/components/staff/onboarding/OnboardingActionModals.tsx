@@ -26,6 +26,27 @@ export const OnboardingActionModals: FC<IOnboardingActionModalsProps> = ({ form,
   const name = form.employee_full_name;
 
   switch (modal) {
+    case 'hr_return':
+      return (
+        <OnboardingReturnModal
+          mode="return"
+          employeeName={name}
+          onClose={onClose}
+          onSubmit={comment => run(() => hiringOnboardingService.hrReturn(id, version, comment), 'Бланк возвращён руководителю')}
+        />
+      );
+    case 'hr_pass':
+      return (
+        <OnboardingConfirmModal
+          title="Передать на согласование?"
+          subtitle={name}
+          text={`Бланк уйдёт согласующему${form.current_approver_name ? ` — ${form.current_approver_name}` : ''}, он получит оповещение.`}
+          confirmLabel="Передать"
+          tone="primary"
+          onClose={onClose}
+          onConfirm={() => run(() => hiringOnboardingService.hrPass(id, version), 'Бланк передан на согласование')}
+        />
+      );
     case 'return':
     case 'reject':
       return (

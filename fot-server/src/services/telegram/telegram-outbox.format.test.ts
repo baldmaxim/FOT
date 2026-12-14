@@ -84,6 +84,19 @@ describe('formatTelegramItem: белый список', () => {
     expect(created.body).toContain('Сидоров Сидор Сидорович');
   });
 
+  it('проверка кадров и согласование — разные пачки: Чепиков (admin) получает оба, они не склеиваются', () => {
+    const form = {
+      id: 7, employee_full_name: 'Сидоров С.С.', position_title: 'Инженер ПТО', department_name: null, start_date: '2026-12-15',
+    };
+    const [review] = buildOnboardingNotifications('hr_review', form, ['u-1']);
+    const [submitted] = buildOnboardingNotifications('submitted', form, ['u-1']);
+    const reviewItem = formatTelegramItem(notification(review.type, review.metadata ?? {}, review.body));
+    const submittedItem = formatTelegramItem(notification(submitted.type, submitted.metadata ?? {}, submitted.body));
+    expect(reviewItem).toMatchObject({ groupKey: 'hiring-hr_review', title: 'Бланк заявки на приём ждёт проверки кадров в FOT:' });
+    expect(submittedItem?.groupKey).toBe('hiring-submitted');
+    expect(review.body).toContain('передайте на согласование или верните на доработку');
+  });
+
   it('«Оформлен» — только FOT, без Telegram', () => {
     const [done] = buildOnboardingNotifications('completed', {
       id: 7, employee_full_name: 'Сидоров С.С.', position_title: null, department_name: null, start_date: '2026-12-15',

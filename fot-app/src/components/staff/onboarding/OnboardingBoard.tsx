@@ -34,7 +34,8 @@ const matchesFilter = (form: IOnboardingForm, filter: BoardFilter): boolean => {
 
 /** Действие за мной: заполнить, решить, отметить ответ кандидата, назначить оформление, оформить. */
 const needsMyAction = (form: IOnboardingForm): boolean => (
-  form.caps.can_submit || form.caps.can_decide || form.caps.can_answer_offer || form.caps.can_complete
+  form.caps.can_submit || form.caps.can_hr_review || form.caps.can_decide || form.caps.can_answer_offer
+  || form.caps.can_complete
   || (form.caps.can_schedule && form.status === 'offer_accepted')
 );
 

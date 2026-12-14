@@ -1,12 +1,12 @@
 import { apiClient } from '../api/client';
 
 /**
- * Бланк заявки на приём на работу (миграции 399, 401): приказ №2, 14 пунктов. Маршрут: «Согласовать оффер» →
- * руководитель заполняет → согласующий (Чепиков) → «Принял оффер» → руководитель ОУП назначает оформление →
- * «Оформлен».
+ * Бланк заявки на приём на работу (миграции 399, 401, 408): приказ №2, 14 пунктов. Маршрут: «Согласовать оффер» →
+ * руководитель заполняет → кадры проверяют (кадровый админ или админ) → согласующий (Чепиков) → «Принял оффер» →
+ * руководитель ОУП назначает оформление → «Оформлен».
  */
 export type OnboardingStatus =
-  | 'awaiting_manager' | 'submitted' | 'returned' | 'rejected' | 'approved'
+  | 'awaiting_manager' | 'hr_review' | 'submitted' | 'returned' | 'rejected' | 'approved'
   | 'offer_accepted' | 'scheduled' | 'completed' | 'cancelled';
 export type OnboardingContractType = 'labor' | 'gph' | 'fixed_term';
 export type OnboardingScheduleType = '5_2_holidays' | '5_2_2sat' | '5_2_2sat_holidays' | '5_2_1sat_holidays' | '6_1' | '7_0';
@@ -19,6 +19,8 @@ export interface IOnboardingCaps {
   can_submit: boolean;
   /** Согласовать / вернуть / не согласовать — только текущий согласующий. */
   can_decide: boolean;
+  /** Проверка кадров: передать на согласование или вернуть руководителю — кадровый админ или админ. */
+  can_hr_review: boolean;
   /** «Принял оффер» / «Отказался» — рекрутер заявки. */
   can_answer_offer: boolean;
   can_change_start_date: boolean;
@@ -231,6 +233,16 @@ export const hiringOnboardingService = {
     return action(`${id}/submit`, { version });
   },
 
+  /** Проверка кадров: бланк согласующему. */
+  async hrPass(id: number, version: string): Promise<IOnboardingActionResult> {
+    return action(`${id}/hr-pass`, { version });
+  },
+
+  /** Проверка кадров: бланк руководителю на доработку. */
+  async hrReturn(id: number, version: string, comment: string): Promise<IOnboardingActionResult> {
+    return action(`${id}/hr-return`, { version, comment });
+  },
+
   async approve(id: number, version: string): Promise<IOnboardingActionResult> {
     return action(`${id}/approve`, { version });
   },
@@ -291,6 +303,7 @@ export const hiringOnboardingService = {
 
 export const ONBOARDING_STATUS_LABELS: Record<OnboardingStatus, string> = {
   awaiting_manager: 'Ждёт руководителя',
+  hr_review: 'На проверке у кадров',
   submitted: 'На согласовании',
   returned: 'На доработке',
   rejected: 'Не согласован',
@@ -302,7 +315,7 @@ export const ONBOARDING_STATUS_LABELS: Record<OnboardingStatus, string> = {
 };
 
 export const ONBOARDING_ACTIVE_STATUSES: readonly OnboardingStatus[] = [
-  'awaiting_manager', 'submitted', 'returned', 'approved', 'offer_accepted', 'scheduled',
+  'awaiting_manager', 'hr_review', 'submitted', 'returned', 'approved', 'offer_accepted', 'scheduled',
 ];
 
 /** Закрыт без оформления: после них можно снова «Согласовать оффер». */
@@ -355,7 +368,8 @@ export const MANAGER_REASON_LABELS: Record<OnboardingManagerReason, string> = {
 export const ONBOARDING_EVENT_LABELS: Record<string, string> = {
   created: 'Согласование оффера: бланк у руководителя',
   date_changed: 'Изменена дата выхода',
-  submitted: 'Отправлен на согласование',
+  submitted: 'Отправлен руководителем',
+  hr_checked: 'Проверен кадрами — передан на согласование',
   returned: 'Возвращён на доработку',
   rejected: 'Не согласован',
   approved: 'Оффер согласован',

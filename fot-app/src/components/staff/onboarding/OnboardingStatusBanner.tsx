@@ -12,7 +12,14 @@ export const OnboardingStatusBanner: FC<{ form: IOnboardingFormDetail }> = ({ fo
       return (
         <div className={ui.banner}>
           <span className={ui.bannerTitle}>Согласование оффера</span>
-          Руководитель заполняет бланк и отправляет на согласование{form.current_approver_name ? ` (${form.current_approver_name})` : ''}.
+          Руководитель заполняет бланк и отправляет; кадры проверяют и передают на согласование{form.current_approver_name ? ` (${form.current_approver_name})` : ''}.
+        </div>
+      );
+    case 'hr_review':
+      return (
+        <div className={ui.banner}>
+          <span className={ui.bannerTitle}>На проверке у кадров</span>
+          Кадровый администратор проверяет бланк: передаёт на согласование{form.current_approver_name ? ` (${form.current_approver_name})` : ''} или возвращает руководителю на доработку.
         </div>
       );
     case 'submitted':

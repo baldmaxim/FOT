@@ -103,6 +103,21 @@ export async function listHrHeadUserIds(exec?: DbExecutor): Promise<string[]> {
   return [...new Set(rows.map(row => row.id))];
 }
 
+/**
+ * Кто проверяет бланк перед согласующим (миграция 408): учётки ролей «Кадровый админ» и администраторов — работающие,
+ * с одобренным входом. Им уходит «бланк ждёт проверки»; передать или вернуть может любой из них.
+ */
+export async function listHrReviewerUserIds(exec: DbExecutor): Promise<string[]> {
+  const rows = (await exec.query<{ id: string }>(
+    `SELECT DISTINCT up.id::text AS id
+       FROM user_profiles up
+       JOIN system_roles sr ON sr.id = up.system_role_id
+       JOIN employees e ON e.id = up.employee_id AND e.employment_status = 'active' AND e.is_archived = false
+      WHERE up.is_approved = true AND (sr.is_admin OR sr.code = 'hr_admin')`,
+  )).rows;
+  return rows.map(row => row.id);
+}
+
 /** Учётки ИТ с галочкой «Приём на работу» (работающие, с одобренным входом): им — дата и время оформления. */
 export async function listOnboardingItUserIds(exec: DbExecutor): Promise<string[]> {
   const rows = (await exec.query<{ id: string }>(

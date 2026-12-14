@@ -5,8 +5,8 @@ import ui from './onboarding.module.css';
 import styles from './OnboardingFormPanel.module.css';
 
 export type OnboardingPanelModal =
-  | 'return' | 'reject' | 'approve' | 'offer_accepted' | 'offer_declined' | 'start_date' | 'schedule'
-  | 'complete' | 'cancel' | 'manager';
+  | 'hr_return' | 'hr_pass' | 'return' | 'reject' | 'approve' | 'offer_accepted' | 'offer_declined' | 'start_date'
+  | 'schedule' | 'complete' | 'cancel' | 'manager';
 
 interface IOnboardingFormActionsProps {
   caps: IOnboardingCaps;
@@ -36,8 +36,8 @@ export const OnboardingFormActions: FC<IOnboardingFormActionsProps> = ({
   // Назначить оформление — главное действие шага; перенос назначенного — второстепенное.
   const scheduleMain = caps.can_schedule && status === 'offer_accepted';
   const rescheduleMore = caps.can_schedule && status === 'scheduled';
-  const hasMain = caps.can_edit || caps.can_submit || caps.can_decide || caps.can_answer_offer || scheduleMain
-    || caps.can_complete;
+  const hasMain = caps.can_edit || caps.can_submit || caps.can_hr_review || caps.can_decide || caps.can_answer_offer
+    || scheduleMain || caps.can_complete;
   // На телефоне второстепенные кнопки — под «Ещё», чтобы подвал не съедал экран; с 768px видны всегда.
   const collapsible = hasMain;
   return (
@@ -51,8 +51,18 @@ export const OnboardingFormActions: FC<IOnboardingFormActionsProps> = ({
           )}
           {caps.can_submit && (
             <button type="button" className={`${ui.btn} ${ui.btnPrimary}`} onClick={onSubmit} disabled={busy}>
-              Отправить на согласование
+              Отправить на проверку
             </button>
+          )}
+          {caps.can_hr_review && (
+            <>
+              <button type="button" className={ui.btn} onClick={() => onOpen('hr_return')} disabled={busy}>
+                Вернуть на доработку
+              </button>
+              <button type="button" className={`${ui.btn} ${ui.btnPrimary}`} onClick={() => onOpen('hr_pass')} disabled={busy}>
+                Передать на согласование
+              </button>
+            </>
           )}
           {caps.can_decide && (
             <>

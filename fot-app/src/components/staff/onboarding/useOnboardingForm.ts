@@ -115,7 +115,7 @@ export const useOnboardingForm = (formId: number, onLostAccess: () => void) => {
       const current = await saveDraft();
       if (!current) return;
       if (applyResult(await hiringOnboardingService.submit(current.id, current.version))) {
-        toast.success('Бланк отправлен на согласование');
+        toast.success('Бланк отправлен на проверку кадрам');
       }
     } catch (error) {
       handleError(error);

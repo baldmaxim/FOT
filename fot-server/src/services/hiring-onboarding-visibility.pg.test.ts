@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 // Бланк приёма (миграции 399 + 401) на настоящем PostgreSQL: видимость (ИТ — с «Принял оффер», без зарплаты и
 // комментариев), замена согласующего, напоминание руководителю ОУП накануне выхода, оформление по Москве при UTC,
-// перенос и дата выхода, строка Telegram в транзакции действия, повтор миграции 401. Маршрут — в
+// перенос и дата выхода, строка Telegram в транзакции действия, повтор миграций 401 и 408. Маршрут — в
 // hiring-onboarding.pg.test.ts. Запускается только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД; таблицы — в своей схеме.
 
 const PG_URL = process.env.FOT_TEST_PG_URL;
@@ -84,7 +84,7 @@ import {
   ASSIGNEE,
   DEPUTY,
   eventKinds,
-  fillAndSubmit,
+  fillSubmitAndPass,
   form,
   HR_CLERK,
   HR_HEAD,
@@ -188,7 +188,7 @@ describe.skipIf(!PG_URL)('бланк приёма: видимость, напо�
 
   it('замена согласующего: бланк на согласовании переходит к новому (извещён), старый — 403, решает новый', async () => {
     const { formId } = await startOffer(await addCandidate(q));
-    await fillAndSubmit(formId);
+    await fillSubmitAndPass(formId);
     const version = (await form(formId)).version;
     await setApprover(DEPUTY);
     try {
@@ -324,14 +324,22 @@ describe.skipIf(!PG_URL)('бланк приёма: видимость, напо�
     expect(push.send).toHaveBeenCalledTimes(1);
   });
 
-  it('повтор миграции 401 не трогает настройку согласующего', async () => {
+  it('повтор миграций 401 (настройка согласующего) и 408 на живых бланках ничего не меняет', async () => {
+    // 401 целиком после 408 не повторить: её CHECK не знает hr_review / hr_checked (повтор каждой миграции до
+    // следующей — в фикстуре). От 401 здесь — вставка настройки согласующего: ON CONFLICT DO NOTHING.
+    const migration = async (name: string): Promise<string> => (
+      (await readFile(path.resolve(__dirname, `../../../docs/migrations/${name}`), 'utf-8')).replace(/public\./g, `${SCHEMA}.`)
+    );
     await setApprover(DEPUTY);
     try {
-      const sql = (await readFile(path.resolve(__dirname, '../../../docs/migrations/401_hiring_onboarding_route.sql'), 'utf-8'))
-        .replace(/public\./g, `${SCHEMA}.`);
-      await q(sql);
+      const insert = (await migration('401_hiring_onboarding_route.sql')).match(/INSERT INTO [\s\S]*?;/);
+      expect(insert).not.toBeNull();
+      await q(insert![0]);
+      await q(await migration('408_hiring_onboarding_hr_review.sql'));
       const [setting] = await q(`SELECT value FROM system_settings WHERE key = 'hiring_onboarding_approver_employee_id'`);
       expect(setting.value).toBe(String(DEPUTY));
+      const [checked] = await q(`SELECT count(*)::int AS n FROM hiring_onboarding_events WHERE kind = 'hr_checked'`);
+      expect(checked.n).toBeGreaterThan(0);
     } finally {
       await setApprover(APPROVER);
     }

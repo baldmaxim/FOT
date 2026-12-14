@@ -61,7 +61,7 @@ export const OnboardingFormFields: FC<IOnboardingFormFieldsProps> = ({ form, dra
     <div className={styles.items}>
       <FormItem n={1} title="Дата заполнения">
         <ReadValue value={submittedDate(form.submitted_at)} />
-        {!form.submitted_at && <span className={ui.hint}>Ставится при отправке на согласование</span>}
+        {!form.submitted_at && <span className={ui.hint}>Ставится при отправке руководителем</span>}
       </FormItem>
 
       <FormItem n={2} title="Характер договора" missing={missing.has(2)}>

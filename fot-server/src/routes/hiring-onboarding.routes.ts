@@ -28,6 +28,9 @@ router.get('/:id', guard, c.getById);
 router.get('/:id/docx', guard, c.downloadDocx);
 router.patch('/:id', guard, c.saveDraft);
 router.post('/:id/submit', guard, c.submit);
+// Проверка кадров перед согласующим (миграция 408).
+router.post('/:id/hr-pass', guard, c.hrPass);
+router.post('/:id/hr-return', guard, c.hrReturn);
 // Решение согласующего (миграция 401).
 router.post('/:id/approve', guard, c.approve);
 router.post('/:id/return', guard, c.returnForm);

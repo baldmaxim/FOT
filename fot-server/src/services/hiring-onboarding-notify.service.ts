@@ -15,6 +15,7 @@ import { enqueueTelegramFromNotifications } from './telegram/telegram-outbox.ser
 
 export type OnboardingNotifyKind =
   | 'fill'            // руководителю: согласование оффера — заполните бланк
+  | 'hr_review'       // кадровым админам и админам: проверьте бланк и передайте на согласование (миграция 408)
   | 'submitted'       // согласующему: бланк ждёт решения
   | 'approved'        // руководителю и рекрутерам: оффер согласован
   | 'returned'        // руководителю: вернули на доработку
@@ -54,6 +55,7 @@ export const formatOnboardingAt = (value: string | null | undefined): string | n
 
 const TELEGRAM_TITLES: Partial<Record<OnboardingNotifyKind, string>> = {
   fill: 'Согласование оффера: заполните в FOT бланк заявки на приём:',
+  hr_review: 'Бланк заявки на приём ждёт проверки кадров в FOT:',
   submitted: 'Бланк заявки на приём ждёт вашего согласования в FOT:',
   approved: 'Оффер согласован — можно делать предложение кандидату:',
   returned: 'Бланк заявки на приём вернули на доработку — исправьте и отправьте снова:',
@@ -96,7 +98,12 @@ const fotText = (kind: OnboardingNotifyKind, form: IOnboardingNotifyForm, note: 
     case 'fill':
       return {
         title: 'Заполните бланк приёма на работу',
-        body: `${describe(form)}. Рекрутер начал согласование оффера: заполните бланк заявки на приём и отправьте на согласование.`,
+        body: `${describe(form)}. Рекрутер начал согласование оффера: заполните бланк заявки на приём и отправьте — его проверят кадры и передадут на согласование.`,
+      };
+    case 'hr_review':
+      return {
+        title: 'Бланк приёма на проверку',
+        body: `${describe(form)}${form.manager_name ? `. Руководитель: ${form.manager_name}` : ''}. Проверьте и передайте на согласование или верните на доработку.`,
       };
     case 'submitted':
       return {

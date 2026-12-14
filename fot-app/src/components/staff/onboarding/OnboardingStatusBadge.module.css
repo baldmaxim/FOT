@@ -21,6 +21,13 @@
   background: var(--warning-muted);
 }
 
+/* Проверка кадров — шаг перед согласованием: тот же цвет, пунктир. */
+.badge[data-status='hr_review'] {
+  color: var(--accent);
+  background: transparent;
+  border-style: dashed;
+}
+
 .badge[data-status='submitted'] {
   color: var(--accent);
   background: var(--accent-muted);

@@ -1,5 +1,5 @@
 /**
- * Бланк заявки на приём на работу (миграции 399, 401) — /api/hiring-onboarding.
+ * Бланк заявки на приём на работу (миграции 399, 401, 408) — /api/hiring-onboarding.
  *
  * Флаг выключен — 404 на всё (гард маршрута). Видимость бланка — hiring-onboarding-access.service, права действий —
  * resolveOnboardingCaps и проверки в сервисах действий; зарплату (п. 11–12) без права вырезает сервер — и в карточке,
@@ -33,6 +33,7 @@ import {
   declineOnboardingOffer,
   scheduleOnboarding,
 } from '../services/hiring-onboarding-offer.service.js';
+import { passOnboardingToApprover, returnOnboardingByHr } from '../services/hiring-onboarding-review.service.js';
 import { buildOnboardingDocx, buildOnboardingDocxFileName } from '../services/hiring-onboarding-docx.service.js';
 import { dispatchOnboardingNotifications } from '../services/hiring-onboarding-notify.service.js';
 import {
@@ -98,6 +99,7 @@ const buildActor = async (req: AuthenticatedRequest): Promise<IOnboardingActor> 
     isAdmin: !!req.user.is_admin,
     scope,
     isHrHead,
+    isHrAdmin: req.user.role_code === 'hr_admin',
     isApprover: approver?.user_id === req.user.id,
     canManageHiring: manage,
   };
@@ -329,6 +331,19 @@ const submit = withForm(async (req, formId, actor) => {
   return { result: await submitOnboardingForm(formId, actor, parsed.data.version) };
 }, 'Ошибка отправки бланка');
 
+// Проверка кадров (миграция 408): кадровый админ или админ — передать согласующему или вернуть руководителю.
+const hrPass = withForm(async (req, formId, actor) => {
+  const parsed = parseAction(req, {});
+  if (!parsed.success) return { error: firstIssue(parsed.error) };
+  return { result: await passOnboardingToApprover(formId, actor, parsed.data.version) };
+}, 'Ошибка передачи бланка на согласование');
+
+const hrReturn = withForm(async (req, formId, actor) => {
+  const parsed = parseAction(req, { comment: commentSchema(3, 'Напишите, что исправить') });
+  if (!parsed.success) return { error: firstIssue(parsed.error) };
+  return { result: await returnOnboardingByHr(formId, actor, parsed.data.version, parsed.data.comment) };
+}, 'Ошибка возврата бланка');
+
 const approve = withForm(async (req, formId, actor) => {
   const parsed = parseAction(req, {});
   if (!parsed.success) return { error: firstIssue(parsed.error) };
@@ -436,6 +451,8 @@ export const hiringOnboardingController = {
   create,
   saveDraft,
   submit,
+  hrPass,
+  hrReturn,
   approve,
   returnForm,
   reject,

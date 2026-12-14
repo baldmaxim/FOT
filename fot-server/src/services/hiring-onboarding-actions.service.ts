@@ -1,7 +1,7 @@
 /**
- * Действия с бланком приёма (миграции 399, 401): каркас и шаги до предложения кандидату — «Согласовать оффер»,
- * черновик руководителя, отправка, решение согласующего, смена руководителя. Шаги после предложения — в
- * hiring-onboarding-offer.service.ts.
+ * Действия с бланком приёма (миграции 399, 401, 408): каркас и шаги до предложения кандидату — «Согласовать оффер»,
+ * черновик руководителя, отправка (на проверку кадрам), решение согласующего, смена руководителя. Проверка кадров — в
+ * hiring-onboarding-review.service.ts, шаги после предложения — в hiring-onboarding-offer.service.ts.
  *
  * Каждое действие — одна транзакция:
  *  1. блокировки в одном порядке — кандидат FOR UPDATE → бланк FOR UPDATE (как и при правке кандидата на доске);
@@ -15,7 +15,7 @@
 import type { PoolClient } from 'pg';
 
 import { withTransaction } from '../config/postgres.js';
-import { loadOnboardingApprover } from './hiring-onboarding-access.service.js';
+import { listHrReviewerUserIds } from './hiring-onboarding-access.service.js';
 import { formatRuDate } from './hiring-onboarding-docx.service.js';
 import {
   buildOnboardingNotifications,
@@ -84,6 +84,7 @@ export const logEvent = async (
 
 const STATUS_LABELS: Record<string, string> = {
   awaiting_manager: 'у руководителя',
+  hr_review: 'на проверке у кадров',
   submitted: 'на согласовании',
   returned: 'на доработке',
   rejected: 'не согласован',
@@ -342,6 +343,10 @@ export function saveOnboardingDraft(
 
 // ─── Отправка и решение согласующего ────────────────────────────────────────────────────────────────────────────────
 
+/**
+ * Руководитель отправляет бланк на проверку кадрам (решение 10.12.2026): «На проверке у кадров», уведомление кадровым
+ * админам и админам. Согласующему бланк передают они (hiring-onboarding-review.service.ts).
+ */
 export function submitOnboardingForm(
   formId: number,
   actor: IOnboardingActor,
@@ -349,44 +354,22 @@ export function submitOnboardingForm(
 ): Promise<IOnboardingActionResult> {
   return runAction(formId, actor, async (client, form) => {
     assertRight(form.manager_user_id === actor.userId);
-    const alreadySent = form.status === 'submitted'
-      || (form.status === 'approved' && form.decided_by === actor.userId && form.approver_user_id === actor.userId);
-    if (alreadySent && form.submitted_at != null) return unchanged(formId);
+    // Повтор отправки (двойной клик) — бланк уже ушёл: у кадров или дальше у согласующего.
+    if (['hr_review', 'submitted'].includes(form.status) && form.submitted_at != null) return unchanged(formId);
     assertVersion(form, version);
     assertStatus(form, MANAGER_EDITABLE_STATUSES);
     const missing = listMissingOnboardingFields(form);
     if (missing.length > 0) throw new OnboardingError(400, 'Заполните пункты бланка', { missing });
 
-    const approver = await loadOnboardingApprover(client);
-    if (!approver) {
-      throw new OnboardingError(409, 'Согласующий бланков не назначен — обратитесь к администратору FOT');
-    }
-
-    // Руководитель бланка сам согласующий — согласовывать у себя нечего: сразу «Оффер согласован».
-    if (approver.user_id === actor.userId) {
-      await client.query(
-        `UPDATE hiring_onboarding_forms
-            SET status = 'approved', submitted_by = $2, submitted_at = now(), decided_by = $2, decided_at = now(),
-                approver_user_id = $2, updated_at = clock_timestamp()
-          WHERE id = $1`,
-        [formId, actor.userId],
-      );
-      await logEvent(client, formId, actor.userId, 'submitted');
-      await logEvent(client, formId, actor.userId, 'approved', 'Согласовано при отправке: руководитель — согласующий');
-      const notifications = await notifyBatches(client, notifyForm(form), actor.userId,
-        [['approved', form.recruiter_user_ids]]);
-      return { formId, changed: true, notifications };
-    }
-
     await client.query(
       `UPDATE hiring_onboarding_forms
-          SET status = 'submitted', submitted_by = $2, submitted_at = now(), approver_user_id = $3,
-              updated_at = clock_timestamp()
+          SET status = 'hr_review', submitted_by = $2, submitted_at = now(), updated_at = clock_timestamp()
         WHERE id = $1`,
-      [formId, actor.userId, approver.user_id],
+      [formId, actor.userId],
     );
-    await logEvent(client, formId, actor.userId, 'submitted', `Согласующий: ${approver.full_name ?? '—'}`);
-    const notifications = await notifyBatches(client, notifyForm(form), actor.userId, [['submitted', [approver.user_id]]]);
+    await logEvent(client, formId, actor.userId, 'submitted', 'На проверку кадрам');
+    const reviewers = await listHrReviewerUserIds(client);
+    const notifications = await notifyBatches(client, notifyForm(form), actor.userId, [['hr_review', reviewers]]);
     return { formId, changed: true, notifications };
   });
 }

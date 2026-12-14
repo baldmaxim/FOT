@@ -15,6 +15,8 @@ const m = vi.hoisted(() => ({
   events: vi.fn(async (): Promise<unknown[]> => []),
   cancel: vi.fn(async () => ({ formId: 7, changed: true, notifications: [] })),
   decide: vi.fn(async () => ({ formId: 7, changed: true, notifications: [] })),
+  hrPass: vi.fn(async () => ({ formId: 7, changed: true, notifications: [] })),
+  hrReturn: vi.fn(async () => ({ formId: 7, changed: true, notifications: [] })),
   docx: vi.fn(async () => Buffer.from('docx')),
 }));
 
@@ -37,6 +39,10 @@ vi.mock('../services/hiring-onboarding-actions.service.js', async (importOrigina
 vi.mock('../services/hiring-onboarding-offer.service.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../services/hiring-onboarding-offer.service.js')>()),
   cancelOnboardingForm: m.cancel,
+}));
+vi.mock('../services/hiring-onboarding-review.service.js', () => ({
+  passOnboardingToApprover: m.hrPass,
+  returnOnboardingByHr: m.hrReturn,
 }));
 vi.mock('../services/hiring-manage-rights.service.js', () => ({
   canManageHiring: vi.fn(async () => false),
@@ -64,8 +70,8 @@ const makeForm = (patch: Record<string, unknown> = {}) => ({
   ...patch,
 });
 
-const makeReq = (params: Record<string, string>, body: unknown = {}) => ({
-  params, body, query: {}, user: { id: ME, employee_id: 1122, is_admin: false },
+const makeReq = (params: Record<string, string>, body: unknown = {}, roleCode = 'office') => ({
+  params, body, query: {}, user: { id: ME, employee_id: 1122, is_admin: false, role_code: roleCode },
 } as unknown as AuthenticatedRequest);
 
 const makeRes = () => {
@@ -101,6 +107,8 @@ describe('hiring-onboarding.controller: ИТ видит бланк только 
     expect(cancel.statusCode).toBe(404);
     expect(m.docx).not.toHaveBeenCalled();
     expect(m.cancel).not.toHaveBeenCalled();
+    expect((await call(ctrl.hrPass, makeReq({ id: '7' }, { version: 'v1' }))).statusCode).toBe(404);
+    expect(m.hrPass).not.toHaveBeenCalled();
   });
 
   it('после «Принял оффер» — карточка без зарплаты и без текстов комментариев, Word без зарплаты', async () => {
@@ -160,6 +168,27 @@ describe('hiring-onboarding.controller: проверка ввода действ
     expect(schedule.body).toMatchObject({ error: 'Укажите время оформления' });
     const ret = await call(ctrl.returnForm, makeReq({ id: '7' }, { version: 'v1' }));
     expect(ret.body).toMatchObject({ error: 'Напишите, что исправить' });
+  });
+
+  it('проверка кадров: «Вернуть» без комментария — 400; «Передать» — версия и роль «Кадровый админ» уходят в сервис', async () => {
+    m.loadForm.mockResolvedValue(makeForm({ status: 'hr_review' }));
+    const noComment = await call(ctrl.hrReturn, makeReq({ id: '7' }, { version: 'v1' }, 'hr_admin'));
+    expect(noComment.statusCode).toBe(400);
+    expect(noComment.body).toMatchObject({ error: 'Напишите, что исправить' });
+    expect(m.hrReturn).not.toHaveBeenCalled();
+
+    const ret = await call(ctrl.hrReturn, makeReq({ id: '7' }, { version: 'v1', comment: '  Уточните оклад ' }, 'hr_admin'));
+    expect(ret.statusCode).toBe(200);
+    expect(m.hrReturn).toHaveBeenCalledWith(7, expect.objectContaining({ isHrAdmin: true }), 'v1', 'Уточните оклад');
+
+    const pass = await call(ctrl.hrPass, makeReq({ id: '7' }, { version: 'v1' }, 'hr_admin'));
+    expect(pass.statusCode).toBe(200);
+    expect(m.hrPass).toHaveBeenCalledWith(7, expect.objectContaining({ userId: ME, isHrAdmin: true }), 'v1');
+    const caps = ((pass.body as { data: { form: { caps: Record<string, boolean> } } }).data.form.caps);
+    expect(caps.can_hr_review).toBe(true);
+
+    await call(ctrl.hrPass, makeReq({ id: '7' }, { version: 'v1' }));
+    expect(m.hrPass).toHaveBeenLastCalledWith(7, expect.objectContaining({ isHrAdmin: false }), 'v1');
   });
 
   it('устаревшая версия: 409 сервиса уходит клиенту как есть', async () => {

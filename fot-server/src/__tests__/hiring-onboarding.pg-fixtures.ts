@@ -1,5 +1,5 @@
 /**
- * Общая подготовка PG-тестов бланка приёма (services/hiring-onboarding*.pg.test.ts): своя схема, миграции 399 и 401 целиком
+ * Общая подготовка PG-тестов бланка приёма (services/hiring-onboarding*.pg.test.ts): своя схема, миграции 399, 401, 408 целиком
  * из docs/migrations (дважды — повтор ничего не ломает), люди и помощники. Каждый тест-файл мокает config/postgres
  * своим пулом со своей схемой (search_path) и передаёт сюда функцию запроса.
  */
@@ -14,6 +14,7 @@ import {
   saveOnboardingDraft,
   submitOnboardingForm,
 } from '../services/hiring-onboarding-actions.service.js';
+import { passOnboardingToApprover } from '../services/hiring-onboarding-review.service.js';
 import { applyCandidateStatusChangeTx } from '../services/hiring-onboarding-candidate-hooks.service.js';
 import { loadOnboardingForm, type IOnboardingActor, type IOnboardingForm } from '../services/hiring-onboarding.service.js';
 import type { INotification } from '../services/notification.service.js';
@@ -28,7 +29,7 @@ export const BOARD_DEPT = '00000000-0000-4000-8000-0000000000d4';
 export const userId = (employeeId: number): string => `00000000-0000-4000-8000-${String(employeeId).padStart(12, '0')}`;
 
 export const HR_HEAD = 2502;      // руководитель ОУП (Фетисова) — ещё и admin, как на проде
-export const HR_CLERK = 148;      // кадровик того же отдела
+export const HR_CLERK = 148;      // кадровик того же отдела, роль «Кадровый админ» — проверяет бланки
 export const RECRUITER = 300;     // рекрутер, создатель бланка
 export const ASSIGNEE = 301;      // назначен на заявку
 export const FIRED_ASSIGNEE = 302; // назначен на заявку, но уволен
@@ -47,7 +48,9 @@ export async function resetOnboardingSchema(q: Q, schema: string): Promise<void>
     CREATE TABLE employees (
       id integer PRIMARY KEY, full_name text, position_id integer, org_department_id uuid,
       employment_status text NOT NULL DEFAULT 'active', is_archived boolean NOT NULL DEFAULT false);
-    CREATE TABLE user_profiles (id uuid PRIMARY KEY, full_name text, employee_id integer, is_approved boolean DEFAULT true);
+    CREATE TABLE system_roles (id serial PRIMARY KEY, code text NOT NULL, is_admin boolean NOT NULL DEFAULT false);
+    CREATE TABLE user_profiles (
+      id uuid PRIMARY KEY, full_name text, employee_id integer, is_approved boolean DEFAULT true, system_role_id integer);
     CREATE TABLE hiring_requests (
       id bigserial PRIMARY KEY, author_user_id uuid, author_employee_id integer, department_id uuid,
       stage text NOT NULL DEFAULT 'in_progress', position_title text NOT NULL);
@@ -74,7 +77,7 @@ export async function resetOnboardingSchema(q: Q, schema: string): Promise<void>
       CONSTRAINT employee_staff_tab_access_tab_check CHECK (tab IN ('dormitory', 'deductions')));
   `);
   // Миграции ссылаются на public.* — подменяем на свою схему; каждую — дважды (повтор ничего не ломает).
-  for (const name of ['399_hiring_onboarding_telegram.sql', '401_hiring_onboarding_route.sql']) {
+  for (const name of ['399_hiring_onboarding_telegram.sql', '401_hiring_onboarding_route.sql', '408_hiring_onboarding_hr_review.sql']) {
     const sql = (await readFile(path.resolve(__dirname, `../../../docs/migrations/${name}`), 'utf-8'))
       .replace(/public\./g, `${schema}.`);
     await q(sql);
@@ -103,6 +106,11 @@ export async function seedOnboardingPeople(q: Q): Promise<void> {
     await q(`INSERT INTO employees (id, full_name, position_id, org_department_id) VALUES ($1, $2, $3, $4)`, [id, name, position, dept]);
     await q(`INSERT INTO user_profiles (id, full_name, employee_id) VALUES ($1, $2, $3)`, [userId(id), name, id]);
   }
+  // Роли как на проде: Фетисова и Чепиков — admin, Андрусевич — hr_admin (проверяют бланк перед согласующим).
+  await q(`INSERT INTO system_roles (id, code, is_admin) VALUES (1, 'admin', true), (2, 'hr_admin', false), (3, 'office', false)`);
+  await q(`UPDATE user_profiles SET system_role_id = 3`);
+  await q(`UPDATE user_profiles SET system_role_id = 1 WHERE id IN ($1, $2)`, [userId(HR_HEAD), userId(APPROVER)]);
+  await q(`UPDATE user_profiles SET system_role_id = 2 WHERE id = $1`, [userId(HR_CLERK)]);
   await q(`UPDATE employees SET employment_status = 'fired' WHERE id = $1`, [FIRED_ASSIGNEE]);
   await q(`INSERT INTO employee_staff_tab_access (employee_id, tab) VALUES ($1, 'onboarding')`, [IT]);
   await q(`UPDATE system_settings SET value = 'true' WHERE key = 'hiring_onboarding_enabled'`);
@@ -117,6 +125,7 @@ export async function actorOf(employeeId: number, extra: Partial<IOnboardingActo
     isAdmin: employeeId === HR_HEAD || employeeId === APPROVER,
     scope: null,
     isHrHead: employeeId === HR_HEAD,
+    isHrAdmin: employeeId === HR_CLERK,
     isApprover: approver?.user_id === userId(employeeId),
     canManageHiring: employeeId === HR_HEAD,
     ...extra,
@@ -159,6 +168,17 @@ export async function fillAndSubmit(formId: number, managerEmployeeId = MANAGER)
   await submitOnboardingForm(formId, manager, (await form(formId)).version);
 }
 
+/** Кадры передают бланк согласующему (по умолчанию — кадровый админ). */
+export async function passToApprover(formId: number, reviewerEmployeeId = HR_CLERK): Promise<void> {
+  await passOnboardingToApprover(formId, await actorOf(reviewerEmployeeId), (await form(formId)).version);
+}
+
+/** Руководитель заполнил и отправил, кадры передали — бланк у согласующего. */
+export async function fillSubmitAndPass(formId: number, managerEmployeeId = MANAGER): Promise<void> {
+  await fillAndSubmit(formId, managerEmployeeId);
+  await passToApprover(formId);
+}
+
 export const notificationsOf = (q: Q, employeeId: number, type?: string) => q(
   `SELECT type, title, body, metadata FROM notifications WHERE user_id = $1 ${type ? 'AND type = $2' : ''} ORDER BY created_at, id`,
   type ? [userId(employeeId), type] : [userId(employeeId)],
@@ -191,11 +211,11 @@ export const eventKinds = async (q: Q, formId: number): Promise<string[]> => (
   (await q(`SELECT kind FROM hiring_onboarding_events WHERE form_id = $1 ORDER BY id`, [formId])).map(row => row.kind)
 );
 
-/** Бланк по маршруту до «Оффер согласован» (заполнил руководитель, согласовал Чепиков). */
+/** Бланк по маршруту до «Оффер согласован» (заполнил руководитель, передали кадры, согласовал Чепиков). */
 export async function approvedForm(q: Q, startDate = '2027-01-20'): Promise<{ candidateId: number; formId: number }> {
   const candidateId = await addCandidate(q);
   const { formId } = await startOffer(candidateId, startDate);
-  await fillAndSubmit(formId);
+  await fillSubmitAndPass(formId);
   await decideOnboardingForm(formId, await actorOf(APPROVER), (await form(formId)).version, 'approve');
   return { candidateId, formId };
 }

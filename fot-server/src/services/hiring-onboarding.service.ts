@@ -3,9 +3,10 @@
  * Изменения — в hiring-onboarding-actions.service.ts и hiring-onboarding-offer.service.ts, уведомления — в
  * hiring-onboarding-notify.service.ts.
  *
- * Маршрут (регламент, решение 09.12.2026): «Согласовать оффер» (рекрутер) → руководитель заполняет → согласующий
- * согласует / возвращает / не согласует → рекрутер «Принял оффер» / «Отказался» → руководитель ОУП назначает кадровика,
- * дату и время оформления → «Оформлен».
+ * Маршрут (регламент, решение 09.12.2026): «Согласовать оффер» (рекрутер) → руководитель заполняет → кадры (кадровый
+ * админ или админ, решение 10.12.2026) передают на согласование или возвращают на доработку → согласующий согласует /
+ * возвращает / не согласует → рекрутер «Принял оффер» / «Отказался» → руководитель ОУП назначает кадровика, дату и
+ * время оформления → «Оформлен». После возврата согласующим бланк снова идёт через кадры.
  */
 import type { DbExecutor } from '../config/postgres.js';
 import { query, queryOne } from '../config/postgres.js';
@@ -19,7 +20,7 @@ import {
 } from './hiring-onboarding-access.service.js';
 
 export const ONBOARDING_STATUSES = [
-  'awaiting_manager', 'submitted', 'returned', 'rejected', 'approved',
+  'awaiting_manager', 'hr_review', 'submitted', 'returned', 'rejected', 'approved',
   'offer_accepted', 'scheduled', 'completed', 'cancelled',
 ] as const;
 export type OnboardingStatus = typeof ONBOARDING_STATUSES[number];
@@ -34,7 +35,9 @@ export const FINAL_STATUSES: readonly OnboardingStatus[] = ['completed', 'cancel
  */
 export const REOPENABLE_STATUSES: readonly OnboardingStatus[] = ['cancelled', 'rejected'];
 /** До «Принял оффер»: кандидат — «Оффер». */
-export const PRE_ACCEPT_STATUSES: readonly OnboardingStatus[] = ['awaiting_manager', 'submitted', 'returned', 'approved'];
+export const PRE_ACCEPT_STATUSES: readonly OnboardingStatus[] = [
+  'awaiting_manager', 'hr_review', 'submitted', 'returned', 'approved',
+];
 /** После «Принял оффер», ещё не оформлен: кандидат — «Принят», бланк у кадров. */
 export const POST_ACCEPT_STATUSES: readonly OnboardingStatus[] = ['offer_accepted', 'scheduled'];
 
@@ -196,6 +199,8 @@ export interface IOnboardingActor {
   scope: OnboardingScope | null;
   /** Руководитель ОУП по должности: назначает кадровика, дату и время оформления. Не согласует. */
   isHrHead: boolean;
+  /** Роль «Кадровый админ» (hr_admin): с админом проверяет бланк перед согласующим. */
+  isHrAdmin: boolean;
   /** Текущий согласующий из настроек: согласует, возвращает, не согласует. Админу это право не даётся. */
   isApprover: boolean;
   /** Ведёт подбор (canManageHiring): за рекрутера отмечает ответ кандидата, отменяет бланк, меняет руководителя. */
@@ -206,6 +211,8 @@ export interface IOnboardingCaps {
   can_edit: boolean;
   can_submit: boolean;
   can_decide: boolean;
+  /** Проверка кадров: передать на согласование или вернуть руководителю. */
+  can_hr_review: boolean;
   can_answer_offer: boolean;
   can_change_start_date: boolean;
   can_schedule: boolean;
@@ -225,6 +232,9 @@ export const isFormRecruiter = (actor: IOnboardingActor, form: FormRoles): boole
 /** Назначает и переносит оформление, выбирает кадровика: руководитель ОУП или админ. */
 export const isScheduler = (actor: IOnboardingActor): boolean => actor.isAdmin || actor.isHrHead;
 
+/** Проверяет бланк перед согласующим (передаёт или возвращает): кадровый админ или админ. */
+export const isHrReviewer = (actor: IOnboardingActor): boolean => actor.isAdmin || actor.isHrAdmin;
+
 /** Ведёт приём: отменяет бланк и меняет руководителя. */
 export const isCoordinator = (actor: IOnboardingActor, form: FormRoles): boolean => (
   actor.isAdmin || actor.isHrHead || isFormRecruiter(actor, form)
@@ -237,6 +247,7 @@ export function resolveOnboardingCaps(actor: IOnboardingActor, form: IOnboarding
     can_edit: managerEditable,
     can_submit: managerEditable,
     can_decide: actor.isApprover && form.status === 'submitted',
+    can_hr_review: isHrReviewer(actor) && form.status === 'hr_review',
     can_answer_offer: recruiter && form.status === 'approved',
     can_change_start_date: recruiter && POST_ACCEPT_STATUSES.includes(form.status),
     can_schedule: isScheduler(actor) && POST_ACCEPT_STATUSES.includes(form.status),
