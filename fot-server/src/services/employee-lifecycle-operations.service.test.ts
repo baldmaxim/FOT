@@ -27,6 +27,12 @@ const h = vi.hoisted(() => ({
   deactivateAccess: vi.fn(),
   invalidate: vi.fn(),
   captureMessage: vi.fn(),
+  isStaff: vi.fn(),
+}));
+
+vi.mock('./contractor-staff-guard.service.js', () => ({
+  isActiveStaffEmployee: h.isStaff,
+  STAFF_DISMISS_FORBIDDEN_MESSAGE: 'Штатного сотрудника увольняют в «Управлении кадрами»',
 }));
 
 vi.mock('../config/postgres.js', () => ({
@@ -235,6 +241,57 @@ describe('openDismissOperation', () => {
     await expect(openDismissOperation({
       employeeId: 77, dismissalDate: '2026-05-20', source: 'sigur_archive', createdBy: null, expectedRevision: 3, sigurSteps: 'access_only',
     })).rejects.toMatchObject({ status: 409, code: 'STATE_CHANGED' });
+  });
+
+  it('rejectStaff (окно однофамильцев) + штатный → 409 STAFF_PROTECTED под блокировкой, до claim и INSERT', async () => {
+    h.isStaff.mockResolvedValue(true);
+    const calls = routeTx((sql) => {
+      if (sql.includes('FOR UPDATE') && sql.includes('FROM employees')) return { rows: [lockRow()], rowCount: 1 };
+      if (sql.includes('FROM employee_lifecycle_operations')) return { rows: [], rowCount: 0 };
+      return undefined;
+    });
+
+    await expect(openDismissOperation({
+      employeeId: 1055, dismissalDate: '2026-12-14', source: 'contractor_admin', createdBy: 'admin-1',
+      sigurSteps: 'full', rejectStaff: true,
+    })).rejects.toMatchObject({ status: 409, code: 'STAFF_PROTECTED' });
+
+    // Проверка — тем же клиентом транзакции, после блокировки строки сотрудника.
+    expect(h.isStaff).toHaveBeenCalledWith(1055, expect.objectContaining({ query: h.txQuery }));
+    expect(calls.some(c => c.sql.includes('dismissal_apply_started_at = now()'))).toBe(false);
+    expect(calls.some(c => c.sql.includes('INSERT INTO employee_lifecycle_operations'))).toBe(false);
+  });
+
+  it('rejectStaff + профиль подрядчика → операция открывается как обычно', async () => {
+    h.isStaff.mockResolvedValue(false);
+    const calls = routeTx((sql) => {
+      if (sql.includes('FOR UPDATE') && sql.includes('FROM employees')) return { rows: [lockRow()], rowCount: 1 };
+      if (sql.includes('FROM employee_lifecycle_operations')) return { rows: [], rowCount: 0 };
+      if (sql.includes('INSERT INTO employee_lifecycle_operations')) return { rows: [baseOp()], rowCount: 1 };
+      return undefined;
+    });
+
+    await openDismissOperation({
+      employeeId: 77, dismissalDate: '2026-05-20', source: 'contractor_admin', createdBy: 'admin-1',
+      sigurSteps: 'full', rejectStaff: true,
+    });
+
+    expect(calls.some(c => c.sql.includes('INSERT INTO employee_lifecycle_operations'))).toBe(true);
+  });
+
+  it('без rejectStaff (кадры, планировщик, синк) правило штатного не проверяется', async () => {
+    routeTx((sql) => {
+      if (sql.includes('FOR UPDATE') && sql.includes('FROM employees')) return { rows: [lockRow()], rowCount: 1 };
+      if (sql.includes('FROM employee_lifecycle_operations')) return { rows: [], rowCount: 0 };
+      if (sql.includes('INSERT INTO employee_lifecycle_operations')) return { rows: [baseOp()], rowCount: 1 };
+      return undefined;
+    });
+
+    await openDismissOperation({
+      employeeId: 77, dismissalDate: '2026-05-20', source: 'manual', createdBy: 'admin-1', sigurSteps: 'full',
+    });
+
+    expect(h.isStaff).not.toHaveBeenCalled();
   });
 
   it('sigurSteps=access_only (архивная папка) → перенос не нужен, блокировка нужна; none → без шагов Sigur', async () => {

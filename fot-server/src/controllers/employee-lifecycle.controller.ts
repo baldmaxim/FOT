@@ -215,6 +215,8 @@ export async function applyDismissalImmediately(args: {
   /** Уже захваченный claim (планировщик). Без него операция захватывает claim сама. */
   claimedAt?: string | null;
   source?: TLifecycleOperationSource;
+  /** Окно «Найдены однофамильцы»: действующего штатного не увольнять (409 STAFF_PROTECTED). */
+  rejectStaff?: boolean;
 }): Promise<{ employee: EmployeeEncrypted; fromDepartmentId: string | null }> {
   const { employeeId, dismissalDate, userId, connection } = args;
   const source: TLifecycleOperationSource = args.source ?? (args.claimedAt ? 'scheduler' : 'manual');
@@ -227,6 +229,7 @@ export async function applyDismissalImmediately(args: {
     connection,
     claimedAt: args.claimedAt ?? null,
     sigurSteps: 'full',
+    rejectStaff: args.rejectStaff === true,
   });
 
   const employee = await executeOperation(operation, connection);

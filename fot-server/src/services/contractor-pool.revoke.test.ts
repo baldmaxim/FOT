@@ -47,6 +47,12 @@ vi.mock('./contractor-scope.service.js', () => ({
   getOrgSigurDepartmentId: sig.getOrgSigurDeptId,
   ContractorScopeError: class ContractorScopeError extends Error { status = 403; },
 }));
+const guard = vi.hoisted(() => ({ isStaffProfile: vi.fn(async () => false) }));
+vi.mock('./contractor-staff-guard.service.js', () => ({
+  isActiveStaffProfile: guard.isStaffProfile,
+  StaffProtectedError: class StaffProtectedError extends Error { readonly status = 409; readonly code = 'STAFF_PROTECTED'; },
+  STAFF_PASS_REVOKE_FORBIDDEN_MESSAGE: 'Профиль пропуска — действующий штатный сотрудник: в пул не возвращается',
+}));
 vi.mock('./settings.service.js', () => ({
   settingsService: { get: sig.settingsGet, set: vi.fn(async () => undefined) },
 }));
@@ -72,6 +78,7 @@ beforeEach(() => {
   sig.update.mockResolvedValue(undefined);
   sig.settingsGet.mockResolvedValue('999');
   pgExecute.mockResolvedValue(1);
+  guard.isStaffProfile.mockResolvedValue(false);
   // withTransaction(fn) → fn(fakeClient)
   pgTx.mockImplementation(async (fn: (c: { query: ReturnType<typeof vi.fn> }) => unknown) =>
     fn({ query: vi.fn(async () => ({ rows: [] })) }),
@@ -219,7 +226,53 @@ describe('enqueueRevoke', () => {
   });
 });
 
+describe('enqueueRevoke — rejectStaff (окно однофамильцев)', () => {
+  it('профиль под блокировкой — действующий штатный → 409, пропуск в пул не уходит', async () => {
+    let captured: Array<[string, unknown[]]> = [];
+    pgTx.mockImplementation(async (fn: (c: { query: ReturnType<typeof vi.fn> }) => unknown) => {
+      const q = vi.fn(async (sql: string) => (String(sql).includes('SELECT submission_id, sigur_employee_id')
+        ? { rows: [{ submission_id: 'sub-1', sigur_employee_id: '104995' }] }
+        : { rows: [] }));
+      try {
+        return await fn({ query: q });
+      } finally {
+        captured = q.mock.calls as Array<[string, unknown[]]>;
+      }
+    });
+    pgQueryOne.mockResolvedValue({ id: 'p1', pass_number: '6276', status: 'applied', sigur_employee_id: 104995 });
+    guard.isStaffProfile.mockResolvedValue(true);
+
+    await expect(enqueueRevoke({ passId: 'p1', userId: 'u1', rejectStaff: true }))
+      .rejects.toMatchObject({ status: 409, code: 'STAFF_PROTECTED' });
+    expect(guard.isStaffProfile).toHaveBeenCalledWith(104995, expect.anything());
+    expect(captured.some(c => String(c[0]).includes("status = 'in_pool'"))).toBe(false);
+    expect(captured.some(c => String(c[0]).includes('contractor_pass_document_history'))).toBe(false);
+  });
+
+  it('без rejectStaff (мониторинг и прочие отзывы) правило не проверяется', async () => {
+    pgQueryOne.mockResolvedValue({ id: 'p1', pass_number: '001', status: 'applied', sigur_employee_id: 5 });
+    guard.isStaffProfile.mockResolvedValue(true);
+
+    await enqueueRevoke({ passId: 'p1', userId: 'u1' });
+    expect(guard.isStaffProfile).not.toHaveBeenCalled();
+  });
+});
+
 describe('processRevokePass', () => {
+  it('профиль стал профилем действующего штатного → failed с причиной, Sigur не трогается', async () => {
+    pgQueryOne.mockResolvedValueOnce({ pass_number: '6276', status: 'in_pool', sigur_sync_state: 'revoking', sigur_employee_id: '104995' });
+    guard.isStaffProfile.mockResolvedValue(true);
+
+    await processRevokePass('p1');
+
+    expect(guard.isStaffProfile).toHaveBeenCalledWith(104995);
+    expect(sig.getEmployeeById).not.toHaveBeenCalled();
+    expect(sig.move).not.toHaveBeenCalled();
+    expect(sig.update).not.toHaveBeenCalled();
+    expect(lastExecuteSql()).toContain("sigur_sync_state = 'failed'");
+    expect(pgExecute.mock.calls.at(-1)?.[1]).toEqual(['p1', 'Профиль пропуска — действующий штатный сотрудник: в пул не возвращается']);
+  });
+
   it('пропускает незаклеймленную строку (sigur_sync_state != revoking)', async () => {
     pgQueryOne.mockResolvedValue({ pass_number: '001', status: 'in_pool', sigur_sync_state: 'pending_revoke', sigur_employee_id: 5 });
     await processRevokePass('p1');

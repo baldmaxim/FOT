@@ -48,6 +48,17 @@ vi.mock('../services/contractor-pass-profile.service.js', () => ({
   findUnissuedPassByProfile: pp.findUnissued,
 }));
 
+// Правило «действующий штатный»: SQL проверяет PG-тест сервиса; здесь — как им пользуется окно.
+const sg = vi.hoisted(() => ({
+  isStaffEmployee: vi.fn(),
+  isStaffProfile: vi.fn(),
+}));
+vi.mock('../services/contractor-staff-guard.service.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../services/contractor-staff-guard.service.js')>()),
+  isActiveStaffEmployee: sg.isStaffEmployee,
+  isActiveStaffProfile: sg.isStaffProfile,
+}));
+
 vi.mock('../services/org-wide-account-access.service.js', () => ({
   hasOrgWideAccountAccess: h.hasOrgWideAccountAccess,
 }));
@@ -157,6 +168,8 @@ beforeEach(() => {
     sigurEmployeeId: pass.sigurEmployeeId, recreated: false, restored: null,
   }));
   pp.findUnissued.mockReset().mockResolvedValue(null);
+  sg.isStaffEmployee.mockReset().mockResolvedValue(false);
+  sg.isStaffProfile.mockReset().mockResolvedValue(false);
 });
 
 const makeRes = () => {
@@ -642,6 +655,37 @@ describe('contractorAdminController.decideSubmission — срок действи
     expect(insertCall?.[1]?.[2]).toEqual([11]);
   });
 
+  it('поиск однофамильцев отсекает действующих штатных: корень подрядчиков — параметр обоих запросов', async () => {
+    h.getContractorRootId.mockResolvedValue('contractor-root');
+    h.queryOne
+      .mockResolvedValueOnce({ id: 'sub-1', status: 'pending', org_department_id: 'org-1' })
+      .mockResolvedValueOnce({ total: '1', pending: '0', approved: '1', rejected: '0' });
+    h.query
+      .mockResolvedValueOnce([
+        { id: PASS_ID, status: 'submitted', sigur_employee_id: 11, holder_name: 'A',
+          submission_id: 'sub-1', access_point_names: null, card_uid: '168,15956', induction_passed: true },
+      ])
+      .mockResolvedValueOnce([])  // passRows
+      .mockResolvedValueOnce([]); // empRows
+
+    const res = makeRes();
+    await contractorAdminController.decideSubmission(
+      makeDecideReq({ decisions: [{ pass_id: PASS_ID, decision: 'approved', expires_at: '2027-01-15' }] }),
+      res as never,
+    );
+
+    const passSql = h.query.mock.calls.find(c => String(c[0]).includes('FROM contractor_passes p')
+      && String(c[0]).includes('holder_name) = ANY'));
+    const empSql = h.query.mock.calls.find(c => String(c[0]).includes('e.full_name = ANY'));
+    expect(passSql?.[1]?.[2]).toBe('contractor-root');
+    expect(String(passSql?.[0])).toContain('get_descendant_department_ids');
+    expect(empSql?.[1]?.[2]).toBe('contractor-root');
+    expect(String(empSql?.[0])).toMatch(/AND NOT \(COALESCE\(e\.employment_status, 'active'\) <> 'fired'/);
+    const body = res.body as { data: { batch_id: string | null; duplicates: unknown[] } };
+    expect(body.data.duplicates).toEqual([]);
+    expect(body.data.batch_id).toBeNull();
+  });
+
   it('профиль пропуска пересоздан → новый id в карте, имени, точках, журнале и activated_sigur_ids', async () => {
     h.queryOne
       .mockResolvedValueOnce({ id: 'sub-1', status: 'pending', org_department_id: 'org-1' }) // submission
@@ -971,7 +1015,7 @@ describe('contractorAdminController.blockDuplicate', () => {
     const res = makeRes();
     await contractorAdminController.blockDuplicate(makeBlockReq({ batch_id: BATCH, sigur_employee_id: 22 }), res as never);
 
-    expect(h.enqueueRevoke).toHaveBeenCalledWith({ passId: 'p1', userId: 'admin-1' });
+    expect(h.enqueueRevoke).toHaveBeenCalledWith({ passId: 'p1', userId: 'admin-1', rejectStaff: true });
     expect(h.delEmp).not.toHaveBeenCalled();
     const body = res.body as { data: { action: string } };
     expect(body.data.action).toBe('returned_to_pool');
@@ -1017,7 +1061,10 @@ describe('contractorAdminController.blockDuplicate', () => {
     const res = makeRes();
     await contractorAdminController.blockDuplicate(makeBlockReq({ batch_id: BATCH, sigur_employee_id: 22 }), res as never);
 
-    expect(h.applyDismissal).toHaveBeenCalledWith(expect.objectContaining({ employeeId: 500, source: 'contractor_admin' }));
+    expect(h.applyDismissal).toHaveBeenCalledWith(expect.objectContaining({
+      employeeId: 500, source: 'contractor_admin', rejectStaff: true,
+    }));
+    expect(sg.isStaffEmployee).toHaveBeenCalledWith(500);
     // Событие истории пишет durable-операция увольнения (миграция 261), контроллер — нет.
     expect(h.insertDismissalHistory).not.toHaveBeenCalled();
     const body = res.body as { data: { action: string } };
@@ -1053,6 +1100,98 @@ describe('contractorAdminController.blockDuplicate', () => {
     const body = res.body as { data: { action: string; dry_run: boolean } };
     expect(body.data.action).toBe('dismissed');
     expect(body.data.dry_run).toBe(true);
+  });
+});
+
+describe('contractorAdminController.blockDuplicate — штатных не трогает', () => {
+  const BATCH = '33333333-3333-3333-3333-333333333333';
+  const makeBlockReq = (bodyObj: unknown) => ({
+    user: { id: 'admin-1', company_scope: { roots: 'all' } },
+    params: {}, ip: '127.0.0.1', headers: {}, socket: {}, body: bodyObj,
+  }) as never;
+  const batchWith = (candidate: Record<string, unknown>) => ({
+    id: BATCH, created_by: 'admin-1', created_at: new Date().toISOString(),
+    activated_sigur_ids: [11], candidates: [candidate],
+  });
+  const staffCandidate = {
+    source: 'employee', sigur_employee_id: 104995, pass_id: null, card_uid: null, employee_id: 1055,
+    full_name: 'Мамасаидов Музаффар Нурбобоевич',
+  };
+  const passCandidate = {
+    source: 'contractor_pass', sigur_employee_id: 22, pass_id: 'p1', card_uid: '1,2', employee_id: null,
+    full_name: 'Иванов Иван Иванович',
+  };
+
+  beforeEach(() => {
+    Object.values(h).forEach(fn => fn.mockReset());
+    h.resolveCompanyScope.mockResolvedValue({ roots: 'all' });
+    h.bgConn.mockResolvedValue('external');
+    h.isDryRun.mockReturnValue(false);
+    h.execute.mockResolvedValue(1);
+    h.logFromRequest.mockResolvedValue(undefined);
+  });
+
+  it('штатный (старый батч) → 409, увольнение не запускается', async () => {
+    h.queryOne.mockResolvedValueOnce(batchWith(staffCandidate)).mockResolvedValueOnce({ id: 1055 });
+    h.loadLifecycle.mockResolvedValueOnce({ employment_status: 'active', hire_date: '2022-06-27' });
+    sg.isStaffEmployee.mockResolvedValueOnce(true);
+    const res = makeRes();
+    await contractorAdminController.blockDuplicate(makeBlockReq({ batch_id: BATCH, sigur_employee_id: 104995 }), res as never);
+
+    expect(res.statusCode).toBe(409);
+    expect((res.body as { error: string }).error).toBe('Штатного сотрудника увольняют в «Управлении кадрами»');
+    expect(h.applyDismissal).not.toHaveBeenCalled();
+    expect(h.logFromRequest).not.toHaveBeenCalled();
+  });
+
+  it('dry-run + штатный → 409, а не «уволен»', async () => {
+    h.isDryRun.mockReturnValue(true);
+    h.queryOne.mockResolvedValueOnce(batchWith(staffCandidate)).mockResolvedValueOnce({ id: 1055 });
+    h.loadLifecycle.mockResolvedValueOnce({ employment_status: 'active', hire_date: '2022-06-27' });
+    sg.isStaffEmployee.mockResolvedValueOnce(true);
+    const res = makeRes();
+    await contractorAdminController.blockDuplicate(makeBlockReq({ batch_id: BATCH, sigur_employee_id: 104995 }), res as never);
+
+    expect(res.statusCode).toBe(409);
+    expect(h.applyDismissal).not.toHaveBeenCalled();
+  });
+
+  it('держатель пропуска сменился с открытия окна → 409, пропуск не трогается', async () => {
+    h.queryOne
+      .mockResolvedValueOnce(batchWith(passCandidate))
+      .mockResolvedValueOnce({ status: 'applied', is_active: true, card_uid: '1,2', sigur_employee_id: '22', holder_name: 'Петров Пётр' });
+    const res = makeRes();
+    await contractorAdminController.blockDuplicate(makeBlockReq({ batch_id: BATCH, sigur_employee_id: 22 }), res as never);
+
+    expect(res.statusCode).toBe(409);
+    expect((res.body as { error: string }).error).toBe('Держатель пропуска сменился — обновите список');
+    expect(h.enqueueRevoke).not.toHaveBeenCalled();
+    expect(h.delEmp).not.toHaveBeenCalled();
+  });
+
+  it('профиль пропуска — действующий штатный → 409, ни возврата в пул, ни удаления профиля', async () => {
+    h.queryOne
+      .mockResolvedValueOnce(batchWith({ ...passCandidate, card_uid: null }))
+      .mockResolvedValueOnce({ status: 'applied', is_active: true, card_uid: null, sigur_employee_id: '22', holder_name: 'Иванов Иван Иванович' });
+    sg.isStaffProfile.mockResolvedValueOnce(true);
+    const res = makeRes();
+    await contractorAdminController.blockDuplicate(makeBlockReq({ batch_id: BATCH, sigur_employee_id: 22 }), res as never);
+
+    expect(res.statusCode).toBe(409);
+    expect(sg.isStaffProfile).toHaveBeenCalledWith(22);
+    expect(h.enqueueRevoke).not.toHaveBeenCalled();
+    expect(h.delEmp).not.toHaveBeenCalled();
+  });
+
+  it('тот же держатель, профиль подрядчика → возврат в пул с rejectStaff', async () => {
+    h.queryOne
+      .mockResolvedValueOnce(batchWith(passCandidate))
+      .mockResolvedValueOnce({ status: 'applied', is_active: true, card_uid: '1,2', sigur_employee_id: '22', holder_name: ' Иванов Иван Иванович ' });
+    const res = makeRes();
+    await contractorAdminController.blockDuplicate(makeBlockReq({ batch_id: BATCH, sigur_employee_id: 22 }), res as never);
+
+    expect(res.statusCode).toBe(200);
+    expect(h.enqueueRevoke).toHaveBeenCalledWith({ passId: 'p1', userId: 'admin-1', rejectStaff: true });
   });
 });
 

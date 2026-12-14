@@ -29,7 +29,14 @@ import {
 } from '../services/contractor-scope.service.js';
 import { notificationService } from '../services/notification.service.js';
 import { pushService } from '../services/push.service.js';
-import { isContractorSigurDryRun } from '../config/contractor.js';
+import { getContractorRootId, isContractorSigurDryRun } from '../config/contractor.js';
+import {
+  activeStaffSql,
+  isActiveStaffEmployee,
+  isActiveStaffProfile,
+  STAFF_DISMISS_FORBIDDEN_MESSAGE,
+  STAFF_PASS_REVOKE_FORBIDDEN_MESSAGE,
+} from '../services/contractor-staff-guard.service.js';
 import { withSigurProfileGuard } from '../services/blacklist.service.js';
 import {
   renamePassHolder,
@@ -584,9 +591,11 @@ interface IDuplicateRow {
 }
 
 /**
- * Полные однофамильцы (точное совпадение ФИО) среди активных подрядных пропусков и штатных
- * сотрудников, исключая переданные sigur_employee_id (только что активированные). Дедуп по
- * sigur_employee_id с приоритетом подрядного пропуска (у него есть номер пропуска).
+ * Полные однофамильцы (точное совпадение ФИО) среди активных подрядных пропусков и сотрудников
+ * в «Подрядных организациях», исключая переданные sigur_employee_id (только что активированные).
+ * Действующие штатные (отдел вне дерева подрядчиков) не попадают ни строкой сотрудника, ни через
+ * пропуск со штатным профилем: окно их не увольняет (contractor-staff-guard.service.ts).
+ * Дедуп по sigur_employee_id с приоритетом подрядного пропуска (у него есть номер пропуска).
  */
 async function findDuplicatesForNames(
   names: string[],
@@ -594,6 +603,7 @@ async function findDuplicatesForNames(
 ): Promise<IDuplicateRow[]> {
   const uniqueNames = [...new Set(names.map(n => (n ?? '').trim()).filter(Boolean))];
   if (uniqueNames.length === 0) return [];
+  const contractorRootId = await getContractorRootId();
 
   const passRows = await query<{
     pass_id: string; sigur_employee_id: number; full_name: string;
@@ -611,8 +621,11 @@ async function findDuplicatesForNames(
       WHERE COALESCE(h.holder_name, p.holder_name) = ANY($1::text[])
         AND (p.status = 'applied' OR p.is_active = true)
         AND p.sigur_employee_id IS NOT NULL
-        AND p.sigur_employee_id <> ALL($2::bigint[])`,
-    [uniqueNames, excludeSigurIds],
+        AND p.sigur_employee_id <> ALL($2::bigint[])
+        AND NOT EXISTS (
+              SELECT 1 FROM employees se
+               WHERE se.sigur_employee_id = p.sigur_employee_id AND ${activeStaffSql('se', '$3::uuid')})`,
+    [uniqueNames, excludeSigurIds, contractorRootId],
   );
 
   const empRows = await query<{
@@ -625,8 +638,9 @@ async function findDuplicatesForNames(
         AND COALESCE(e.employment_status, 'active') <> 'fired'
         AND COALESCE(e.is_archived, false) = false
         AND e.sigur_employee_id IS NOT NULL
-        AND e.sigur_employee_id <> ALL($2::bigint[])`,
-    [uniqueNames, excludeSigurIds],
+        AND e.sigur_employee_id <> ALL($2::bigint[])
+        AND NOT ${activeStaffSql('e', '$3::uuid')}`,
+    [uniqueNames, excludeSigurIds, contractorRootId],
   );
 
   // bigint-колонки приходят строкой из pg — приводим sigur_employee_id к number.
@@ -3332,12 +3346,17 @@ export const contractorAdminController = {
           res.status(409).json({ success: false, error: 'У дубля нет пропуска' });
           return;
         }
-        // Live-recheck: пропуск всё ещё активен и тот же профиль Sigur.
+        // Live-recheck: пропуск всё ещё активен, тот же профиль Sigur и тот же держатель
+        // (при смене держателя профиль сохраняется — кнопка задела бы другого человека).
         const pass = await queryOne<{
           status: string; is_active: boolean; card_uid: string | null; sigur_employee_id: number | string | null;
+          holder_name: string | null;
         }>(
-          `SELECT status, is_active, card_uid, sigur_employee_id
-             FROM contractor_passes WHERE id = $1::uuid`,
+          `SELECT p.status, p.is_active, p.card_uid, p.sigur_employee_id,
+                  COALESCE(h.holder_name, p.holder_name) AS holder_name
+             FROM contractor_passes p
+             LEFT JOIN contractor_pass_holders h ON h.pass_id = p.id AND h.valid_until IS NULL
+            WHERE p.id = $1::uuid`,
           [candidate.pass_id],
         );
         if (!pass || Number(pass.sigur_employee_id) !== sigur_employee_id
@@ -3345,11 +3364,19 @@ export const contractorAdminController = {
           res.status(409).json({ success: false, error: 'Состояние пропуска изменилось — обновите список' });
           return;
         }
+        if ((pass.holder_name ?? '').trim() !== (candidate.full_name ?? '').trim()) {
+          res.status(409).json({ success: false, error: 'Держатель пропуска сменился — обновите список' });
+          return;
+        }
+        if (await isActiveStaffProfile(sigur_employee_id)) {
+          res.status(409).json({ success: false, error: STAFF_PASS_REVOKE_FORBIDDEN_MESSAGE });
+          return;
+        }
 
         let action: 'returned_to_pool' | 'deleted';
         if (pass.card_uid) {
           // Номерная карта — возврат в пул; фоновый воркер заблокирует и перенесёт профиль в Sigur.
-          await enqueueRevoke({ passId: candidate.pass_id, userId: req.user.id });
+          await enqueueRevoke({ passId: candidate.pass_id, userId: req.user.id, rejectStaff: true });
           action = 'returned_to_pool';
         } else {
           // Без карты — удалить профиль в Sigur и списать пропуск.
@@ -3402,6 +3429,12 @@ export const contractorAdminController = {
         res.status(409).json({ success: false, error: 'Сотрудник уже уволен или недоступен' });
         return;
       }
+      // Штатного окно не увольняет (и в dry-run не отвечает «уволен»); под блокировкой
+      // строки то же правило повторяет операция увольнения (rejectStaff).
+      if (await isActiveStaffEmployee(employeeId)) {
+        res.status(409).json({ success: false, error: STAFF_DISMISS_FORBIDDEN_MESSAGE });
+        return;
+      }
       if (dryRun) {
         res.json({ success: true, data: { action: 'dismissed', dry_run: true } });
         return;
@@ -3415,6 +3448,7 @@ export const contractorAdminController = {
         dismissalDate,
         userId: req.user.id,
         source: 'contractor_admin',
+        rejectStaff: true,
       });
       employeeCache.invalidate(employeeId);
       await auditService.logFromRequest(req, req.user.id, 'FIRE_EMPLOYEE', {

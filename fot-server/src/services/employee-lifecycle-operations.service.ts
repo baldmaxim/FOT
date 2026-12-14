@@ -28,6 +28,7 @@ import { employeeCache } from './employee-cache.service.js';
 import { getIo } from '../socket/io-instance.js';
 import { getUserIdsByEmployeeIds } from './recipients.service.js';
 import { listEffectiveDepartmentManagers } from './department-managers.service.js';
+import { isActiveStaffEmployee, STAFF_DISMISS_FORBIDDEN_MESSAGE } from './contractor-staff-guard.service.js';
 import { auditService, AUDIT_ACTIONS } from './audit.service.js';
 import { normalizeEmployee, resolveField } from './sigur-sync-shared.js';
 import { moscowTodayIso } from '../utils/date.utils.js';
@@ -260,6 +261,11 @@ export interface IOpenDismissInput {
    * 'none' — карточки в Sigur нет (удалена) либо сотрудник не связан с Sigur.
    */
   sigurSteps: 'full' | 'access_only' | 'none';
+  /**
+   * Окно «Найдены однофамильцы» (раздел «Подрядчики»): действующего штатного не увольнять.
+   * Проверка под блокировкой строки сотрудника — параллельный перевод в штат её не обойдёт.
+   */
+  rejectStaff?: boolean;
 }
 
 /**
@@ -274,6 +280,9 @@ export async function openDismissOperation(input: IOpenDismissInput): Promise<IL
     if (!emp) throw new LifecycleOperationError(404, 'Employee not found', 'NOT_FOUND');
     if (emp.employment_status !== 'active') {
       throw new LifecycleOperationError(409, 'Сотрудник уже уволен', 'NOT_ACTIVE');
+    }
+    if (input.rejectStaff && await isActiveStaffEmployee(input.employeeId, client)) {
+      throw new LifecycleOperationError(409, STAFF_DISMISS_FORBIDDEN_MESSAGE, 'STAFF_PROTECTED');
     }
     if (input.expectedRevision != null && emp.lifecycle_revision !== input.expectedRevision) {
       throw new LifecycleOperationError(409, 'Состояние сотрудника изменилось — обновите страницу', 'STATE_CHANGED');

@@ -323,6 +323,7 @@ describe('applyDismissalImmediately — обёртка над durable-опера
       connection: undefined,
       claimedAt: null,
       sigurSteps: 'full',
+      rejectStaff: false,
     });
     expect(h.executeOp).toHaveBeenCalledWith(expect.objectContaining({ id: 'op-dismiss-1' }), undefined);
     expect(result.fromDepartmentId).toBe('dept-1');
@@ -339,6 +340,12 @@ describe('applyDismissalImmediately — обёртка над durable-опера
     await callApply({ source: 'contractor_admin' });
 
     expect(h.openDismiss).toHaveBeenCalledWith(expect.objectContaining({ source: 'contractor_admin' }));
+  });
+
+  it('окно однофамильцев: rejectStaff доходит до открытия операции', async () => {
+    await callApply({ source: 'contractor_admin', rejectStaff: true });
+
+    expect(h.openDismiss).toHaveBeenCalledWith(expect.objectContaining({ source: 'contractor_admin', rejectStaff: true }));
   });
 
   it('операция уже выполняется (409 при открытии) → ошибка со status, исполнение не запускается', async () => {

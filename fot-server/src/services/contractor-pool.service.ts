@@ -28,6 +28,11 @@ import { getOrgSigurDepartmentId, ContractorScopeError } from './contractor-scop
 import { deriveCardW26 } from './sigur-card-w26.util.js';
 import { resetPassDocuments } from './contractor-docs.service.js';
 import { resolveField } from './sigur-sync-shared.js';
+import {
+  isActiveStaffProfile,
+  StaffProtectedError,
+  STAFF_PASS_REVOKE_FORBIDDEN_MESSAGE,
+} from './contractor-staff-guard.service.js';
 
 export const POOL_SETTINGS_KEY = 'contractor.free_pool.sigur_department_id';
 
@@ -1213,6 +1218,11 @@ export const computeSubmissionStatus = (
 export const enqueueRevoke = async (input: {
   passId: string;
   userId: string;
+  /**
+   * Окно «Найдены однофамильцы»: профиль действующего штатного в пул не возвращать
+   * (409 STAFF_PROTECTED). Проверка под блокировкой строки пропуска.
+   */
+  rejectStaff?: boolean;
 }): Promise<IRevokeToPoolResult> => {
   const pass = await queryOne<{
     id: string; pass_number: string; status: string; sigur_employee_id: number | null;
@@ -1231,11 +1241,16 @@ export const enqueueRevoke = async (input: {
   await withTransaction(async client => {
     // Authoritative submission_id под блокировкой строки пропуска (защита от гонки:
     // pre-tx SELECT может устареть, если параллельно меняли привязку к заявке).
-    const locked = await client.query<{ submission_id: string | null }>(
-      `SELECT submission_id FROM contractor_passes WHERE id = $1::uuid FOR UPDATE`,
+    const locked = await client.query<{ submission_id: string | null; sigur_employee_id: number | string | null }>(
+      `SELECT submission_id, sigur_employee_id FROM contractor_passes WHERE id = $1::uuid FOR UPDATE`,
       [pass.id],
     );
     const oldSubmissionId = locked.rows[0]?.submission_id ?? null;
+    const lockedSigurId = locked.rows[0]?.sigur_employee_id ?? pass.sigur_employee_id;
+    if (input.rejectStaff && lockedSigurId != null
+        && await isActiveStaffProfile(Number(lockedSigurId), client)) {
+      throw new StaffProtectedError(STAFF_PASS_REVOKE_FORBIDDEN_MESSAGE);
+    }
 
     // Документы держателя — в историю и очистить: пропуск уходит в общий пул и может
     // достаться другому подрядчику, чужой паспорт/СНИЛС с ним уйти не должны.
@@ -1391,6 +1406,20 @@ export const processRevokePass = async (passId: string): Promise<void> => {
 
   const sigurEmployeeId = cur.sigur_employee_id;
   try {
+    // Профиль стал профилем действующего штатного — перенос в пул и блокировка уволили бы
+    // его через синк. Sigur не трогаем, отзыв — в «failed» с причиной.
+    if (await isActiveStaffProfile(Number(sigurEmployeeId))) {
+      await execute(
+        `UPDATE contractor_passes
+            SET sigur_sync_state = 'failed', sigur_sync_error = $2, sigur_sync_updated_at = now()
+          WHERE id = $1::uuid AND sigur_sync_state = 'revoking'`,
+        [passId, STAFF_PASS_REVOKE_FORBIDDEN_MESSAGE],
+      );
+      console.warn('[processRevokePass] профиль — действующий штатный, отзыв в Sigur не выполнен', {
+        passId, sigurEmployeeId, passNumber: cur.pass_number,
+      });
+      return;
+    }
     const poolDeptId = await requireFreePoolDepartmentId();
     const connection = await sigurService.getBackgroundConnectionType();
 
