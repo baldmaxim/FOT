@@ -656,7 +656,7 @@ export const ApproveSubmissionModal: FC<IProps> = ({
             {staffDups.length > 0 && (
               <div style={{ marginBottom: 16 }}>
                 <div className={styles.statusNote} style={{ marginBottom: 6, color: 'var(--danger, #c0392b)' }}>
-                  ⚠ Штатные сотрудники (точное совпадение ФИО ≠ тот же человек):
+                  ⚠ Сотрудники подрядчиков (точное совпадение ФИО ≠ тот же человек):
                 </div>
                 <table className={styles.table}>
                   <thead>
