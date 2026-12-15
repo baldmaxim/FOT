@@ -8,6 +8,7 @@ import { PAYOUT_ORIGIN_LABELS, payoutOrganizationLabel } from '../../utils/payro
 import { isCalcCounted, payslipRemainder } from '../../utils/payrollCalc';
 import { formatPaidAmount, paidPayout, type PayrollPaidTotals } from '../../utils/payrollPaid';
 import { payslipRateLines } from '../../utils/payrollPayslip';
+import { remainderBlockNote } from '../../utils/payrollRemainderBlocks';
 import {
   DEDUCTION_1C_KIND_LABELS,
   DEDUCTION_1C_SKIP_LABELS,
@@ -283,6 +284,7 @@ export const PaidPayslip: FC<IPaidPayslipProps> = ({
               </tfoot>
             </table>
           </div>
+          {info?.remainder_block && <p className={styles.kindNote}>{remainderBlockNote(info.remainder_block)}</p>}
         </section>
       )}
 

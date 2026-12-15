@@ -1,9 +1,10 @@
 import { lazy, Suspense, useId, useState, type FC } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Ban, BedDouble, CalendarDays, CircleMinus, CirclePlus, HandCoins, HeartPulse, ReceiptText, TimerOff, X } from 'lucide-react';
+import { Ban, BedDouble, CalendarDays, CircleMinus, CirclePlus, HandCoins, HeartPulse, Lock, ReceiptText, TimerOff, X } from 'lucide-react';
 
 import { useAuth } from '../../contexts/AuthContext';
 import { FSS_KEYS, payrollFssService } from '../../services/payrollFssService';
+import { PAYOUTS_1C_KEYS, payroll1cPayoutsService } from '../../services/payroll1cPayoutsService';
 import { ModalShell } from '../ui/ModalShell';
 import { DeductionKindsEditor } from './DeductionKindsEditor';
 import { PayrollRatesEditor } from './PayrollRatesEditor';
@@ -12,6 +13,7 @@ import { CompensationStopRegistry } from './registry/CompensationStopRegistry';
 import { DeductionRegistry } from './registry/DeductionRegistry';
 import { DormitoryRegistry } from './registry/DormitoryRegistry';
 import { OvertimeStopRegistry } from './registry/OvertimeStopRegistry';
+import { RemainderBlockRegistry } from './registry/RemainderBlockRegistry';
 import { SalaryByDaysRegistry } from './registry/SalaryByDaysRegistry';
 import { SupplementRegistry } from './registry/SupplementRegistry';
 import modal from './PayrollModal.module.css';
@@ -31,7 +33,8 @@ interface IPayrollDictionaryModalProps {
 
 /** Окно поверх «Справочника»; открыто одно. */
 type RegistryWindow =
-  | 'dormitory' | 'stops' | 'supplements' | 'overtime' | 'byDays' | 'payslips' | 'deductions' | 'fss' | 'deductions1c';
+  | 'dormitory' | 'stops' | 'supplements' | 'overtime' | 'byDays' | 'payslips' | 'deductions' | 'fss' | 'deductions1c'
+  | 'remainderBlocks';
 
 /**
  * Окно «Справочник» на «Расчётах»: виды удержаний, ставки и кому доступен раздел. Каждая правка
@@ -39,7 +42,8 @@ type RegistryWindow =
  * «Доступ к разделу» — всегда только просмотр. В шапке слева — «Общежитие» (кто живёт и кому доплата за
  * общежитие), «Без проезда», «Без переработки», «Расчёты по дням» (кому оклад по дням, а не по часам табеля),
  * «Расчётные листы», «Реестры ФСС» (прямые выплаты СФР из 1С, галочка «Отражать в ЗП»; видит весь штат, как «Ведомости
- * 1С»), «Удержания 1С» (займ, исп. документ, третье лицо, банк. издержки из 1С — только чтение, те же права); справа, у крестика, — «Доплата» (в ней — вкладки
+ * 1С»), «Удержания 1С» (займ, исп. документ, третье лицо, банк. издержки из 1С — только чтение, те же права), «Блокировка
+ * премии» (кому 1С не отдаёт «Остаток к выплате», миграция 420; видит правка «Ведомостей 1С»); справа, у крестика, — «Доплата» (в ней — вкладки
  * «Доплата за месяц», «Плановые доплаты» и «Квартира») и «Удержания» (удержания сотрудников). Каждая — своим окном поверх.
  */
 export const PayrollDictionaryModal: FC<IPayrollDictionaryModalProps> = ({
@@ -57,6 +61,12 @@ export const PayrollDictionaryModal: FC<IPayrollDictionaryModalProps> = ({
   const fssCapability = useQuery({
     queryKey: FSS_KEYS.capability,
     queryFn: ({ signal }) => payrollFssService.capability(signal),
+  });
+  // «Блокировка премии» — тем, кто нажимает «К выплате» (правка «Ведомостей 1С»): тот же кеш, что у «Расчётов».
+  const payoutsCapability = useQuery({
+    queryKey: PAYOUTS_1C_KEYS.capability,
+    queryFn: ({ signal }) => payroll1cPayoutsService.capability(signal),
+    staleTime: 5 * 60_000,
   });
   const close = () => setOpened(null);
 
@@ -107,6 +117,12 @@ export const PayrollDictionaryModal: FC<IPayrollDictionaryModalProps> = ({
                   <span>Удержания 1С</span>
                 </button>
               )}
+              {payoutsCapability.data?.can_edit && (
+                <button type="button" className={styles.headerButton} aria-haspopup="dialog" onClick={() => setOpened('remainderBlocks')}>
+                  <Lock size={16} aria-hidden="true" />
+                  <span>Блокировка премии</span>
+                </button>
+              )}
               <div className={styles.headerActionsEnd}>
                 <button type="button" className={styles.headerButton} onClick={() => setOpened('supplements')}>
                   <CirclePlus size={16} aria-hidden="true" />
@@ -134,6 +150,7 @@ export const PayrollDictionaryModal: FC<IPayrollDictionaryModalProps> = ({
           {opened === 'supplements' && <SupplementRegistry canEdit={canEditTerms} onClose={close} />}
           {opened === 'overtime' && <OvertimeStopRegistry canEdit={canEdit} onClose={close} />}
           {opened === 'byDays' && <SalaryByDaysRegistry canEdit={canEdit} onClose={close} />}
+          {opened === 'remainderBlocks' && <RemainderBlockRegistry onClose={close} />}
           {opened === 'deductions' && <DeductionRegistry canEdit={canEditTerms} onClose={close} />}
           {opened === 'fss' && (
             <Suspense fallback={null}>

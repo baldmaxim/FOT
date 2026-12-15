@@ -283,7 +283,7 @@ export interface IRegistryPeriodFields {
 export type PayrollRegistryTable =
   | 'housing' | 'supplements' | 'compensation-stops' | 'overtime-stops' | 'salary-by-days' | 'dormitory-allowances'
   | 'dormitory-stays'
-  | 'deductions' | 'planned-deductions' | 'summary' | 'calc';
+  | 'deductions' | 'planned-deductions' | 'summary' | 'calc' | 'remainder-blocks';
 
 interface IApiResponse<T> { success: boolean; data: T }
 

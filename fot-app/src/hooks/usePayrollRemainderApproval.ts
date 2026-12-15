@@ -11,6 +11,7 @@ import {
   type IRemainderApproval,
   type IRemainderExport,
 } from '../services/payrollRemainderApprovalsService';
+import type { IRemainderMonthBlock } from '../services/payrollRemainderBlocksService';
 import {
   remainderMarkText,
   summarizeApprovalSelection,
@@ -42,7 +43,7 @@ export interface IPayrollRemainderApprovalState {
   selectedCount: number;
   summary: IApprovalSelectionSummary;
   rows: IPayrollTermsRow[];
-  /** После отправки или снятия: выбор очищается, отметки перечитываются. */
+  /** После отправки, снятия или блокировки: выбор очищается, отметки перечитываются. */
   finish: () => void;
   /** Для таблицы: пометки под «Остатком» и галочки в «№». */
   table: IPayrollRemainderApprovalView | undefined;
@@ -50,12 +51,14 @@ export interface IPayrollRemainderApprovalState {
 
 const NO_APPROVALS: ReadonlyMap<number, IRemainderApproval> = new Map();
 const NO_EXPORTS: ReadonlyMap<number, IRemainderExport> = new Map();
+const NO_BLOCKS: ReadonlyMap<number, IRemainderMonthBlock> = new Map();
 const NO_SELECTION: ReadonlySet<number> = new Set();
 
 /**
  * «К выплате» на «Расчётах» (миграция 391): режим выбора строк (галочки в «№», в шапке — все строки таблицы по
  * фильтрам), что уйдёт при отправке и пометки под «Остатком» — «к выплате» / «изменился», с подтверждением 1С
- * (миграция 394) — «1С взяла» / «выплачено 1С» / «изменился после выгрузки в 1С». Права — capability «Ведомостей 1С»
+ * (миграция 394) — «1С взяла» / «выплачено 1С» / «изменился после выгрузки в 1С», «Блокировка премии» (420) —
+ * «заблокировано: причина». Права — capability «Ведомостей 1С»
  * (тот же кеш, что у кнопки журнала): отметки видит журнал, отправляет правка. Смена месяца снимает выбор.
  */
 export const usePayrollRemainderApproval = ({
@@ -86,6 +89,12 @@ export const usePayrollRemainderApproval = ({
   const exports = useMemo(
     () => (month === null || !approvalsQuery.data ? NO_EXPORTS
       : new Map(approvalsQuery.data.exports.map(item => [item.employee_id, item]))),
+    [month, approvalsQuery.data],
+  );
+  // «Блокировка премии» (420): «заблокировано: причина», «Отправить к выплате» их не шлёт.
+  const blocks = useMemo(
+    () => (month === null || !approvalsQuery.data ? NO_BLOCKS
+      : new Map(approvalsQuery.data.blocks.map(item => [item.employee_id, item]))),
     [month, approvalsQuery.data],
   );
 
@@ -123,17 +132,20 @@ export const usePayrollRemainderApproval = ({
   // Считаются только выбранные строки, которые сейчас в таблице: кнопки действуют на то, что видно.
   const selectedCount = useMemo(() => rows.reduce((count, row) => count + (selected.has(row.employee_id) ? 1 : 0), 0), [rows, selected]);
   const allState: CheckboxSelectionState = selectedCount === 0 ? 'none' : selectedCount === rows.length ? 'all' : 'partial';
-  const summary = useMemo(() => summarizeApprovalSelection(rows, selected, approvals), [rows, selected, approvals]);
+  const summary = useMemo(
+    () => summarizeApprovalSelection(rows, selected, approvals, blocks, exports),
+    [rows, selected, approvals, blocks, exports],
+  );
 
   const marks = useMemo(() => {
     const result = new Map<number, string>();
-    if (approvals.size === 0 && exports.size === 0) return result;
+    if (approvals.size === 0 && exports.size === 0 && blocks.size === 0) return result;
     for (const row of rows) {
-      const mark = remainderMarkText(row, approvals.get(row.employee_id), exports.get(row.employee_id));
+      const mark = remainderMarkText(row, approvals.get(row.employee_id), exports.get(row.employee_id), blocks.get(row.employee_id));
       if (mark) result.set(row.employee_id, mark);
     }
     return result;
-  }, [rows, approvals, exports]);
+  }, [rows, approvals, exports, blocks]);
 
   const table = useMemo<IPayrollRemainderApprovalView | undefined>(() => (
     enabled

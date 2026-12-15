@@ -100,6 +100,11 @@
 .rejectedName { color: var(--text-primary); font-weight: 500; }
 .rejectedReason { color: var(--text-secondary); overflow-wrap: anywhere; }
 
+/* «Заблокировать премию» (миграция 420): что уже было с выбранными и поле причины. */
+.blockFacts { margin: 0 0 10px; padding-left: 18px; font-size: 13px; line-height: 1.45; color: var(--text-secondary); }
+.blockField { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; }
+.blockLabel { font-size: 13px; font-weight: 500; color: var(--text-primary); }
+
 .dialogActions {
   display: flex;
   flex-wrap: wrap;

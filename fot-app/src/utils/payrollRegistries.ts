@@ -25,7 +25,7 @@ import {
  * (общие функции — в tableView.ts). Экран и xlsx строятся из одних описаний — разойтись не могут.
  */
 
-interface IEmployeeRow {
+export interface IEmployeeRow {
   full_name: string;
   department: string | null;
   position: string | null;
@@ -36,7 +36,7 @@ const money = (value: string | null): string => formatPayrollMoney(value) ?? '�
 const moneySort = (value: string | null): number | null => (value === null ? null : Number(value));
 
 /** ФИО, Отдел, Должность — первые три столбца каждой таблицы; ширины уже — где столбцов больше. */
-const employeeColumns = <Row extends IEmployeeRow>(widths = { department: 140, position: 148 }): Array<IRegistryColumn<Row>> => [
+export const employeeColumns = <Row extends IEmployeeRow>(widths = { department: 140, position: 148 }): Array<IRegistryColumn<Row>> => [
   { key: 'full_name', label: 'ФИО', type: 'text', text: row => row.full_name, sortValue: row => row.full_name },
   {
     key: 'department', label: 'Отдел', type: 'text', width: widths.department,
@@ -309,7 +309,7 @@ export const DORMITORY_REGISTRY_COLUMNS: ReadonlyArray<IRegistryColumn<IDormitor
 ];
 
 /** Снимок xlsx таблицы: «Название_2026-10-19.xlsx», подзаголовок — дата выгрузки. */
-const buildSnapshot = <Row,>(title: string, columns: ReadonlyArray<IRegistryColumn<Row>>) =>
+export const buildSnapshot = <Row,>(title: string, columns: ReadonlyArray<IRegistryColumn<Row>>) =>
   (rows: ReadonlyArray<Row>): ITableExportSnapshot => {
     const isoDate = moscowTodayIso();
     return buildExportTable({

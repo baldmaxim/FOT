@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { IPayrollCalcColumns, IPayrollTermsRow } from '../services/payrollService';
 import type { IRemainderApproval, IRemainderExport } from '../services/payrollRemainderApprovalsService';
+import type { IRemainderMonthBlock } from '../services/payrollRemainderBlocksService';
 import {
   chunkRows,
   remainderApprovalMark,
@@ -158,13 +159,66 @@ describe('summarizeApprovalSelection', () => {
       skipped: 2,
       alreadyApproved: 1,
       approvedIds: [3, 5],
+      blocked: 0,
+      selectedIds: [1, 2, 3, 4, 5],
+      alreadyBlocked: 0,
+      taken: 0,
+      paidBy1c: 0,
     });
   });
 
   it('ничего не выбрано — пусто', () => {
     expect(summarizeApprovalSelection(rows, new Set(), new Map())).toEqual({
       send: [], sendTotal: '0.00', skipped: 0, alreadyApproved: 0, approvedIds: [],
+      blocked: 0, selectedIds: [], alreadyBlocked: 0, taken: 0, paidBy1c: 0,
     });
+  });
+});
+
+describe('«Блокировка премии» (420)', () => {
+  const block = (employeeId: number): IRemainderMonthBlock => ({
+    employee_id: employeeId, id: employeeId, month_from: '2026-12', month_to: null, comment: 'до проверки',
+  });
+  const sent = approval(1, '70000.00', '120000.00', '50000.00');
+  const taken = (over: Partial<IRemainderExport> = {}): IRemainderExport => ({
+    employee_id: 1, doc_guid: 'g', document_ref: 'ПР-15', remainder: '70000.00', net: '120000.00', paid: '50000.00',
+    acked_at: '2026-12-03T10:00:00Z', consumed: false, ...over,
+  });
+
+  it('остаток к выплате — «заблокировано: причина» вместо «к выплате»; 0,00 и минус — как без блока', () => {
+    expect(remainderMarkText(row(1, '120000.00', ['50000.00']), sent, undefined, block(1))).toBe('заблокировано: до проверки');
+    expect(remainderMarkText(row(1, '120000.00', ['50000.00']), undefined, undefined, block(1))).toBe('заблокировано: до проверки');
+    expect(remainderMarkText(row(1, '120000.00', ['120000.00']), undefined, undefined, block(1))).toBeNull();
+    expect(remainderMarkText(row(1, '120000.00', ['130000.00']), undefined, undefined, block(1))).toBeNull();
+    expect(remainderMarkText(row(1, '120000.00', [], { calc_status: 'pending' }), sent, undefined, block(1))).toBeNull();
+  });
+
+  it('1С взяла с теми же суммами — «1С взяла» (она проведёт); изменился — с блоком; выплачено — как есть', () => {
+    expect(remainderMarkText(row(1, '120000.00', ['50000.00']), sent, taken(), block(1))).toBe('1С взяла · № ПР-15');
+    expect(remainderMarkText(row(1, '125000.00', ['50000.00']), sent, taken(), block(1)))
+      .toBe('изменился после выгрузки в 1С; заблокировано: до проверки');
+    const paid = taken({ consumed: true });
+    expect(remainderMarkText(row(1, '120000.00', ['50000.00', '70000.00']), sent, paid, block(1))).toBe('выплачено 1С · № ПР-15');
+    // Доплата после выплаты при блоке — заблокирована, а не «к выплате».
+    const extra = approval(1, '5000.00', '125000.00', '120000.00');
+    expect(remainderMarkText(row(1, '125000.00', ['50000.00', '70000.00']), extra, paid, block(1))).toBe('заблокировано: до проверки');
+  });
+
+  it('выбор: заблокированные не отправляются, считаются отдельно; уже заблокированные, взятые и выплаченные 1С — для окна', () => {
+    const rows = [row(1, '100.00'), row(2, '200.00'), row(3, '300.00'), row(4, '0.00')];
+    const summary = summarizeApprovalSelection(
+      rows, new Set([1, 2, 3, 4]), new Map(), new Map([[2, block(2)], [4, block(4)]]),
+      new Map([[1, taken({ employee_id: 1 })], [3, taken({ employee_id: 3, consumed: true })]]),
+    );
+    expect(summary).toMatchObject({
+      send: [{ employee_id: 1, remainder: '100.00' }, { employee_id: 3, remainder: '300.00' }],
+      skipped: 1, blocked: 1, selectedIds: [1, 2, 3, 4], alreadyBlocked: 2, taken: 1, paidBy1c: 1,
+    });
+  });
+
+  it('отказ «К выплате» словами', () => {
+    expect(remainderReasonsText(['blocked'], null)).toBe('премия заблокирована');
+    expect(remainderReasonsText(['payment_blocked'], null)).toBe('премия заблокирована');
   });
 });
 

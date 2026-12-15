@@ -1,4 +1,5 @@
 import { apiClient } from '../api/client';
+import type { IRemainderMonthBlock } from './payrollRemainderBlocksService';
 
 /**
  * «К выплате» на «Расчётах» (миграция 391): 1С получает положительный «Остаток к выплате» только по отправленным
@@ -39,10 +40,12 @@ export interface IRemainderExport {
   consumed: boolean;
 }
 
-/** Отметки «К выплате» и подтверждения 1С месяца. */
+/** Отметки «К выплате», подтверждения 1С и «Блокировка премии» (миграция 420) месяца. */
 export interface IRemainderApprovalsMonth {
   approvals: IRemainderApproval[];
   exports: IRemainderExport[];
+  /** Нет у старого бэкенда — пусто. */
+  blocks: IRemainderMonthBlock[];
 }
 
 /** Что видел бухгалтер: сотрудник и «Остаток к выплате» на экране. */
@@ -53,7 +56,7 @@ export interface IRemainderApprovalRequestRow {
 
 export interface IRemainderApprovalOutcome {
   accepted: Array<{ employee_id: number; amount: string }>;
-  /** reasons — коды причин остатка (API_1C.md) или changed / not_positive / not_in_list. */
+  /** reasons — коды причин остатка (API_1C.md) или changed / not_positive / not_in_list / blocked (премия заблокирована). */
   rejected: Array<{ employee_id: number; reasons: string[]; remainder: string | null }>;
 }
 
@@ -69,10 +72,11 @@ export const REMAINDER_APPROVAL_CHUNK = 100;
 export const payrollRemainderApprovalsService = {
   list: async (month: string, signal?: AbortSignal): Promise<IRemainderApprovalsMonth> => {
     const search = new URLSearchParams({ month });
-    const body = await apiClient.get<IApiResponse<IRemainderApproval[]> & { exports?: IRemainderExport[] }>(
-      `/payroll/remainder-approvals?${search.toString()}`, { signal },
-    );
-    return { approvals: body.data, exports: body.exports ?? [] };
+    const body = await apiClient.get<IApiResponse<IRemainderApproval[]> & {
+      exports?: IRemainderExport[];
+      blocks?: IRemainderMonthBlock[];
+    }>(`/payroll/remainder-approvals?${search.toString()}`, { signal });
+    return { approvals: body.data, exports: body.exports ?? [], blocks: body.blocks ?? [] };
   },
 
   /** Отправить «К выплате»: сервер пересчитывает и отмечает только готовых с тем же остатком, что на экране. */

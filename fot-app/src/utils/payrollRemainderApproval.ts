@@ -4,10 +4,12 @@ import type {
   IRemainderApprovalRequestRow,
   IRemainderExport,
 } from '../services/payrollRemainderApprovalsService';
+import type { IRemainderMonthBlock } from '../services/payrollRemainderBlocksService';
 import { calcRemainderAmount } from './payrollCalcColumns';
 import { formatPaidAmount } from './payrollPaid';
 import { deductions1cIssuesText } from './payrollDeductions1c';
 import { isRemainderFixed, settlementBlockedText } from './payrollSettlement';
+import { remainderBlockMark } from './payrollRemainderBlocks';
 
 /**
  * «К выплате» на «Расчётах» (миграция 391): пометки под «Остатком к выплате», что уйдёт при отправке, причины отказа
@@ -23,6 +25,7 @@ export const REMAINDER_APPROVAL_MARK_LABELS: Record<RemainderApprovalMark, strin
 };
 
 const cents = (amount: string): number => Math.round(Number(amount) * 100);
+const isPositive = (amount: string | null): boolean => amount !== null && cents(amount) > 0;
 /** «ФСС в ЗП» строки и отметки в копейках: нет — 0 (до миграции 411 ФСС не вычиталась). */
 const fssCents = (amount: string | null | undefined): number => cents(amount ?? '0');
 /** Удержания 1С строки и отметки в копейках: нет — 0 (до миграции 413 не вычитались). */
@@ -68,15 +71,19 @@ export const REMAINDER_EXPORT_CHANGED_LABEL = 'изменился после в�
  * - подтверждения нет — пометка «К выплате» (remainderApprovalMark).
  * Удержания 1С мешают отдать остаток — «не отдаётся: …» (remainderBlockedText), пока подтверждения нет или 1С уже взяла
  * (тогда «изменился после выгрузки в 1С» важнее).
+ * «Блокировка премии» (миграция 420) — «заблокировано: причина» у остатка больше нуля вместо «к выплате»; «1С взяла» и
+ * «выплачено 1С» остаются (взятое с теми же суммами 1С проводит), к «изменился после выгрузки» добавляется блок.
  */
 export const remainderMarkText = (
   row: IPayrollTermsRow,
   approval: IRemainderApproval | undefined,
   exported: IRemainderExport | undefined,
+  block?: IRemainderMonthBlock,
 ): string | null => {
   const approvalMark = remainderApprovalMark(row, approval);
   const blocked = row.calc_status ? null : remainderBlockedText(row);
-  if (!exported) return blocked ?? (approvalMark ? REMAINDER_APPROVAL_MARK_LABELS[approvalMark] : null);
+  const shut = block && !row.calc_status && isPositive(calcRemainderAmount(row)) ? remainderBlockMark(block) : null;
+  if (!exported) return shut ?? blocked ?? (approvalMark ? REMAINDER_APPROVAL_MARK_LABELS[approvalMark] : null);
   if (row.calc_status) return null;
   const ref = exported.document_ref ? ` · № ${exported.document_ref}` : '';
   const remainder = calcRemainderAmount(row);
@@ -87,9 +94,11 @@ export const remainderMarkText = (
       && cents(net) === cents(exported.net) && cents(remainder) === cents(exported.remainder)
       && fssCents(row.fss_salary) === fssCents(exported.fss)
       && deductionCents(row.deductions_1c) === deductionCents(exported.deductions_1c);
-    return same ? `1С взяла${ref}` : REMAINDER_EXPORT_CHANGED_LABEL;
+    if (same) return `1С взяла${ref}`;
+    return shut ? `${REMAINDER_EXPORT_CHANGED_LABEL}; ${shut}` : REMAINDER_EXPORT_CHANGED_LABEL;
   }
   if (remainder !== null && cents(remainder) === 0) return `выплачено 1С${ref}`;
+  if (shut) return shut;
   if (blocked) return blocked;
   if (approvalMark === 'approved') return REMAINDER_APPROVAL_MARK_LABELS.approved;
   return REMAINDER_EXPORT_CHANGED_LABEL;
@@ -106,6 +115,14 @@ export interface IApprovalSelectionSummary {
   alreadyApproved: number;
   /** Выбранные с отметкой — их можно снять с выплаты. */
   approvedIds: number[];
+  /** Остаток к выплате есть, но премия заблокирована (миграция 420) — не отправляются. */
+  blocked: number;
+  /** Все выбранные строки таблицы — их блокирует «Заблокировать премию». */
+  selectedIds: number[];
+  /** Из выбранных: уже заблокированы, 1С взяла (подтверждение, ведомость не пришла), 1С выплатила (ведомость пришла). */
+  alreadyBlocked: number;
+  taken: number;
+  paidBy1c: number;
 }
 
 /** Что сделают кнопки панели для выбранных строк (только тех, что сейчас в таблице). */
@@ -113,19 +130,38 @@ export const summarizeApprovalSelection = (
   rows: readonly IPayrollTermsRow[],
   selected: ReadonlySet<number>,
   approvals: ReadonlyMap<number, IRemainderApproval>,
+  blocks: ReadonlyMap<number, IRemainderMonthBlock> = new Map(),
+  exports: ReadonlyMap<number, IRemainderExport> = new Map(),
 ): IApprovalSelectionSummary => {
   const send: IRemainderApprovalRequestRow[] = [];
   const approvedIds: number[] = [];
+  const selectedIds: number[] = [];
   let total = 0;
   let skipped = 0;
   let alreadyApproved = 0;
+  let blocked = 0;
+  let alreadyBlocked = 0;
+  let taken = 0;
+  let paidBy1c = 0;
   for (const row of rows) {
     if (!selected.has(row.employee_id)) continue;
+    selectedIds.push(row.employee_id);
     const approval = approvals.get(row.employee_id);
+    const block = blocks.get(row.employee_id);
+    const exported = exports.get(row.employee_id);
     if (approval) approvedIds.push(row.employee_id);
+    if (block) alreadyBlocked += 1;
+    if (exported) {
+      if (exported.consumed) paidBy1c += 1;
+      else taken += 1;
+    }
     const remainder = row.calc_status || remainderBlockedText(row) || isRemainderFixed(row) ? null : calcRemainderAmount(row);
     if (remainder === null || cents(remainder) <= 0) {
       skipped += 1;
+      continue;
+    }
+    if (block) {
+      blocked += 1;
       continue;
     }
     if (remainderApprovalMark(row, approval) === 'approved') {
@@ -135,7 +171,9 @@ export const summarizeApprovalSelection = (
     send.push({ employee_id: row.employee_id, remainder });
     total += cents(remainder);
   }
-  return { send, sendTotal: (total / 100).toFixed(2), skipped, alreadyApproved, approvedIds };
+  return {
+    send, sendTotal: (total / 100).toFixed(2), skipped, alreadyApproved, approvedIds, blocked, selectedIds, alreadyBlocked, taken, paidBy1c,
+  };
 };
 
 /** Причины отказа сервера — словами (коды — API_1C.md «Остаток к выплате» и сервис отметок). */
@@ -171,7 +209,9 @@ export const REMAINDER_REASON_LABELS: Record<string, string> = {
   deduction_unknown_source: 'удержание 1С документом «прочее»',
   deduction_duplicate: 'удержание 1С повторяет удержание ФОТ',
   gph: 'договор ГПХ',
+  payment_blocked: 'премия заблокирована',
   not_approved: 'не отправлен',
+  blocked: 'премия заблокирована',
   changed: 'остаток изменился — обновите страницу и проверьте',
   not_positive: 'остатка к выплате нет',
   not_in_list: 'не выгружается в 1С (подрядчик, «не выгружать в 1С» или не работал)',

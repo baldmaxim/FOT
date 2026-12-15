@@ -1,13 +1,16 @@
 import { useEffect, useState, type FC } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 
 import { ApiError } from '../../api/client';
+import { useToast } from '../../contexts/ToastContext';
 import type { IPayrollRemainderApprovalState } from '../../hooks/usePayrollRemainderApproval';
 import {
   payrollRemainderApprovalsService,
   REMAINDER_APPROVAL_CHUNK,
   type IRemainderApprovalOutcome,
 } from '../../services/payrollRemainderApprovalsService';
+import { payrollRemainderBlocksService, refreshRemainderBlockQueries } from '../../services/payrollRemainderBlocksService';
 import { formatPaidAmount } from '../../utils/payrollPaid';
 import { chunkRows } from '../../utils/payrollRemainderApproval';
 import {
@@ -16,9 +19,12 @@ import {
   type ApprovalConfirm,
   type IApprovalResult,
 } from './PayrollRemainderApprovalDialogs';
+import { RemainderBlockConfirmDialog } from './PayrollRemainderBlockDialog';
 import styles from './PayrollRemainderApproval.module.css';
 
 const errorText = (err: unknown): string => (err instanceof ApiError ? err.message : 'Не удалось связаться с ФОТ');
+/** Сотрудников в одном запросе блокировки (сервер принимает до 2000). */
+const BLOCK_CHUNK = 500;
 const sumCents = (amounts: readonly string[]): string => (
   (amounts.reduce((sum, amount) => sum + Math.round(Number(amount) * 100), 0) / 100).toFixed(2)
 );
@@ -44,27 +50,31 @@ export const PayrollRemainderApprovalToggle: FC<{ approval: IPayrollRemainderApp
 /**
  * Панель режима «К выплате»: сколько выбрано и на какую сумму, «Отправить к выплате» и «Снять с выплаты» с
  * подтверждением, отправка порциями с ходом, итог — кто не ушёл и почему. Сбой порции останавливает отправку: принятые
- * раньше остаются, повторная отправка их не удвоит (отметка перезаписывается).
+ * раньше остаются, повторная отправка их не удвоит (отметка перезаписывается). «Заблокировать премию» (миграция 420) —
+ * блок месяца выбранным с причиной; уже заблокированных сервер пропускает.
  */
 export const PayrollRemainderApprovalBar: FC<{ approval: IPayrollRemainderApprovalState }> = ({ approval }) => {
   const { month, summary, selectedCount, available, unavailableReason } = approval;
   const [confirm, setConfirm] = useState<ApprovalConfirm | null>(null);
-  const [progress, setProgress] = useState<{ kind: 'approve' | 'revoke'; done: number; total: number } | null>(null);
+  const [progress, setProgress] = useState<{ kind: 'approve' | 'revoke' | 'block'; done: number; total: number } | null>(null);
   const [result, setResult] = useState<IApprovalResult | null>(null);
+  const [blockOpen, setBlockOpen] = useState(false);
   const busy = progress !== null;
   const { toggleSelecting } = approval;
+  const toast = useToast();
+  const queryClient = useQueryClient();
 
   // Esc выходит из выбора. Пока идёт отправка или открыто окно (своё или любое другое) — Esc его: окно закрывается,
   // режим остаётся.
   useEffect(() => {
-    if (busy || confirm || result) return undefined;
+    if (busy || confirm || result || blockOpen) return undefined;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || document.querySelector('[aria-modal="true"]')) return;
       toggleSelecting();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [busy, confirm, result, toggleSelecting]);
+  }, [busy, confirm, result, blockOpen, toggleSelecting]);
 
   const names = (ids: readonly number[]): Map<number, string> => {
     const wanted = new Set(ids);
@@ -117,6 +127,30 @@ export const PayrollRemainderApprovalBar: FC<{ approval: IPayrollRemainderApprov
     approval.finish();
   };
 
+  const runBlock = async (runMonth: string, comment: string): Promise<void> => {
+    const ids = summary.selectedIds;
+    let blocked = 0;
+    let skipped = 0;
+    let error: string | null = null;
+    setProgress({ kind: 'block', done: 0, total: ids.length });
+    for (const chunk of chunkRows(ids, BLOCK_CHUNK)) {
+      try {
+        const part = await payrollRemainderBlocksService.blockMonth(runMonth, chunk, comment);
+        blocked += part.blocked.length;
+        skipped += part.skipped.length;
+      } catch (err) {
+        error = errorText(err);
+        break;
+      }
+    }
+    setProgress(null);
+    const skippedText = skipped > 0 ? `; уже были заблокированы: ${skipped}` : '';
+    if (error) toast.error(`${error}. Заблокировано: ${blocked}${skippedText}`);
+    else toast.success(`Заблокировано: ${blocked}${skippedText}`);
+    approval.finish();
+    void refreshRemainderBlockQueries(queryClient);
+  };
+
   const start = (): void => {
     if (!confirm || month === null) return;
     void (confirm.kind === 'approve' ? runApprove(month) : runRevoke(month));
@@ -128,7 +162,9 @@ export const PayrollRemainderApprovalBar: FC<{ approval: IPayrollRemainderApprov
         {busy ? (
           progress.kind === 'approve'
             ? <>Проверяем остаток и отправляем: {progress.done} из {progress.total}…</>
-            : <>Снимаем с выплаты: {progress.total}…</>
+            : progress.kind === 'block'
+              ? <>Блокируем премию: {progress.total}…</>
+              : <>Снимаем с выплаты: {progress.total}…</>
         ) : selectedCount === 0 ? (
           <>Отметьте сотрудников галочкой — 1С выплатит им «Остаток к выплате»</>
         ) : (
@@ -137,6 +173,7 @@ export const PayrollRemainderApprovalBar: FC<{ approval: IPayrollRemainderApprov
             <strong>{formatPaidAmount(Number(summary.sendTotal))} ₽</strong>
             {summary.alreadyApproved > 0 && <> · уже к выплате {summary.alreadyApproved}</>}
             {summary.skipped > 0 && <> · без остатка {summary.skipped}</>}
+            {summary.blocked > 0 && <> · заблокировано {summary.blocked}</>}
           </>
         )}
         {!busy && !available && unavailableReason && <span className={styles.hint}> {unavailableReason}</span>}
@@ -158,6 +195,14 @@ export const PayrollRemainderApprovalBar: FC<{ approval: IPayrollRemainderApprov
         >
           Снять с выплаты
         </button>
+        <button
+          type="button"
+          className={styles.secondary}
+          disabled={busy || !available || summary.selectedIds.length === 0}
+          onClick={() => setBlockOpen(true)}
+        >
+          Заблокировать премию
+        </button>
         <button type="button" className={styles.secondary} disabled={busy} onClick={approval.toggleSelecting}>
           Готово
         </button>
@@ -167,6 +212,17 @@ export const PayrollRemainderApprovalBar: FC<{ approval: IPayrollRemainderApprov
         <ApprovalConfirmDialog month={month} confirm={confirm} onConfirm={start} onClose={() => setConfirm(null)} />
       )}
       {result && month !== null && <ApprovalResultDialog month={month} result={result} onClose={() => setResult(null)} />}
+      {blockOpen && month !== null && (
+        <RemainderBlockConfirmDialog
+          month={month}
+          count={summary.selectedIds.length}
+          alreadyBlocked={summary.alreadyBlocked}
+          taken={summary.taken}
+          paidBy1c={summary.paidBy1c}
+          onConfirm={comment => { void runBlock(month, comment); }}
+          onClose={() => setBlockOpen(false)}
+        />
+      )}
     </div>
   );
 };

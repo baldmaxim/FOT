@@ -497,6 +497,8 @@ export interface IPayrollPayslipInfo {
   /** Удержания 1С месяца, учтённые в «Остатке» (миграция 413); нет — null; нет у старого бэкенда. */
   deductions_1c?: string | null;
   deductions_1c_info?: IDeductions1cInfo | null;
+  /** «Блокировка премии» месяца (миграция 420): месяцы YYYY-MM и причина; нет — null; нет у старого бэкенда. */
+  remainder_block?: { month_from: string; month_to: string | null; comment: string } | null;
 }
 
 /** Строка «ФСС в ЗП» листка: реестр, период больничного, дни, сумма к выплате (NUMERIC строкой). */
