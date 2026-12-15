@@ -29,9 +29,9 @@ const nextMonth = (month: string): string => {
   return mon === 12 ? `${year + 1}-01` : `${year}-${String(mon + 1).padStart(2, '0')}`;
 };
 
-/** Сальдо: долг и переплата раздельно; оба 0 — «—». */
-const BalanceCell: FC<{ value: { debt: string; overpay: string } }> = ({ value }) => (
-  <td className={styles.num}>
+/** Сальдо: долг и переплата раздельно; оба 0 — «—». label — подпись строки на узком экране. */
+const BalanceCell: FC<{ value: { debt: string; overpay: string }; label: string }> = ({ value, label }) => (
+  <td className={styles.num} data-label={label}>
     {cents(value.debt) === 0 && cents(value.overpay) === 0 && <span className={styles.muted}>—</span>}
     {cents(value.debt) > 0 && <span className={`${styles.sub} ${styles.plus}`}>+{money(value.debt)} долг</span>}
     {cents(value.overpay) > 0 && <span className={`${styles.sub} ${styles.minus}`}>−{money(value.overpay)} переплата</span>}
@@ -113,14 +113,14 @@ export const EmployeeSettlementsPanel: FC<{ employeeId: number }> = ({ employeeI
   const months = [...data.months].reverse();
 
   return (
-    <div className={styles.pane}>
+    <div className={`${styles.pane} ${styles.historyPane}`}>
       <p className={styles.note}>
         Сальдо: плюс — долг перед сотрудником, минус — переплата (сама не удерживается). Перерасчёт, проведённый в месяце,
         виден в этом месяце; прошлые сальдо не переписываются. Действия регистрируются в {monthName(data.registration_month)}.
       </p>
       {message && <p className={message.error ? styles.error : styles.note} role="status">{message.text}</p>}
-      <div className={styles.tableWrap}>
-        <table className={styles.table}>
+      <div className={`${styles.tableWrap} ${styles.historyWrap}`}>
+        <table className={`${styles.table} ${styles.historyTable}`}>
           <thead>
             <tr>
               <th>Месяц</th>
@@ -143,19 +143,19 @@ export const EmployeeSettlementsPanel: FC<{ employeeId: number }> = ({ employeeI
               const operationsShown = new Set<string>();
               return (
                 <Fragment key={month.month}>
-                  <tr>
+                  <tr className={styles.monthRow}>
                     <td>
                       <button type="button" className={styles.linkButton} aria-expanded={expanded} onClick={() => toggle(month.month)}>
                         {expanded ? '▾' : '▸'} {monthShort(month.month)}
                       </button>
                     </td>
-                    <BalanceCell value={month.opening} />
-                    <td className={styles.num}>{money(month.accrued)}</td>
-                    <td className={styles.num}>{cents(month.recalc) === 0 ? '—' : signedCents(cents(month.recalc))}</td>
-                    <td className={styles.num}>{cents(month.paid) === 0 ? '—' : money(month.paid)}</td>
-                    <td className={styles.num}>{cents(month.other) === 0 ? '—' : signedCents(cents(month.other))}</td>
-                    <BalanceCell value={month.closing} />
-                    <td>
+                    <BalanceCell value={month.opening} label="Сальдо на начало" />
+                    <td className={styles.num} data-label="Начислено">{money(month.accrued)}</td>
+                    <td className={styles.num} data-label="Перерасчёт">{cents(month.recalc) === 0 ? '—' : signedCents(cents(month.recalc))}</td>
+                    <td className={styles.num} data-label="Выплачено 1С">{cents(month.paid) === 0 ? '—' : money(month.paid)}</td>
+                    <td className={styles.num} data-label="Зачёты и решения">{cents(month.other) === 0 ? '—' : signedCents(cents(month.other))}</td>
+                    <BalanceCell value={month.closing} label="Сальдо на конец" />
+                    <td data-label="Статус">
                       {statusText(month)}
                       {checks.length > 0 && <span className={styles.sub}>ожидает перерасчёта: {checks.length}</span>}
                       {month.approved && <span className={styles.sub}>«К выплате» {money(month.approved)}</span>}
@@ -163,7 +163,7 @@ export const EmployeeSettlementsPanel: FC<{ employeeId: number }> = ({ employeeI
                     </td>
                   </tr>
                   {expanded && (
-                    <tr>
+                    <tr className={styles.detailRow}>
                       <td colSpan={8} className={styles.detail}>
                         {versions.length > 0 && <strong>Редакции расчёта</strong>}
                         <ul>

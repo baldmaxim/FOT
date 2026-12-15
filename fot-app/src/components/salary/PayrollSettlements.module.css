@@ -161,6 +161,99 @@
 .detail ul { margin: 4px 0; padding-left: 18px; }
 .detail li { margin: 2px 0; }
 
+/*
+ * Карточка → «Взаиморасчёты»: уже 900px (iPad, телефон) — месяц блоком, у каждого числа подпись столбца (data-label);
+ * таблица и её поведение те же. Контейнер — сама вкладка, а не окно браузера.
+ */
+.historyPane { container-type: inline-size; }
+
+@container (max-width: 899px) {
+  .historyWrap { overflow: visible; border: 0; border-radius: 0; }
+  .historyTable thead { display: none; }
+  .historyTable,
+  .historyTable tbody,
+  .historyTable tr,
+  .historyTable td { display: block; width: 100%; box-sizing: border-box; }
+  .historyTable .monthRow {
+    margin-top: 8px;
+    padding: 2px 12px 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+  /* Раскрытый месяц — одним блоком с его движениями */
+  .historyTable .monthRow:has(+ .detailRow) { border-bottom: 0; border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
+  .historyTable .detailRow {
+    padding: 0 12px 8px;
+    border: 1px solid var(--border);
+    border-top: 1px dashed var(--border-subtle);
+    border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  }
+  .historyTable td { padding: 4px 0; border-bottom: 0; }
+  .historyTable td[data-label] { text-align: right; white-space: normal; }
+  .historyTable td[data-label]::before {
+    content: attr(data-label);
+    float: left;
+    margin-right: 12px;
+    color: var(--text-secondary);
+    text-align: left;
+  }
+  .historyTable .linkButton { min-height: 44px; }
+  .historyTable .monthRow .linkButton { font-size: 15px; font-weight: 600; }
+}
+
+/* Окно «из чего сложено» у чисел «Расчётов» (PayrollSettlementBreakdown) */
+.breakdownButton {
+  display: block;
+  width: calc(100% + 12px);
+  min-height: 32px;
+  margin: 0 -6px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: inherit;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.breakdownButton:hover { background: var(--surface-hover); }
+.breakdownButton:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.portalRoot { display: contents; }
+.breakdownOverlay.breakdownOverlay { z-index: 1050; }
+
+.breakdownDialog {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 440px;
+  max-height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-xl);
+}
+
+.breakdownList {
+  margin: 0;
+  list-style: none;
+  font-size: 14px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.breakdownList li + li { margin-top: 6px; }
+.breakdownNested { padding-left: 16px; color: var(--text-secondary); }
+
 @media (min-width: 768px) {
   .button, .select, .reasonInput { min-height: 36px; }
   .select, .reasonInput { font-size: 13px; }

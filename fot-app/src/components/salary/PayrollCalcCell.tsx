@@ -30,6 +30,7 @@ import {
   remainderSettlementTitle,
 } from '../../utils/payrollSettlement';
 import { deductions1cIssuesText, deductions1cSourceNote, deductions1cTitle } from '../../utils/payrollDeductions1c';
+import { PayrollSettlementBreakdown } from './PayrollSettlementBreakdown';
 import styles from './PayrollTermsTable.module.css';
 
 /** Столбцы состава зарплаты «Расчётов»: ФОТ по табелю и суммы 1С (payrollCalcColumns.ts). */
@@ -83,24 +84,45 @@ export const PayrollCalcCell: FC<IPayrollCalcCellProps> = ({ column, row, classN
       // Проведённое за выбранные месяцы и «ожидает» — курсивом под суммой; по строке на месяц — в подсказке.
       const amount = recalcAmount(row.settlement);
       const note = recalcNote(row.settlement);
-      return (
-        <td className={cellClass} title={recalcTitle(row.settlement, Boolean(row.settlement?.month))}>
+      const title = recalcTitle(row.settlement, Boolean(row.settlement?.month));
+      const content = (
+        <>
           {amount === null ? <span className={styles.calcMuted}>—</span> : formatAmount(amount)}
           {note && <span className={cx(styles.calcSub, row.settlement?.pending && styles.calcPending)}>{note}</span>}
+        </>
+      );
+      // Есть проведённое или «ожидает» — клик открывает строки подсказки окном (на телефоне подсказок нет).
+      const hasDetail = amount !== null || (row.settlement?.pending ?? null) !== null;
+      return (
+        <td className={cellClass} title={title}>
+          {hasDetail ? (
+            <PayrollSettlementBreakdown title="Перерасчёт" employeeName={row.full_name} lines={title.split('\n')}>
+              {content}
+            </PayrollSettlementBreakdown>
+          ) : content}
         </td>
       );
     }
     case 'calc_opening': {
       // Долг и переплата — разными строками: позиции разных месяцев не сворачиваются.
       const lines = openingLines(row.settlement);
+      const title = openingTitle(row.settlement);
       return (
-        <td className={cellClass} title={openingTitle(row.settlement)}>
-          {lines.length === 0 ? <span className={styles.calcMuted}>—</span> : lines.map(line => (
-            <span key={line.label} className={styles.calcLine}>
-              {line.amount}
-              <span className={styles.calcSub}>{line.label}</span>
-            </span>
-          ))}
+        <td className={cellClass} title={title}>
+          {lines.length === 0 ? <span className={styles.calcMuted}>—</span> : (
+            <PayrollSettlementBreakdown
+              title="Сальдо на начало"
+              employeeName={row.full_name}
+              lines={[...lines.map(line => `${line.amount} — ${line.label}`), title]}
+            >
+              {lines.map(line => (
+                <span key={line.label} className={styles.calcLine}>
+                  {line.amount}
+                  <span className={styles.calcSub}>{line.label}</span>
+                </span>
+              ))}
+            </PayrollSettlementBreakdown>
+          )}
         </td>
       );
     }
@@ -181,15 +203,25 @@ export const PayrollCalcCell: FC<IPayrollCalcCellProps> = ({ column, row, classN
           : column === 'calc_overtime' ? overtimeNote(row.calc)
             : column === 'calc_vacation' && row.calc?.vacation_compensation
               ? `в т. ч. компенсация ${formatAmount(row.calc.vacation_compensation)}` : null);
+      const content = (
+        <>
+          {formatAmount(amount)}
+          {note && <AlertTriangle size={12} className={styles.calcWarn} role="img" aria-label={note} />}
+          {sub && <span className={styles.calcSub}>{sub}</span>}
+          {settlementNote && settlementNote !== sub && <span className={styles.calcSub}>{settlementNote}</span>}
+        </>
+      );
       return (
         <td
           className={cx(cellClass, isResult && styles.calcTotal, fixed && styles.calcMuted)}
           title={[note, settlementTitle].filter(Boolean).join('\n') || undefined}
         >
-          {formatAmount(amount)}
-          {note && <AlertTriangle size={12} className={styles.calcWarn} role="img" aria-label={note} />}
-          {sub && <span className={styles.calcSub}>{sub}</span>}
-          {settlementNote && settlementNote !== sub && <span className={styles.calcSub}>{settlementNote}</span>}
+          {settlementTitle ? (
+            // Долги, перенос минуса, закреплён — клик открывает «из чего сложен» окном (на телефоне подсказок нет).
+            <PayrollSettlementBreakdown title="Остаток к выплате" employeeName={row.full_name} lines={settlementTitle.split('\n')}>
+              {content}
+            </PayrollSettlementBreakdown>
+          ) : content}
         </td>
       );
     }
