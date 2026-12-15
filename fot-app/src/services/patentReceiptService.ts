@@ -1,4 +1,5 @@
 import { apiClient, buildApiUrl, buildAuthHeaders } from '../api/client';
+import { sessionFetch } from '../api/session';
 
 export type ReceiptSourceType = 'solidarnost_terminal' | 'sber_pdf' | 'tinkoff_pdf' | 'unknown';
 export type RecognitionStatus = 'pending' | 'processing' | 'done' | 'failed' | 'needs_review';
@@ -206,7 +207,7 @@ export const patentReceiptService = {
 
   exportMissing: async (from: string, to: string): Promise<Blob> => {
     const params = new URLSearchParams({ from, to });
-    const response = await fetch(
+    const response = await sessionFetch(
       buildApiUrl(`/patent-receipts/missing/export?${params.toString()}`),
       { credentials: 'include', headers: buildAuthHeaders() },
     );

@@ -1,4 +1,5 @@
 import { apiClient, buildApiUrl, buildAuthHeaders } from '../api/client';
+import { sessionFetch } from '../api/session';
 import type {
   SkudEvent,
   SkudEventFailure,
@@ -237,7 +238,7 @@ const parseDownloadFilename = (contentDisposition: string | null, fallbackName: 
 };
 
 const fetchExportFile = async (endpoint: string, fallbackName: string): Promise<DownloadFileResult> => {
-  const response = await fetch(buildApiUrl(endpoint), {
+  const response = await sessionFetch(buildApiUrl(endpoint), {
     credentials: 'include',
     headers: buildAuthHeaders(),
   });
@@ -450,7 +451,7 @@ export const skudService = {
     endDate: string,
     onProgress?: (msg: string) => void,
   ): Promise<{ inserted: number; skipped: number; total: number }> {
-    const response = await fetch(buildApiUrl('/skud/sync-employee'), {
+    const response = await sessionFetch(buildApiUrl('/skud/sync-employee'), {
       method: 'POST',
       credentials: 'include',
       headers: {

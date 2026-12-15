@@ -1,5 +1,17 @@
 import * as Sentry from '@sentry/react';
 import { parseContentDispositionFilename } from '../utils/download';
+import { ApiError } from './apiError';
+import {
+  getApiSession,
+  getSessionUserId,
+  isSessionCurrent,
+  notifyAccountMismatch,
+  runAuthCookieOp,
+  sessionEndedError,
+  type IApiSession,
+} from './session';
+
+export { ApiError } from './apiError';
 
 const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
 const isLocalHostname = (hostname: string): boolean =>
@@ -58,22 +70,9 @@ export const BLOCKED_ACCOUNT_CODES: ReadonlySet<string> = new Set([
 export const ACCOUNT_DISMISSED_EVENT = 'fot:account-dismissed';
 
 let sessionToken: string | null = null;
-let refreshPromise: Promise<boolean> | null = null;
+/** Продление в полёте — одно на сессию запросов (см. api/session.ts). */
+let refreshInFlight: { generation: number; promise: Promise<boolean> } | null = null;
 const tokenListeners = new Set<(token: string | null) => void>();
-
-export class ApiError extends Error {
-  status: number;
-  code?: string;
-  details?: Record<string, unknown>;
-
-  constructor(message: string, status: number, code?: string, details?: Record<string, unknown>) {
-    super(message);
-    this.name = 'ApiError';
-    this.status = status;
-    this.code = code;
-    this.details = details;
-  }
-}
 
 // Без таймаута fetch может висеть бесконечно на мобильных сетях (переключение
 // 4G/Wi-Fi, слабый сигнал) — основной источник FOT-APP-1X «Failed to fetch».
@@ -89,6 +88,10 @@ interface RequestOptions extends RequestInit {
   timeoutMs?: number;
   /** Вернуть сырой Response вместо разбора JSON (выгрузки файлов, см. download). */
   __raw?: boolean;
+  /** Сессия, в которой запрос начат (повторы после продления и перегрузки — в ней же). Ставится клиентом сам. */
+  __session?: IApiSession;
+  /** Вне сессии запросов: вход, выход, отвязка push при выходе — их не обрывает конец сессии. */
+  __sessionFree?: boolean;
 }
 
 // Перегрузка сервера — не ошибка приложения: пул БД насыщен (db_pool_busy) или
@@ -274,19 +277,31 @@ const shouldBypassHttpCache = (endpoint: string, method = 'GET'): boolean => {
     || path.startsWith('/hiring-requests/');
 };
 
-const refreshSession = async (): Promise<boolean> => {
-  if (refreshPromise) {
-    return refreshPromise;
+// Продление идёт в очереди запросов, меняющих cookie (вход, выход): его Set-Cookie не ляжет после выхода или чужого
+// входа. Результат принимается только в своей сессии и только для своей учётки: cookie общая на браузер, и после входа
+// другой учётки в соседней вкладке продление выдало бы её токен.
+const refreshSession = (session: IApiSession): Promise<boolean> => {
+  if (refreshInFlight?.generation === session.generation) {
+    return refreshInFlight.promise;
   }
 
-  refreshPromise = (async () => {
-    const response = await fetch(buildApiUrl('/auth/refresh'), {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-    });
+  const promise = runAuthCookieOp(async (): Promise<boolean> => {
+    if (!isSessionCurrent(session)) return false;
+    let response: Response;
+    try {
+      response = await fetch(buildApiUrl('/auth/refresh'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        signal: session.signal,
+      });
+    } catch (error) {
+      if (!isSessionCurrent(session)) return false;
+      throw error;
+    }
+    if (!isSessionCurrent(session)) return false;
 
     if (!response.ok) {
       setSessionToken(null);
@@ -294,24 +309,37 @@ const refreshSession = async (): Promise<boolean> => {
     }
 
     const contentType = response.headers.get('content-type');
-    if (contentType?.includes('application/json')) {
-      const payload = await response.json().catch(() => null) as { access_token?: string } | null;
-      setSessionToken(payload?.access_token ?? null);
-    } else {
+    if (!contentType?.includes('application/json')) {
       setSessionToken(null);
+      return true;
     }
-
+    const payload = await response.json().catch(() => null) as { access_token?: string; user?: { id?: string } } | null;
+    if (!isSessionCurrent(session)) return false;
+    const expectedUserId = getSessionUserId();
+    const refreshedUserId = payload?.user?.id;
+    if (expectedUserId && refreshedUserId && refreshedUserId !== expectedUserId) {
+      notifyAccountMismatch();
+      return false;
+    }
+    setSessionToken(payload?.access_token ?? null);
     return true;
-  })().finally(() => {
-    refreshPromise = null;
+  }).finally(() => {
+    if (refreshInFlight?.promise === promise) refreshInFlight = null;
   });
 
-  return refreshPromise;
+  refreshInFlight = { generation: session.generation, promise };
+  return promise;
 };
 
 export const apiClient = {
   async request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
-    const { skipAuth, __skipRefresh, __retryCount, timeoutMs, __raw, ...fetchOptions } = options;
+    const { skipAuth, __skipRefresh, __retryCount, timeoutMs, __raw, __session, __sessionFree, ...fetchOptions } = options;
+    // Сессия запоминается один раз: ответ, повтор после продления и повтор при перегрузке — только в ней.
+    const session = __sessionFree ? null : (__session ?? getApiSession());
+    const ensureSession = (): void => {
+      if (session && !isSessionCurrent(session)) throw sessionEndedError();
+    };
+    ensureSession();
 
     const headers: HeadersInit = {
       ...fetchOptions.headers,
@@ -335,13 +363,15 @@ export const apiClient = {
     }
 
     // Таймаут через AbortController, скомпонованный с пользовательским signal
-    // (React Query отмены продолжают работать как раньше).
+    // (React Query отмены продолжают работать как раньше) и с концом сессии учётки.
     const controller = new AbortController();
     const callerSignal = fetchOptions.signal;
     if (callerSignal) {
       if (callerSignal.aborted) controller.abort();
       else callerSignal.addEventListener('abort', () => controller.abort(), { once: true });
     }
+    const abortOnSessionEnd = (): void => controller.abort();
+    session?.signal.addEventListener('abort', abortOnSessionEnd, { once: true });
     const effectiveTimeout = timeoutMs ?? DEFAULT_TIMEOUT_MS;
     let timedOut = false;
     const timer = effectiveTimeout > 0
@@ -358,6 +388,7 @@ export const apiClient = {
         signal: controller.signal,
       });
     } catch (err) {
+      ensureSession();
       // Наш таймаут — типизированная ApiError (useStructure её не шлёт в Sentry).
       // Иначе — отмена вызывающим (AbortError) или сетевой TypeError: пробрасываем как есть.
       if (timedOut) {
@@ -366,14 +397,17 @@ export const apiClient = {
       throw err;
     } finally {
       if (timer) clearTimeout(timer);
+      session?.signal.removeEventListener('abort', abortOnSessionEnd);
     }
+    ensureSession();
 
     // Handle 401 - authentication error
     if (response.status === 401) {
-      if (!skipAuth && !__skipRefresh && endpoint !== '/auth/refresh') {
-        const refreshed = await refreshSession();
+      if (session && !skipAuth && !__skipRefresh && endpoint !== '/auth/refresh') {
+        const refreshed = await refreshSession(session);
+        ensureSession();
         if (refreshed) {
-          return this.request<T>(endpoint, { ...options, __skipRefresh: true });
+          return this.request<T>(endpoint, { ...options, __skipRefresh: true, __session: session });
         }
       }
 
@@ -403,6 +437,7 @@ export const apiClient = {
       // а AuthContext по событию очищает состояние и уводит на форму входа.
       // ACCOUNT_DISABLED — то же поведение: учётку отключил чёрный список; EMPLOYEE_INACTIVE — перевод в неактивные.
       if (response.status === 403 && typeof error.code === 'string' && BLOCKED_ACCOUNT_CODES.has(error.code)) {
+        ensureSession();
         setSessionToken(null);
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent(ACCOUNT_DISMISSED_EVENT, {
@@ -418,7 +453,8 @@ export const apiClient = {
         const delay = OVERLOAD_RETRY_DELAYS_MS[attempt];
         if (delay !== undefined) {
           await new Promise(resolve => setTimeout(resolve, delay));
-          return this.request<T>(endpoint, { ...options, __retryCount: attempt + 1 });
+          ensureSession();
+          return this.request<T>(endpoint, { ...options, __retryCount: attempt + 1, __session: session ?? undefined });
         }
         throw apiError;
       }
@@ -448,7 +484,9 @@ export const apiClient = {
       return {} as T;
     }
 
-    return response.json();
+    const data = await response.json() as T;
+    ensureSession();
+    return data;
   },
 
   get<T>(endpoint: string, options?: RequestOptions): Promise<T> {
@@ -464,13 +502,17 @@ export const apiClient = {
     fallbackName: string,
     options?: RequestOptions,
   ): Promise<{ blob: Blob; filename: string }> {
+    const session = getApiSession();
     const response = await this.request<Response>(endpoint, {
       ...options,
       method: options?.method ?? 'GET',
       __raw: true,
+      __session: session,
     });
+    const blob = await response.blob();
+    if (!isSessionCurrent(session)) throw sessionEndedError();
     return {
-      blob: await response.blob(),
+      blob,
       filename: parseContentDispositionFilename(
         response.headers.get('Content-Disposition'),
         fallbackName,

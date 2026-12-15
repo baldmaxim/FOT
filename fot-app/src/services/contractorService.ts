@@ -1,4 +1,5 @@
 import { apiClient, buildApiUrl, buildAuthHeaders } from '../api/client';
+import { sessionFetch } from '../api/session';
 import type { IOtTrainingDef, IOtTrainingState, OtTrainingsPatch } from './otTraining.types';
 
 interface ApiResponse<T> {
@@ -733,7 +734,7 @@ export const contractorService = {
   async uploadDocument(file: File): Promise<IContractorDocument> {
     const form = new FormData();
     form.append('file', file);
-    const response = await fetch(buildApiUrl('/contractor/documents'), {
+    const response = await sessionFetch(buildApiUrl('/contractor/documents'), {
       method: 'POST',
       credentials: 'include',
       headers: buildAuthHeaders(),
@@ -887,7 +888,7 @@ export const contractorAdminService = {
     return r.data ?? { count: 0 };
   },
   async exportSubmission(id: string): Promise<Blob> {
-    const response = await fetch(
+    const response = await sessionFetch(
       buildApiUrl(`/admin/contractor/submissions/${id}/export`),
       { credentials: 'include', headers: buildAuthHeaders() },
     );
@@ -1208,7 +1209,7 @@ export const contractorAdminService = {
   },
   async exportPassStats(orgDepartmentId?: string, dateFrom?: string, dateTo?: string): Promise<Blob> {
     const qs = buildStatsQuery({ org_department_id: orgDepartmentId, date_from: dateFrom, date_to: dateTo });
-    const response = await fetch(
+    const response = await sessionFetch(
       buildApiUrl(`/admin/contractor/passes/stats/export${qs}`),
       { credentials: 'include', headers: buildAuthHeaders() },
     );

@@ -1,4 +1,5 @@
 import { apiClient, buildApiUrl, buildAuthHeaders } from '../api/client';
+import { sessionFetch } from '../api/session';
 import { readSseResponse } from '../components/skud/sigur-settings.utils';
 import type {
   AccessPointOption,
@@ -442,7 +443,7 @@ export const sigurAdminService = {
     onProgress: (event: BatchMoveProgressEvent) => void,
     connection?: SigurConnectionScope,
   ): Promise<{ requested: number; moved: number; failedIds: number[] }> {
-    const response = await fetch(buildApiUrl('/sigur/admin/employees/batch-move-stream'), {
+    const response = await sessionFetch(buildApiUrl('/sigur/admin/employees/batch-move-stream'), {
       method: 'POST',
       credentials: 'include',
       headers: {
@@ -488,7 +489,7 @@ export const sigurAdminService = {
     onProgress: (event: BulkAccessPointsProgressEvent) => void,
     connection?: SigurConnectionScope,
   ): Promise<BulkAccessPointsResult> {
-    const response = await fetch(buildApiUrl('/sigur/admin/employees/bulk-access-points-stream'), {
+    const response = await sessionFetch(buildApiUrl('/sigur/admin/employees/bulk-access-points-stream'), {
       method: 'POST',
       credentials: 'include',
       headers: {
@@ -554,7 +555,7 @@ export const sigurAdminService = {
     payload: { previewToken: string; confirmExpired: boolean },
     onProgress: (event: BulkExtendCardsProgressEvent) => void,
   ): Promise<BulkExtendCardsResult> {
-    const response = await fetch(buildApiUrl('/sigur/admin/employees/bulk-extend-cards-stream'), {
+    const response = await sessionFetch(buildApiUrl('/sigur/admin/employees/bulk-extend-cards-stream'), {
       method: 'POST',
       credentials: 'include',
       headers: {

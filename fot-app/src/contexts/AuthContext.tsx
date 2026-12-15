@@ -1,8 +1,9 @@
 /* eslint-disable react-refresh/only-export-components */
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import * as Sentry from '@sentry/react';
-import { useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import { ACCOUNT_DISMISSED_EVENT, apiClient, ApiError, getSessionToken, setSessionToken, subscribeSessionToken } from '../api/client';
+import { getSessionGeneration, setSessionUserId, subscribeAccountMismatch } from '../api/session';
 import {
   dashboardKeys,
   employeesKeys,
@@ -16,88 +17,15 @@ import { useRealtimeQueryInvalidation } from '../hooks/useRealtimeQueryInvalidat
 import type { RoleLabel } from '../services/rolesService';
 import { profileCanEditPage, profileCanViewPage } from '../utils/pageAccess';
 import { browserSessionStorage, clearSessionStates } from '../utils/sessionState';
-import type {
-  User,
-  UserProfile,
-  AuthState,
-  LoginCredentials,
-  RegisterData,
-  EmployeePositionType,
-  EmployeeVariant,
-} from '../types';
-
-interface AuthResponse {
-  access_token: string;
-  refresh_token: string;
-  user: User;
-  profile: UserProfile;
-  requires_2fa?: boolean;
-}
-
-interface RegisterResponse {
-  full_name: string | null;
-  position_type: EmployeePositionType;
-  imported_position: string | null;
-}
-
-interface AuthContextType extends AuthState {
-  token: string | null;
-  roles: RoleLabel[];
-  isAdmin: boolean;
-  /**
-   * Системный администратор: is_admin без ограничения компанией. Админ компании обходит
-   * page-access по is_admin, поэтому действия по всей организации (legacy-оклад) сверяются
-   * с этим флагом — как requireSystemAdmin на сервере.
-   */
-  isSystemAdmin: boolean;
-  /**
-   * true → есть вход в админку (не только личный кабинет): по роли либо по списку доступа
-   * к «Зарплате» (миграция 310). Заменяет прежнюю проверку canViewPage('/dashboard').
-   */
-  hasAdminAccess: boolean;
-  employeeVariant: EmployeeVariant | null;
-  // true → роль настроена показывать фактические часы по СКУД
-  // (hours_worked); false → текущее поведение, т.е. урезанные по графику.
-  showActualHours: boolean;
-  /** true → у пользователя полностью скрыто боковое меню (Sidebar). Для is_admin форсируется false. */
-  hideSidebar: boolean;
-  /** Сколько месяцев назад от текущего доступно для табеля. Применяется только когда is_admin=false. */
-  timesheetMonthsBack: number;
-  /** Сколько месяцев вперёд от текущего доступно для табеля. Применяется только когда is_admin=false. */
-  timesheetMonthsForward: number;
-  login: (credentials: LoginCredentials) => Promise<{ requires2FA: boolean }>;
-  verify2FA: (code: string) => Promise<void>;
-  register: (data: RegisterData) => Promise<RegisterResponse | null>;
-  logout: () => void;
-  refreshProfile: () => Promise<void>;
-  canViewPage: (pagePath: string) => boolean;
-  canEditPage: (pagePath: string) => boolean;
-  /**
-   * Кадровые действия, которые исторически были зашиты под is_admin (увольнение,
-   * приём, замок табеля, правка согласованного отпуска).
-   *
-   * Обязательный аргумент — ключ страницы этого действия: флаг all_departments_scope
-   * сам по себе прав не даёт, он только СКОУП данных. Роль с флагом, но без edit
-   * нужной страницы, кнопку не увидит и на сервере получит 403.
-   */
-  canManageAsHrAdmin: (pagePath: string) => boolean;
-  /**
-   * Эпоха доступа к зарплатам своих (миграция 382): растёт при каждом 'profile:access_changed'. Входит в ключ запроса
-   * столбца «Зарплата» — после смены назначений прежние суммы не показываются, пока сервер не подтвердит доступ.
-   */
-  teamSalaryEpoch: number;
-  /**
-   * Эпоха доступа к «Сотрудникам на объектах» (миграция 409): растёт при каждом 'profile:access_changed'. Входит в ключи
-   * экрана и фильтров выгрузки — после снятия объекта прежние данные не показываются, пока сервер не ответит заново.
-   */
-  presenceAccessEpoch: number;
-  getRoleLabel: (code: string) => string;
-  /**
-   * @deprecated Используйте canViewPage/canEditPage или isAdmin.
-   * Оставлен как compat-shim для старых вызовов из timesheet/dashboard.
-   */
-  hasPermission: (permission: string) => boolean;
-}
+import {
+  createAccountClient,
+  endApiSession,
+  runLogin,
+  runLogoutRequests,
+  switchAccountClient,
+} from '../utils/accountSession';
+import type { User, UserProfile, AuthState, LoginCredentials, RegisterData } from '../types';
+import type { AuthContextType, AuthResponse, RegisterResponse } from './authContextTypes';
 
 const AuthContext = createContext<AuthContextType | null>(null);
 
@@ -108,6 +36,9 @@ const dropPresenceQueries = (queryClient: QueryClient): void => {
     queryClient.removeQueries({ queryKey });
   }
 };
+
+/** Выход ждёт сеть не дольше: вход следующей учётки стоит за ним в очереди cookie. */
+const LOGOUT_TIMEOUT_MS = 5_000;
 
 const initialState: AuthState = {
   user: null,
@@ -126,7 +57,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [token, setToken] = useState<string | null>(getSessionToken());
   const [teamSalaryEpoch, setTeamSalaryEpoch] = useState(0);
   const [presenceAccessEpoch, setPresenceAccessEpoch] = useState(0);
-  const queryClient = useQueryClient();
+  // Кэш запросов текущей учётки (см. api/queryClientFactory); key — номер учётки во вкладке.
+  const [account, setAccount] = useState(createAccountClient);
+  const accountRef = useRef(account);
+  const queryClient = account.client;
+  const stateRef = useRef(state);
+  useEffect(() => { stateRef.current = state; }, [state]);
+
+  // Смена учётки: прежний кэш очищается, всё под провайдером (тосты, чат, «Кто онлайн», экраны) монтируется заново
+  // с новым кэшем. Запоздавший обработчик прежней учётки пишет в её кэш, который уже никто не читает.
+  const resetAccountData = useCallback(() => {
+    const next = switchAccountClient(accountRef.current);
+    accountRef.current = next;
+    setAccount(next);
+  }, []);
 
   useEffect(() => subscribeSessionToken(setToken), []);
 
@@ -144,16 +88,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     const checkAuth = async () => {
+      // Пока шла проверка, учётка могла смениться (вход, выход) — тогда ответ проверки не применяется.
+      const generation = getSessionGeneration();
       const twoFactorVerified = sessionStorage.getItem('2fa_verified') === 'true';
 
       try {
         const response = await apiClient.get<{ user: User; profile: UserProfile; access_token?: string }>('/auth/me');
+        if (generation !== getSessionGeneration()) return;
         const { user, profile } = response;
 
         if (response.access_token) {
           setSessionToken(response.access_token);
           setToken(response.access_token);
         }
+        setSessionUserId(user.id);
 
         setState({
           user,
@@ -167,6 +115,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
         void loadRoles();
       } catch {
+        if (generation !== getSessionGeneration()) return;
         setSessionToken(null);
         setToken(null);
         sessionStorage.removeItem('2fa_verified');
@@ -178,10 +127,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [loadRoles]);
 
   const login = useCallback(async (credentials: LoginCredentials): Promise<{ requires2FA: boolean }> => {
-    const response = await apiClient.post<AuthResponse>('/auth/login', credentials, { skipAuth: true });
+    const response = await runLogin(() => (
+      apiClient.post<AuthResponse>('/auth/login', credentials, { skipAuth: true, __sessionFree: true })
+    ));
 
+    // Вошедшая учётка — с пустого кэша: экраны монтируются уже без данных прежней (и в ветке 2FA).
+    resetAccountData();
     setSessionToken(response.access_token);
     setToken(response.access_token);
+    setSessionUserId(response.user.id);
 
     if (response.requires_2fa) {
       setState({
@@ -211,7 +165,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     return { requires2FA: false };
-  }, [loadRoles]);
+  }, [loadRoles, resetAccountData]);
 
   const verify2FA = useCallback(async (code: string): Promise<void> => {
     const response = await apiClient.post<{ token: string; user: User & UserProfile }>('/auth/verify-2fa', { code });
@@ -232,20 +186,50 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const logout = useCallback(() => {
-    void apiClient.post('/auth/logout', undefined, { skipAuth: true }).catch(() => undefined);
+    // Выход без вошедшей учётки (после регистрации) кэш не сбрасывает — тост страницы остаётся.
+    const hadAccount = getSessionToken() !== null || stateRef.current.user !== null;
+    endApiSession();
+    void runLogoutRequests(() => apiClient.post('/auth/logout', undefined, {
+      skipAuth: true,
+      __sessionFree: true,
+      timeoutMs: LOGOUT_TIMEOUT_MS,
+    }));
     setSessionToken(null);
     setToken(null);
     sessionStorage.removeItem('2fa_verified');
     // Режимы, поиск и фильтры экранов («Проживание») — следующей учётке в этой вкладке не достаются.
     clearSessionStates(browserSessionStorage());
-    // Зарплаты своих (миграция 382) — следующей учётке в этой вкладке не достаются и из кэша.
-    queryClient.removeQueries({ queryKey: teamSalaryKeys.all });
+    // Кэш запросов (в т.ч. зарплаты своих, миграция 382, и «Сотрудники на объектах») и модульные кэши — тоже.
+    if (hadAccount) resetAccountData();
     setTeamSalaryEpoch(epoch => epoch + 1);
-    dropPresenceQueries(queryClient);
     setPresenceAccessEpoch(epoch => epoch + 1);
     setRoles([]);
     setState({ ...initialState, loading: false });
-  }, [queryClient]);
+  }, [resetAccountData]);
+
+  // Вкладка выходит без запроса на сервер: учётку уволили (403/сокет) или продление вернуло другую учётку.
+  const signOutLocally = useCallback((notice: string | null) => {
+    endApiSession();
+    setSessionToken(null);
+    setToken(null);
+    sessionStorage.removeItem('2fa_verified');
+    clearSessionStates(browserSessionStorage());
+    setRoles([]);
+    if (notice) {
+      // AuthState причину не хранит — кладём её для формы входа, она покажет
+      // сообщение вместо молчаливого выброса на логин.
+      try {
+        sessionStorage.setItem('auth_notice', notice);
+      } catch {
+        // приватный режим — переживём без пояснения
+      }
+    }
+    resetAccountData();
+    setState({ ...initialState, loading: false });
+  }, [resetAccountData]);
+
+  // Продление по общей cookie вернуло другую учётку (вошла в соседней вкладке) — эта вкладка выходит.
+  useEffect(() => subscribeAccountMismatch(() => signOutLocally(null)), [signOutLocally]);
 
   // Сотрудника уволили во время работы: бэкенд начинает отдавать 403
   // EMPLOYEE_DISMISSED на каждый запрос. Без сброса состояния человек остался бы
@@ -253,26 +237,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     const onDismissed = (event: Event) => {
       const message = (event as CustomEvent<{ message?: string }>).detail?.message;
-      setSessionToken(null);
-      setToken(null);
-      sessionStorage.removeItem('2fa_verified');
-      setRoles([]);
-      // AuthState причину не хранит — кладём её для формы входа, она покажет
-      // сообщение вместо молчаливого выброса на логин.
-      try {
-        sessionStorage.setItem('auth_notice', message || 'Учётная запись отключена');
-      } catch {
-        // приватный режим — переживём без пояснения
-      }
-      setState({ ...initialState, loading: false });
+      signOutLocally(message || 'Учётная запись отключена');
     };
     window.addEventListener(ACCOUNT_DISMISSED_EVENT, onDismissed);
     return () => window.removeEventListener(ACCOUNT_DISMISSED_EVENT, onDismissed);
-  }, []);
+  }, [signOutLocally]);
 
   const refreshProfile = useCallback(async (): Promise<void> => {
+    // Ответ, пришедший уже другой учётке (выход, вход), — ни профиля, ни токена, ни выхода по 401.
+    const generation = getSessionGeneration();
     try {
       const response = await apiClient.get<{ user: User; profile: UserProfile; access_token?: string }>('/auth/me');
+      if (generation !== getSessionGeneration()) return;
       const { user, profile } = response;
       if (response.access_token) {
         setSessionToken(response.access_token);
@@ -292,6 +268,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       queryClient.invalidateQueries({ queryKey: timesheetKeys.hr() });
       queryClient.invalidateQueries({ queryKey: dashboardKeys.all });
     } catch (error) {
+      if (generation !== getSessionGeneration()) return;
       if (error instanceof ApiError && error.status === 401) {
         logout();
       }
@@ -492,7 +469,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   return (
     <AuthContext.Provider value={value}>
-      {children}
+      <QueryClientProvider client={account.client} key={account.key}>
+        {children}
+      </QueryClientProvider>
     </AuthContext.Provider>
   );
 };

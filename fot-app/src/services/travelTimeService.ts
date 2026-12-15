@@ -1,4 +1,5 @@
 import { apiClient } from '../api/client';
+import { registerAccountDataReset, sessionFetch } from '../api/session';
 import type {
   IAccessPointMapView,
   ITravelConfig,
@@ -39,10 +40,17 @@ const buildTravelSegmentsCacheKey = (filters: {
   ].join('|')
 );
 
+// Поколение кэша: ответ, запрошенный до очистки (сохранение лимита, пересчёт, смена учётки), в кэш не пишется.
+let travelSegmentsGeneration = 0;
+
 const invalidateTravelSegmentsCache = (): void => {
+  travelSegmentsGeneration += 1;
   travelSegmentsCache.clear();
   travelSegmentsInFlight.clear();
 };
+
+// Передвижения прежней учётки следующей не достаются (см. api/session.ts).
+registerAccountDataReset(invalidateTravelSegmentsCache);
 
 export const travelTimeService = {
   async getConfig(): Promise<ITravelConfig> {
@@ -105,7 +113,8 @@ export const travelTimeService = {
     formData.append('cacheControl', '3600');
     formData.append('', file);
 
-    const response = await fetch(uploadUrl, {
+    // В сессии учётки: после выхода загрузка обрывается и подтверждение (следующий шаг) не уходит.
+    const response = await sessionFetch(uploadUrl, {
       method: 'PUT',
       body: formData,
       headers: {
@@ -189,18 +198,22 @@ export const travelTimeService = {
     if (typeof filters.employee_id === 'number') params.append('employee_id', String(filters.employee_id));
     if (filters.status && filters.status !== 'all') params.append('status', filters.status);
 
-    const loadPromise = apiClient
+    const generation = travelSegmentsGeneration;
+    const loadPromise: Promise<ITravelSegment[]> = apiClient
       .get<ApiResponse<ITravelSegment[]>>(`/skud/travel-segments?${params.toString()}`)
       .then(res => {
         const data = res.data || [];
-        travelSegmentsCache.set(cacheKey, {
-          data,
-          expiresAt: Date.now() + TRAVEL_SEGMENTS_CACHE_TTL_MS,
-        });
+        if (generation === travelSegmentsGeneration) {
+          travelSegmentsCache.set(cacheKey, {
+            data,
+            expiresAt: Date.now() + TRAVEL_SEGMENTS_CACHE_TTL_MS,
+          });
+        }
         return data;
       })
       .finally(() => {
-        travelSegmentsInFlight.delete(cacheKey);
+        // Удаляем только свой запрос: после очистки под тем же ключом мог начаться новый.
+        if (travelSegmentsInFlight.get(cacheKey) === loadPromise) travelSegmentsInFlight.delete(cacheKey);
       });
 
     travelSegmentsInFlight.set(cacheKey, loadPromise);

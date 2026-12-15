@@ -3,6 +3,7 @@ import type { FC } from 'react';
 import { RefreshCw, Download, Trash2 } from 'lucide-react';
 import { sigurService } from '../../services/sigurService';
 import { buildApiUrl, buildAuthHeaders } from '../../api/client';
+import { sessionFetch } from '../../api/session';
 import type {
   ISyncResult,
   IEventsProgressState,
@@ -74,7 +75,7 @@ export const EventsSyncSection: FC<IEventsSyncSectionProps> = ({
     setWaitingMessage(null);
 
     try {
-      const response = await fetch(buildApiUrl('/sigur/sync'), {
+      const response = await sessionFetch(buildApiUrl('/sigur/sync'), {
         method: 'POST',
         credentials: 'include',
         headers: {

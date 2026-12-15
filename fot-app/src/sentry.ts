@@ -84,6 +84,8 @@ if (dsn && import.meta.env.PROD) {
       /Method not found/,
       // Safari iOS: bare network error при разрыве/таймауте, аналог Failed to fetch (FOT-APP-2S).
       /^Load failed$/,
+      // Запрос учётки, которая уже вышла (api/session.ts): оборван намеренно, экраны прежней учётки убраны.
+      /^Сессия завершена$/,
     ],
   });
 }

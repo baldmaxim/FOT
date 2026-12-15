@@ -7,6 +7,7 @@ import {
   type CSSProperties,
   type RefObject,
 } from 'react';
+import { registerAccountDataReset } from '../api/session';
 import { travelTimeService } from '../services/travelTimeService';
 import type { IAccessPointMapView } from '../types';
 
@@ -25,6 +26,15 @@ interface IPreviewCacheEntry {
 
 const previewCache = new Map<string, IPreviewCacheEntry>();
 const previewRequests = new Map<string, Promise<IAccessPointMapView | null>>();
+// Поколение кэша: ответ (или обрыв), запрошенный до смены учётки, в кэш не пишется.
+let previewGeneration = 0;
+
+// Подписанные ссылки карт прежней учётки следующей не достаются (см. api/session.ts).
+registerAccountDataReset(() => {
+  previewGeneration += 1;
+  previewCache.clear();
+  previewRequests.clear();
+});
 
 const readFreshCache = (cacheKey: string): IPreviewCacheEntry | null => {
   const entry = previewCache.get(cacheKey);
@@ -52,17 +62,22 @@ async function loadAccessPointPreview(accessPointName: string): Promise<IAccessP
   const inFlight = previewRequests.get(cacheKey);
   if (inFlight) return inFlight;
 
-  const request = travelTimeService.getAccessPointMap(cacheKey)
+  const generation = previewGeneration;
+  const request: Promise<IAccessPointMapView | null> = travelTimeService.getAccessPointMap(cacheKey)
     .then(data => {
-      previewCache.set(cacheKey, { data, expiresAt: Date.now() + PREVIEW_TTL_MS });
+      if (generation === previewGeneration) {
+        previewCache.set(cacheKey, { data, expiresAt: Date.now() + PREVIEW_TTL_MS });
+      }
       return data;
     })
     .catch(() => {
-      previewCache.set(cacheKey, { data: null, expiresAt: Date.now() + PREVIEW_TTL_MS });
+      if (generation === previewGeneration) {
+        previewCache.set(cacheKey, { data: null, expiresAt: Date.now() + PREVIEW_TTL_MS });
+      }
       return null;
     })
     .finally(() => {
-      previewRequests.delete(cacheKey);
+      if (previewRequests.get(cacheKey) === request) previewRequests.delete(cacheKey);
     });
 
   previewRequests.set(cacheKey, request);

@@ -1,4 +1,5 @@
 import { apiClient, buildApiUrl, buildAuthHeaders } from '../api/client';
+import { sessionFetch } from '../api/session';
 import type {
   HrProfileInput,
   IHrCatalog,
@@ -37,7 +38,7 @@ const qs = (params: Record<string, string | number | boolean | undefined | null>
 
 /** Скачивает защищённый файл (backend-stream с Bearer) в blob-URL. */
 const fetchBlobUrl = async (endpoint: string): Promise<string> => {
-  const res = await fetch(buildApiUrl(endpoint), { headers: buildAuthHeaders(), credentials: 'include' });
+  const res = await sessionFetch(buildApiUrl(endpoint), { headers: buildAuthHeaders(), credentials: 'include' });
   if (!res.ok) {
     let message = 'Не удалось получить файл';
     try {
@@ -149,7 +150,7 @@ export const hrProfileService = {
   /** XLSX-выгрузка ЗУП: скачивание через fetch с Bearer (файл не кэшируется). */
   async exportZup(params: { ids?: number[]; notUploaded?: boolean; activeOnly?: boolean }): Promise<void> {
     const url = `/hr-profiles/export/zup${qs({ ids: params.ids?.join(','), notUploaded: params.notUploaded ? 1 : undefined, activeOnly: params.activeOnly === false ? 0 : undefined })}`;
-    const res = await fetch(buildApiUrl(url), { headers: buildAuthHeaders(), credentials: 'include' });
+    const res = await sessionFetch(buildApiUrl(url), { headers: buildAuthHeaders(), credentials: 'include' });
     if (!res.ok) throw new Error('Не удалось сформировать выгрузку');
     const blob = await res.blob();
     const cd = res.headers.get('Content-Disposition') ?? '';

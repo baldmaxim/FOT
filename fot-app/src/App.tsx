@@ -1,7 +1,6 @@
 import { lazy, Suspense, useEffect } from 'react';
 import type { FC } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useSearchParams } from 'react-router-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as Sentry from '@sentry/react';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ToastProvider } from './contexts/ToastContext';
@@ -29,24 +28,6 @@ const StructureRealtimeMount: FC = () => {
   useStructureRealtime();
   return null;
 };
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 60_000,
-      gcTime: 5 * 60_000,
-      refetchOnWindowFocus: false,
-      refetchOnMount: false,
-      retry: 1,
-    },
-  },
-});
-
-if (import.meta.env.DEV) {
-  // DEV-only хук для отладки кеша React Query из консоли:
-  // window.__qc__.removeQueries({ queryKey: ['structure', 'tree'] }) — симулировать cold cache miss.
-  (window as Window & { __qc__?: QueryClient }).__qc__ = queryClient;
-}
 
 // Auth pages
 const LoginPage = lazy(() => import('./pages/auth/LoginPage').then(m => ({ default: m.LoginPage })));
@@ -776,25 +757,24 @@ const App = () => {
       showDialog={false}
       onError={error => { tryAutoReloadOnStaleChunk(error); }}
     >
-      <QueryClientProvider client={queryClient}>
-        <BrowserRouter>
-          <AuthProvider>
-            <ToastProvider>
-              <ChatProvider>
-                <OnlinePresenceProvider>
-                  <AppRoutes />
-                  <StructureRealtimeMount />
-                  <ChatPanelMount />
-                  <Sentry.ErrorBoundary fallback={<></>} showDialog={false}>
-                    <TooltipHost />
-                  </Sentry.ErrorBoundary>
-                  <AppUpdateBanner />
-                </OnlinePresenceProvider>
-              </ChatProvider>
-            </ToastProvider>
-          </AuthProvider>
-        </BrowserRouter>
-      </QueryClientProvider>
+      {/* Кэш запросов (QueryClientProvider) — внутри AuthProvider: свой экземпляр на учётку, см. api/queryClientFactory. */}
+      <BrowserRouter>
+        <AuthProvider>
+          <ToastProvider>
+            <ChatProvider>
+              <OnlinePresenceProvider>
+                <AppRoutes />
+                <StructureRealtimeMount />
+                <ChatPanelMount />
+                <Sentry.ErrorBoundary fallback={<></>} showDialog={false}>
+                  <TooltipHost />
+                </Sentry.ErrorBoundary>
+                <AppUpdateBanner />
+              </OnlinePresenceProvider>
+            </ChatProvider>
+          </ToastProvider>
+        </AuthProvider>
+      </BrowserRouter>
     </Sentry.ErrorBoundary>
   );
 };

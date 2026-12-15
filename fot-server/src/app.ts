@@ -122,6 +122,10 @@ app.use('/api', (req, res, next) => {
   }
   if (req.method === 'GET' || req.method === 'HEAD') {
     res.setHeader('Cache-Control', 'private, max-age=30, must-revalidate');
+    // Ответ — данные конкретной учётки (Bearer или cookie fot_access_token): браузер хранит его отдельно для каждой,
+    // и другая учётка на том же компьютере не получит чужой ответ из кэша. Origin от CORS остаётся.
+    res.vary('Authorization');
+    res.vary('Cookie');
   } else {
     res.setHeader('Cache-Control', 'no-store');
   }

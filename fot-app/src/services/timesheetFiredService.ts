@@ -1,4 +1,5 @@
 import { apiClient, buildApiUrl, buildAuthHeaders } from '../api/client';
+import { sessionFetch } from '../api/session';
 
 /** Уволенный или назначенный на увольнение в месяце — строка вкладки «Уволенные» в «Табели HR». */
 export interface IFiredInMonthEmployee {
@@ -26,7 +27,7 @@ export const timesheetFiredService = {
 
   /** «Единый файл для 1С» по выбранным уволенным за месяц (месяц целиком). */
   async exportFiredUnified(params: { month: string; employee_ids: number[] }): Promise<Blob> {
-    const response = await fetch(buildApiUrl('/timesheet/export-fired-unified'), {
+    const response = await sessionFetch(buildApiUrl('/timesheet/export-fired-unified'), {
       method: 'POST',
       credentials: 'include',
       headers: {

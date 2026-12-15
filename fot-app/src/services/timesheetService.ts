@@ -1,4 +1,5 @@
 import { apiClient, buildApiUrl, buildAuthHeaders } from '../api/client';
+import { sessionFetch } from '../api/session';
 import type {
   IAssignedEmployeeSummary,
   IDepartmentSupervisor,
@@ -575,7 +576,7 @@ export const timesheetService = {
     presentation?: TimesheetExportPresentation;
     export_as_1c?: boolean;
   }): Promise<Blob> {
-    const response = await fetch(
+    const response = await sessionFetch(
       buildApiUrl('/timesheet/export-mass'),
       {
         method: 'POST',
@@ -598,7 +599,7 @@ export const timesheetService = {
     from?: string;
     to?: string;
   }): Promise<Blob> {
-    const response = await fetch(
+    const response = await sessionFetch(
       buildApiUrl('/timesheet/export-mass-unified'),
       {
         method: 'POST',
@@ -679,7 +680,7 @@ export const timesheetService = {
     from: string;
     to: string;
   }): Promise<Blob> {
-    const response = await fetch(
+    const response = await sessionFetch(
       buildApiUrl('/timesheet/export-department-unified'),
       {
         method: 'POST',
@@ -705,7 +706,7 @@ export const timesheetService = {
     from: string;
     to: string;
   }): Promise<Blob> {
-    const response = await fetch(
+    const response = await sessionFetch(
       buildApiUrl('/timesheet/export-assigned-unified'),
       {
         method: 'POST',
@@ -729,7 +730,7 @@ export const timesheetService = {
     to?: string;
     department_ids?: string[];
   }): Promise<Blob> {
-    const response = await fetch(
+    const response = await sessionFetch(
       buildApiUrl('/timesheet/export-objects-unified'),
       {
         method: 'POST',
@@ -755,7 +756,7 @@ export const timesheetService = {
     export_as_1c?: boolean;
     employee_ids?: number[];
   }): Promise<Blob> {
-    const response = await fetch(
+    const response = await sessionFetch(
       buildApiUrl('/timesheet/export-assigned'),
       {
         method: 'POST',
@@ -818,7 +819,7 @@ export const timesheetService = {
     end_date: string;
     reason: string;
   }): Promise<Blob> {
-    const response = await fetch(buildApiUrl('/timesheet/weekend-memo/generate'), {
+    const response = await sessionFetch(buildApiUrl('/timesheet/weekend-memo/generate'), {
       method: 'POST',
       credentials: 'include',
       headers: {
@@ -866,7 +867,7 @@ export const timesheetService = {
     if (filters.presentation) params.append('presentation', filters.presentation);
     if (filters.export_as_1c) params.append('export_as_1c', 'true');
 
-    const response = await fetch(
+    const response = await sessionFetch(
       buildApiUrl(`/timesheet/export?${params.toString()}`),
       {
         credentials: 'include',

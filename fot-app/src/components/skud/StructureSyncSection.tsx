@@ -2,6 +2,7 @@ import { useState, useCallback } from 'react';
 import type { FC } from 'react';
 import { RefreshCw, Trash2 } from 'lucide-react';
 import { buildApiUrl, buildAuthHeaders } from '../../api/client';
+import { sessionFetch } from '../../api/session';
 import { structureApi } from '../../api/structure';
 import type {
   ISyncAllStep,
@@ -93,7 +94,7 @@ export const StructureSyncSection: FC<IStructureSyncSectionProps> = ({
     setSyncAllSteps(buildStepState(selectedSyncAllSteps));
 
     try {
-      const response = await fetch(buildApiUrl('/sigur/sync-all'), {
+      const response = await sessionFetch(buildApiUrl('/sigur/sync-all'), {
         method: 'POST',
         credentials: 'include',
         headers: {
