@@ -3,7 +3,8 @@
  * карточки. Столбцы «Расчётов» отдаёт calc-columns (payroll-terms.controller).
  *
  * Права: смотреть — журнал ведомостей 1С (весь штат «Зарплаты»), карточку — охват «Расчётов» по сотруднику; менять —
- * правка ведомостей 1С (canEditPayouts1c) и ключ «Взаиморасчёты» (payroll_settlement_access, после выкатки пуст).
+ * правка ведомостей 1С (canEditPayouts1c) и ключ «Взаиморасчёты» (payroll_settlement_access; миграция 421 выдала его
+ * списку «Зарплаты», новым из списка — отдельной строкой).
  * ФИО и суммы в логи ошибок не пишутся.
  */
 import type { Response } from 'express';
@@ -40,7 +41,6 @@ const fixSchema = z.object({
     employee_id: employeeIdSchema,
     fix_hash: z.string().regex(/^[0-9a-f]{64}$/, 'Отпечаток строки'),
     carry: z.boolean(),
-    allocate: z.boolean().default(false),
   })).min(1, 'Не выбраны сотрудники').max(FIX_MAX_ROWS, `Не больше ${FIX_MAX_ROWS} сотрудников за раз`),
 });
 

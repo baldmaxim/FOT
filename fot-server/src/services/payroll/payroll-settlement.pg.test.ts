@@ -209,8 +209,8 @@ describe.skipIf(!PG_URL)('payroll-settlement — PostgreSQL', () => {
 
   it('закрепление ноября: редакция, движения, перенос; повтор — тот же ответ без новых строк; другой состав — 409', async () => {
     const items = [
-      { employee_id: 1, fix_hash: novRows[0].fix_hash!, carry: true, allocate: false },
-      { employee_id: 2, fix_hash: novRows[1].fix_hash!, carry: false, allocate: false },
+      { employee_id: 1, fix_hash: novRows[0].fix_hash!, carry: true },
+      { employee_id: 2, fix_hash: novRows[1].fix_hash!, carry: false },
     ];
     const result = await applyFixation({ month: NOV, operationId: FIX_OP, items, userId: USER });
     expect(result).toEqual({
@@ -390,6 +390,40 @@ describe.skipIf(!PG_URL)('payroll-settlement — PostgreSQL', () => {
     calcState.byKey.delete('2|2026-08');
   });
 
+  it('долг выплачен ведомостью декабря: остаток 0, закрепление само зачитывает выплату в долг (решение 15.12)', async () => {
+    setCalc(2, '2026-08', '160000.00');
+    await runRecalcChecks({ employeeIds: [2], months: ['2026-08'] });
+    const [check] = await loadChecks([2], { state: 'pending' });
+    expect(check).toMatchObject({ month: '2026-08', delta: '65000.00' });
+    await decideRecalcs({
+      decision: 'post', operationId: randomUUID(), userId: USER, today: DEC,
+      items: [{ employee_id: 2, month: '2026-08', kind: 'recalc', live_hash: check.live_hash, delta: '65000.00' }],
+    });
+    // Декабрь: «Сумма» 160 000; 1С заплатила аванс 60 000 и «Премией» 165 000 = остаток своего месяца 100 000 + долг 65 000.
+    setCalc(2, DEC, '160000.00');
+    await payout(2, DEC, 'Аванс', '60000.00');
+    await payout(2, DEC, 'Премии', '165000.00');
+    const [row] = (await previewFixation({ month: DEC, organizationInn: null, employeeIds: [2], afterId: null, limit: 10 })).rows;
+    expect(row).toMatchObject({
+      status: 'ready', own: '-65000.00', debts: '65000.00', remainder: '0.00', allocatable: '65000.00', position: '0.00',
+      carry_default: null,
+    });
+
+    const before = await count('payroll_settlement_movements');
+    await applyFixation({ month: DEC, operationId: randomUUID(), userId: USER, items: [{ employee_id: 2, fix_hash: row.fix_hash!, carry: false }] });
+    expect(await sql(`SELECT to_char(ref_month, 'YYYY-MM') AS ref, amount::text FROM payroll_settlement_movements
+                       WHERE employee_id = 2 AND kind = 'allocation' ORDER BY ref_month`))
+      .toEqual([{ ref: '2026-08', amount: '-65000.00' }, { ref: DEC, amount: '65000.00' }]);
+    // Начисление, выплата и две ноги зачёта; «не переносить» не нужен — свой месяц после зачёта 0.
+    expect(await count('payroll_settlement_movements')).toBe(before + 4);
+    const history = await getSettlementHistory(2, '2027-01');
+    expect(history.months.find(month => month.month === '2026-08')).toMatchObject({ position: '0.00', payable_month: null });
+    expect(history.months.find(month => month.month === DEC)).toMatchObject({
+      position: '0.00', fixed_remainder: '0.00', closing: { debt: '0.00' },
+    });
+    calcState.byKey.delete('2|2026-08');
+  });
+
   it('«К выплате» действует — закрепить нельзя; 1С взяла и заплатила — можно, 1С видит «выплачено»', async () => {
     setCalc(3, NOV, '100000.00');
     await payout(3, NOV, 'Аванс', '40000.00');
@@ -413,7 +447,7 @@ describe.skipIf(!PG_URL)('payroll-settlement — PostgreSQL', () => {
     expect(ready).toMatchObject({ status: 'ready', remainder: '0.00', blocks: [] });
     expect((await applyFixation({
       month: NOV, operationId: randomUUID(), userId: USER,
-      items: [{ employee_id: 3, fix_hash: ready.fix_hash!, carry: false, allocate: false }],
+      items: [{ employee_id: 3, fix_hash: ready.fix_hash!, carry: false }],
     })).fixed).toHaveLength(1);
     expect(await remainder3()).toMatchObject({ ready: false, reasons: ['period_fixed'], export_state: 'paid' });
   });
@@ -423,7 +457,7 @@ describe.skipIf(!PG_URL)('payroll-settlement — PostgreSQL', () => {
     expect(row).toMatchObject({ remainder: '99434.00', absorbed: '17441.00' });
     await applyFixation({
       month: DEC, operationId: randomUUID(), userId: USER,
-      items: [{ employee_id: 1, fix_hash: row.fix_hash!, carry: false, allocate: false }],
+      items: [{ employee_id: 1, fix_hash: row.fix_hash!, carry: false }],
     });
     expect(await sql(`SELECT to_char(ref_month, 'YYYY-MM') AS ref, kind, amount::text FROM payroll_settlement_movements
                        WHERE employee_id = 1 AND kind = 'offset' ORDER BY ref_month`))

@@ -57,18 +57,27 @@ describe('остаток с долгами и переносом (как settled
     expect(calcRemainderAmount(row('100.00', '120.00', settlement()))).toBe('-20.00');
   });
 
-  it('Исаев: свой −94 455, долг 195 000 → остаток 195 000; минус своего месяца долг не уменьшает', () => {
-    const value = settlement({ month: month({ debts: [{ ref_month: '2026-10', amount: '195000.00' }] }) });
-    const target = row('160000.00', '254455.00', value);
-    expect(calcRemainderAmount(target)).toBe('195000.00');
-    expect(norm(remainderSettlementNote(target, -9445500))).toBe(
-      'в т. ч. долги 195 000,00 · свой месяц -94 455,00 — выплачено сверх расчёта ФОТ',
-    );
+  const isaev = settlement({ month: month({ debts: [{ ref_month: '2026-10', amount: '195000.00' }] }) });
+
+  it('Исаев: долг 195 000 проведён в декабрь — остаток = свой месяц + долг', () => {
+    const target = row('160000.00', '25056.00', isaev);
+    expect(calcRemainderAmount(target)).toBe('329944.00');
+    expect(norm(remainderSettlementNote(target, 13494400))).toBe('в т. ч. долги 195 000,00');
   });
 
-  it('пример ревью: KPI-премия 1С долг не гасит (100 000 − 120 000, долг 30 000 → 30 000)', () => {
+  it('Исаев: 1С выплатила долг сверх «Суммы» декабря — остаток 0, долг погашен выплатой', () => {
+    const target = row('160000.00', '355000.00', isaev);
+    expect(calcRemainderAmount(target)).toBe('0.00');
+    expect(norm(remainderSettlementNote(target, -19500000))).toBe('в т. ч. долги 195 000,00 · в счёт долга выплачено 195 000,00');
+  });
+
+  it('Исаев: выплачено 100 000 из долга — остаток 95 000', () => {
+    expect(calcRemainderAmount(row('160000.00', '260000.00', isaev))).toBe('95000.00');
+  });
+
+  it('решение 15.12: лишняя премия 1С в месяце с долгом его уменьшает (100 000 − 120 000, долг 30 000 → 10 000)', () => {
     const value = settlement({ month: month({ debts: [{ ref_month: '2026-10', amount: '30000.00' }] }) });
-    expect(calcRemainderAmount(row('100000.00', '120000.00', value))).toBe('30000.00');
+    expect(calcRemainderAmount(row('100000.00', '120000.00', value))).toBe('10000.00');
   });
 
   it('после «Зачесть 94 455»: свой 0, долг 100 545', () => {

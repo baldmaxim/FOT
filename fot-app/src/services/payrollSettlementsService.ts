@@ -116,6 +116,7 @@ export interface IFixPreviewRow {
   position: string | null;
   carry_default: boolean | null;
   carry_reason: string | null;
+  /** Выплачено сверх «Суммы» в счёт долгов: при закреплении зачитывается само (решение 15.12). */
   allocatable: string;
   fix_hash: string | null;
 }
@@ -131,7 +132,6 @@ export interface IFixItem {
   employee_id: number;
   fix_hash: string;
   carry: boolean;
-  allocate: boolean;
 }
 
 export interface IFixResult {

@@ -76,7 +76,7 @@ export interface IFixPreviewRow {
   /** Минус: галка переноса по умолчанию и почему не встала. Плюс: null — решается построчно. */
   carry_default: boolean | null;
   carry_reason: string | null;
-  /** Выплачено сверх расчёта при долгах: сколько можно зачесть в долг галкой «Зачесть». */
+  /** Выплачено сверх расчёта при долгах: столько при закреплении само зачитывается в долг (решение 15.12). */
   allocatable: string;
   fix_hash: string | null;
 }
@@ -120,7 +120,7 @@ const approvalActive = (
   && cents(remainder) > 0 && cents(approval.net) === cents(diagnostics.net) && cents(approval.paid) === cents(diagnostics.paid)
   && cents(approval.fss) === cents(diagnostics.fss) && cents(approval.deductions_1c ?? '0.00') === cents(diagnostics.deductions_1c);
 
-/** Сколько зачитывается в долг при галке «Зачесть»: выплачено сверх своего месяца, не больше долгов. */
+/** Сколько зачитывается в долг при закреплении: выплачено сверх своего месяца, не больше долгов (решение 15.12). */
 const allocatableOf = (own: number, payable: readonly IPayablePosition[]): number => {
   const debts = payable.reduce((sum, position) => sum + Math.max(position.balance, 0), 0);
   return Math.min(Math.max(-own, 0), debts);
@@ -166,7 +166,8 @@ const prepareRows = async (
       approvalActive: approvalActive(approvalOf.get(row.employee_id), diagnostics, row.remainder),
       exportPending: pendingExports.has(row.employee_id),
     });
-    const position = ownCents - settled.absorbed;
+    // Своя позиция после закрепления: выплата сверх «Суммы» ушла в долги, перенесённый минус зачтён (как в fixOne).
+    const position = ownCents + allocatableOf(ownCents, payable) - settled.absorbed;
     const carry = defaultOwnCarry(position, diagnostics?.payouts ?? []);
     const status: IFixPreviewRow['status'] = alreadyFixed ? 'fixed' : blocks.length > 0 ? 'blocked' : 'ready';
     const calcHash = diagnostics?.calc ? sha256Json(diagnostics.calc) : null;
@@ -235,8 +236,6 @@ export interface IFixItem {
   fix_hash: string;
   /** Перенести остаток месяца (плюс — долгом, минус — зачётом) на следующий месяц. */
   carry: boolean;
-  /** Зачесть выплату сверх расчёта в долги прошлых месяцев. */
-  allocate: boolean;
 }
 
 export interface IFixResult {
@@ -246,7 +245,7 @@ export interface IFixResult {
 
 const fixRequestHash = (month: string, items: readonly IFixItem[]): string => sha256Json({
   month,
-  items: [...items].sort((a, b) => a.employee_id - b.employee_id).map(item => [item.employee_id, item.fix_hash, item.carry, item.allocate]),
+  items: [...items].sort((a, b) => a.employee_id - b.employee_id).map(item => [item.employee_id, item.fix_hash, item.carry]),
 });
 
 /** Повтор операции: тот же состав — сохранённый ответ, другой — 409. */
@@ -307,24 +306,23 @@ const fixOne = async (
 
   let own = row.ownCents;
   const payable = row.payable.map(position => ({ ...position }));
-  // «Зачесть»: выплата сверх своего месяца гасит долги прошлых месяцев (старые — первыми).
-  if (item.allocate) {
-    let left = allocatableOf(own, payable);
-    for (const position of [...payable].sort((a, b) => a.ref_month.localeCompare(b.ref_month))) {
-      const amount = Math.min(Math.max(position.balance, 0), left);
-      if (amount <= 0) continue;
-      await insertMovement(client, operationId, author, {
-        employeeId, organization, refMonth: position.ref_month, registeredMonth: month, kind: 'allocation', amount: -amount,
-        details: { to_month: month }, itemKey: key(`allocation:${position.ref_month}:debt`),
-      });
-      await insertMovement(client, operationId, author, {
-        employeeId, organization, refMonth: month, registeredMonth: month, kind: 'allocation', amount,
-        details: { from_month: position.ref_month }, itemKey: key(`allocation:${position.ref_month}:own`),
-      });
-      position.balance -= amount;
-      own += amount;
-      left -= amount;
-    }
+  // Выплата сверх своего месяца гасит долги, назначенные на него (старые — первыми): так ведомость 1С месяца, в которой
+  // заплатили долг, закрывает его в регистре (решение 15.12). Остаток от этого не меняется: свой + долги — та же сумма.
+  let left = allocatableOf(own, payable);
+  for (const position of [...payable].sort((a, b) => a.ref_month.localeCompare(b.ref_month))) {
+    const amount = Math.min(Math.max(position.balance, 0), left);
+    if (amount <= 0) continue;
+    await insertMovement(client, operationId, author, {
+      employeeId, organization, refMonth: position.ref_month, registeredMonth: month, kind: 'allocation', amount: -amount,
+      details: { to_month: month }, itemKey: key(`allocation:${position.ref_month}:debt`),
+    });
+    await insertMovement(client, operationId, author, {
+      employeeId, organization, refMonth: month, registeredMonth: month, kind: 'allocation', amount,
+      details: { from_month: position.ref_month }, itemKey: key(`allocation:${position.ref_month}:own`),
+    });
+    position.balance -= amount;
+    own += amount;
+    left -= amount;
   }
 
   // Перенесённый минус прошлых месяцев зачитывается до 0 остатка (решение 15.12).

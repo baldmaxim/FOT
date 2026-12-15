@@ -27,8 +27,6 @@ interface IRowChoice {
   selected: boolean;
   /** Перенести остаток в следующий месяц: плюс — долгом, минус — зачётом (не ниже 0). */
   carry: boolean;
-  /** Зачесть выплату сверх расчёта в долги прошлых месяцев. */
-  allocate: boolean;
 }
 
 const cents = (amount: string | null): number => (amount === null ? 0 : Math.round(Number(amount) * 100));
@@ -53,7 +51,6 @@ const defaultChoice = (row: IFixPreviewRow): IRowChoice => {
     selected: row.status === 'ready',
     // Плюс по умолчанию переносится долгом (иначе сотрудник его теряет), минус — по правилу «чистых выплат».
     carry: position > 0 ? true : position < 0 ? row.carry_default === true : false,
-    allocate: false,
   };
 };
 
@@ -67,7 +64,7 @@ const GROUP_LABELS: Record<Group, string> = {
 const groupOf = (row: IFixPreviewRow): Group => {
   if (row.status === 'fixed') return 'fixed';
   if (row.status === 'blocked') return 'blocked';
-  return cents(row.position) === 0 ? 'zero' : 'remainder';
+  return cents(row.position) === 0 && cents(row.remainder) === 0 ? 'zero' : 'remainder';
 };
 
 /**
@@ -128,7 +125,6 @@ export const PayrollFixationTab: FC<IProps> = ({ canEdit, startMonth, currentMon
         employee_id: row.employee_id,
         fix_hash: row.fix_hash ?? '',
         carry: choice.carry,
-        allocate: cents(row.allocatable) > 0 && choice.allocate,
       };
     });
     setBusy(true);
@@ -239,6 +235,7 @@ export const PayrollFixationTab: FC<IProps> = ({ canEdit, startMonth, currentMon
                       <td className={styles.num}>
                         {money(row.remainder)}
                         {cents(row.debts) > 0 && <span className={styles.sub}>в т. ч. долги {money(row.debts)}</span>}
+                        {cents(row.allocatable) > 0 && <span className={styles.sub}>в счёт долга выплачено {money(row.allocatable)}</span>}
                         {cents(row.absorbed) > 0 && <span className={styles.sub}>зачтён минус {money(row.absorbed)}</span>}
                       </td>
                       <td>
@@ -256,11 +253,8 @@ export const PayrollFixationTab: FC<IProps> = ({ canEdit, startMonth, currentMon
                           </label>
                         )}
                         {canChoose && position < 0 && row.carry_reason && <span className={styles.sub}>сама не ставится: {row.carry_reason}</span>}
-                        {canChoose && cents(row.allocatable) > 0 && (
-                          <label className={styles.check}>
-                            <input type="checkbox" checked={choice.allocate} onChange={event => update(row.employee_id, { allocate: event.target.checked })} />
-                            зачесть {money(row.allocatable)} выплаты сверх расчёта в долги
-                          </label>
+                        {row.status === 'ready' && debtLeft(row) > 0 && (
+                          <span className={styles.sub}>долг {formatPaidAmount(debtLeft(row) / 100)} → {monthShort(nextMonthOf(month))}</span>
                         )}
                       </td>
                     </tr>
@@ -274,6 +268,9 @@ export const PayrollFixationTab: FC<IProps> = ({ canEdit, startMonth, currentMon
     </div>
   );
 };
+
+/** Долг, который выплатой месяца не погашен: при закреплении сам переходит на следующий месяц. */
+const debtLeft = (row: IFixPreviewRow): number => cents(row.debts) - cents(row.allocatable);
 
 const nextMonthOf = (month: string): string => {
   const [year, mon] = month.split('-').map(Number);

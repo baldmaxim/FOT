@@ -3,7 +3,7 @@
  * тексты столбцов «Перерасчёт» и «Сальдо на начало». Формула остатка — та же, что у сервера при закреплении
  * (payroll-settlement.rules.ts settledRemainder), всё в целых копейках:
  *   свой      = «Сумма» − выплаты 1С − «ФСС в ЗП» − удержания 1С + зачтённое из выплат месяца в долги
- *   до        = долгов нет ? свой : max(свой, 0) + долги      — минус своего месяца долг не уменьшает
+ *   до        = свой + долги — выплата месяца сверх «Суммы» гасит долги, назначенные на него (решение 15.12)
  *   зачтено   = min(перенесённый минус, max(до, 0))           — не ниже 0
  *   остаток   = до − зачтено
  * Закреплённый месяц показывает остаток на момент закрепления (он уже перенесён дальше) и в «Итого» не входит.
@@ -73,10 +73,13 @@ export const settledRemainder = (plainCents: number, month: ISettlementMonthCell
   const own = plainCents + cents(month.own_adjust);
   const debts = month.debts.reduce((sum, debt) => sum + Math.max(cents(debt.amount), 0), 0);
   const carryIn = month.carry_in.reduce((sum, carry) => sum + Math.max(cents(carry.amount), 0), 0);
-  const before = debts === 0 ? own : Math.max(own, 0) + debts;
+  const before = own + debts;
   const absorbed = Math.min(carryIn, Math.max(before, 0));
   return { own, debts, carryIn, before, absorbed, remainder: before - absorbed };
 };
+
+/** Выплачено сверх «Суммы» месяца в счёт долгов, назначенных на него (не больше долгов). */
+const paidTowardDebts = (settled: ISettledRemainder): number => Math.min(Math.max(-settled.own, 0), settled.debts);
 
 const monthOf = (row: IPayrollTermsRow): ISettlementMonthCell | null => row.settlement?.month ?? null;
 
@@ -134,7 +137,8 @@ export const remainderSettlementNote = (row: IPayrollTermsRow, plainCents: numbe
   const settled = settledRemainder(plainCents, month);
   const parts: string[] = [];
   if (settled.debts > 0) parts.push(`в т. ч. долги ${money(settled.debts)}`);
-  if (settled.debts > 0 && settled.own < 0) parts.push(`свой месяц ${money(settled.own)} — выплачено сверх расчёта ФОТ`);
+  const paidToDebts = paidTowardDebts(settled);
+  if (paidToDebts > 0) parts.push(`в счёт долга выплачено ${money(paidToDebts)}`);
   if (settled.carryIn > 0) {
     parts.push(settled.absorbed === settled.carryIn
       ? `зачтён минус ${money(-settled.carryIn)}`
@@ -162,6 +166,7 @@ export const remainderSettlementTitle = (row: IPayrollTermsRow, plainCents: numb
   const settled = settledRemainder(plainCents, month);
   const lines = [`Свой месяц: ${money(settled.own)}`];
   if (cents(month.own_adjust) !== 0) lines.push(`  в т. ч. зачтено в долги: ${money(cents(month.own_adjust))}`);
+  if (paidTowardDebts(settled) > 0) lines.push('  выплачено сверх «Суммы» — в счёт долга');
   for (const debt of month.debts) lines.push(`Долг за ${monthShort(debt.ref_month)}: +${money(cents(debt.amount))}`);
   for (const carry of month.carry_in) lines.push(`Минус ${monthShort(carry.ref_month)}: ${money(-cents(carry.amount))}`);
   if (settled.carryIn > settled.absorbed) {

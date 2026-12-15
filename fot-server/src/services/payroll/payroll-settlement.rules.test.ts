@@ -33,14 +33,34 @@ describe('settledRemainder', () => {
     expect(settledRemainder(rub(-17_441), []).remainder).toBe(rub(-17_441));
   });
 
-  it('Исаев: минус своего месяца долг не уменьшает (≈ 195 000)', () => {
-    const result = settledRemainder(rub(-94_455), [position('2026-08', 65_000), position('2026-09', 65_000), position('2026-10', 65_000)]);
+  const isaev = [position('2026-08', 65_000), position('2026-09', 65_000), position('2026-10', 65_000)];
+
+  it('Исаев: долг 195 000 проведён в декабрь — к выплате свой декабрь + долг', () => {
+    const result = settledRemainder(rub(134_944), isaev);
     expect(result.debts).toBe(rub(195_000));
-    expect(result.remainder).toBe(rub(195_000));
+    expect(result.remainder).toBe(rub(329_944));
   });
 
-  it('пример ревью: KPI 20 000 долг 30 000 не гасит', () => {
-    expect(settledRemainder(rub(-20_000), [position('2026-10', 30_000)]).remainder).toBe(rub(30_000));
+  it('Исаев: 1С выплатила долг сверх «Суммы» декабря — остаток 0', () => {
+    expect(settledRemainder(rub(-195_000), isaev).remainder).toBe(0);
+  });
+
+  it('Исаев: выплачено 100 000 из долга — остаток 95 000', () => {
+    expect(settledRemainder(rub(-100_000), isaev).remainder).toBe(rub(95_000));
+  });
+
+  it('выплата сверх «Суммы» и долга — минус, как без долгов', () => {
+    expect(settledRemainder(rub(-30_000), [position('2026-10', 20_000)]).remainder).toBe(rub(-10_000));
+  });
+
+  it('решение 15.12: лишняя премия 1С в месяце с долгом его уменьшает (свой −20 000, долг 30 000)', () => {
+    expect(settledRemainder(rub(-20_000), [position('2026-10', 30_000)]).remainder).toBe(rub(10_000));
+  });
+
+  it('долг и перенос минуса в одном месяце: перенос — от суммы со своим месяцем, не ниже 0', () => {
+    const result = settledRemainder(rub(-50_000), [position('2026-10', 60_000), position('2026-11', -17_441, 17_441)]);
+    expect(result.absorbed).toBe(rub(10_000));
+    expect(result.remainder).toBe(0);
   });
 
   it('Левицкий: минус ноября −17 441 уменьшает доплату декабря', () => {
