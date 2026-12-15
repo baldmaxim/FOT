@@ -686,6 +686,17 @@ const payrollContractMonths = (paidMonths: ReturnType<typeof parsePayrollMonthsQ
   return paidMonths === 'all' ? null : payrollMonthStarts(paidMonths);
 };
 
+const BY_DAYS_ONLY_CALC = 'Фильтр «Только расчёты по дням» — только в «Расчётах»';
+
+/**
+ * «Только расчёты по дням» — галочка «Расчётов»: без ?paid_months («Условия оплаты») месяцев нет. resolvePayrollWorkedIn
+ * «весь период» и отсутствие параметра не различает — поэтому по paidMonths.
+ */
+const byDaysAllowed = (
+  filters: Parameters<typeof appendPayrollColumnFilters>[2],
+  paidMonths: ReturnType<typeof parsePayrollMonthsQuery>,
+): boolean => filters.by_days !== true || paidMonths !== null;
+
 /** Параметр месяцев признака ГПХ; undefined — параметра нет (договор на дату). */
 const pushContractMonthsParam = (params: unknown[], months: string[] | null | undefined): string | undefined => {
   if (months === undefined) return undefined;
@@ -715,7 +726,7 @@ const resolvePayrollFioMode = async (
   const params = baseParams.slice(0, 8);
   const whereParts: string[] = [];
   appendPayrollColumnFilters(whereParts, params, filters, {
-    exclude: options.exclude, firedMonths: options.workedIn?.months,
+    exclude: options.exclude, months: options.contractMonths,
   });
   appendCalcFilters(whereParts, params, options.calcFilters);
   let calcMonthsParam: string | undefined;
@@ -839,6 +850,7 @@ const list = async (req: AuthenticatedRequest, res: Response): Promise<void> => 
 
     // «Расчёты»: месяцы «К выплате» и «Удержаний». Без параметра — прежний список с «Выплачено».
     const paidMonths = parsePayrollMonthsQuery(query.paid_months);
+    if (!byDaysAllowed(filtersResult.filters, paidMonths)) return badRequest(res, BY_DAYS_ONLY_CALC, 'INVALID_COLUMN_FILTERS');
     // За месяцы списком — только работавшие в них и уволенные; «весь период» и «Условия оплаты» — весь штат, как раньше.
     const workedIn = await resolvePayrollWorkedIn(paidMonths);
 
@@ -880,7 +892,7 @@ const list = async (req: AuthenticatedRequest, res: Response): Promise<void> => 
     params.push(parsed.page_size, offset, legacyAfter?.name ?? null, legacyAfter?.id ?? null);
 
     const whereParts: string[] = [];
-    appendPayrollColumnFilters(whereParts, params, filtersResult.filters, { firedMonths: workedIn?.months });
+    appendPayrollColumnFilters(whereParts, params, filtersResult.filters, { months: payrollContractMonths(paidMonths) });
     appendCalcFilters(whereParts, params, calc.filters);
     if (parsed.employee_id !== undefined) {
       params.push(parsed.employee_id);
@@ -1017,6 +1029,7 @@ const columnValues = async (req: AuthenticatedRequest, res: Response): Promise<v
     if (!filtersResult.ok) return badRequest(res, 'Некорректные фильтры столбцов', 'INVALID_COLUMN_FILTERS');
 
     const paidMonths = parsePayrollMonthsQuery((req.query as Record<string, unknown>).paid_months);
+    if (!byDaysAllowed(filtersResult.filters, paidMonths)) return badRequest(res, BY_DAYS_ONLY_CALC, 'INVALID_COLUMN_FILTERS');
     const workedIn = await resolvePayrollWorkedIn(paidMonths);
     const contractMonths = payrollContractMonths(paidMonths);
     const { params, fio } = await buildBaseParams(req, parsed);
@@ -1027,7 +1040,7 @@ const columnValues = async (req: AuthenticatedRequest, res: Response): Promise<v
       exclude: column, workedIn, contractMonths, calcFilters: calc.filters,
     });
     const whereParts: string[] = [];
-    appendPayrollColumnFilters(whereParts, params, filtersResult.filters, { exclude: column, firedMonths: workedIn?.months });
+    appendPayrollColumnFilters(whereParts, params, filtersResult.filters, { exclude: column, months: contractMonths });
     appendCalcFilters(whereParts, params, calc.filters);
     let calcMonthsParam: string | undefined;
     if (workedIn) {

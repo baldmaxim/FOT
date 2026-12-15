@@ -158,9 +158,14 @@ const columnFiltersSchema = z.object({
   contract: z.literal('gph').optional(),
   /**
    * Галочка «Только уволенные» там же, только в «Расчётах» (уволенные есть только в их выборке): уволенные с датой увольнения
-   * в выбранных месяцах (appendPayrollColumnFilters, firedMonths).
+   * в выбранных месяцах (appendPayrollColumnFilters, months).
    */
   status: z.literal('fired').optional(),
+  /**
+   * Галочка «Только расчёты по дням» там же, только в «Расчётах»: сотрудники из «Справочник → Расчёты по дням»
+   * (миграция 400), чей период задевает хоть один выбранный месяц (appendPayrollColumnFilters, months).
+   */
+  by_days: z.literal(true).optional(),
 }).strict();
 
 export type IPayrollColumnFilters = z.infer<typeof columnFiltersSchema>;
@@ -191,11 +196,14 @@ export function appendPayrollColumnFilters(
   filters: IPayrollColumnFilters,
   options: {
     exclude?: PayrollFilterColumn;
-    /** Первые числа месяцев «Расчётов» (YYYY-MM-DD): «Только уволенные» — уволенные в них. Нет — любой уволенный. */
-    firedMonths?: string[];
+    /**
+     * Первые числа месяцев «Расчётов» (YYYY-MM-DD): «Только уволенные» — уволенные в них, «Только расчёты по дням» —
+     * период справочника задевает хоть один. null или нет — любой уволенный и любой период справочника.
+     */
+    months?: string[] | null;
   } = {},
 ): void {
-  const { exclude, firedMonths } = options;
+  const { exclude, months } = options;
 
   for (const column of PAYROLL_VALUE_FILTER_COLUMNS) {
     const list = filters.values?.[column];
@@ -226,12 +234,26 @@ export function appendPayrollColumnFilters(
   // Уволенные в выбранных месяцах: за октябрь — уволенные 01.10–31.10, без работавших в октябре и уволенных позже
   // и без уволенных раньше с выплатами за октябрь. employment_status и dismissal_date (текст YYYY-MM-DD) — колонки scoped.
   if (filters.status === 'fired' && exclude !== 'name') {
-    if (firedMonths) {
-      params.push(firedMonths);
+    if (months) {
+      params.push(months);
       whereParts.push(`(employment_status = 'fired' AND dismissal_date IS NOT NULL
          AND date_trunc('month', dismissal_date::date)::date = ANY($${params.length}::date[]))`);
     } else {
       whereParts.push("employment_status = 'fired'");
+    }
+  }
+
+  // «Расчёты по дням»: период задевает месяц хоть одним днём, как в расчёте (loadSalaryByDaysIds). Суммы человека —
+  // за все выбранные месяцы, как без галочки.
+  if (filters.by_days === true && exclude !== 'name') {
+    if (months) {
+      params.push(months);
+      whereParts.push(`EXISTS (SELECT 1 FROM payroll_salary_by_days sbd, unnest($${params.length}::date[]) AS m(start)
+         WHERE sbd.employee_id = scoped.employee_id
+           AND sbd.date_from < (m.start + interval '1 month')::date
+           AND (sbd.date_to IS NULL OR sbd.date_to >= m.start))`);
+    } else {
+      whereParts.push('EXISTS (SELECT 1 FROM payroll_salary_by_days sbd WHERE sbd.employee_id = scoped.employee_id)');
     }
   }
 }

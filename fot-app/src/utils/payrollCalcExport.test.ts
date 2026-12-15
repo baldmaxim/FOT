@@ -302,6 +302,13 @@ describe('подзаголовок и имя файла', () => {
       .toContain('. Фильтры: Сотрудник: Абду; Только уволенные.');
   });
 
+  it('«Только расчёты по дням» — после «Только уволенные», в подзаголовке — в «Фильтрах»', () => {
+    expect(describePayrollColumnFilters({ by_days: true })).toBe('Только расчёты по дням');
+    expect(describePayrollColumnFilters({ status: 'fired', by_days: true, values: { position: ['Маляр'] } }))
+      .toBe('Только уволенные; Только расчёты по дням; Должность: Маляр');
+    expect(buildPayrollCalcExport(params({ filters: { by_days: true } })).subtitle).toContain('. Фильтры: Только расчёты по дням.');
+  });
+
   it('период, отдел, поиск и фильтры — в подзаголовке', () => {
     const { subtitle, title } = buildPayrollCalcExport(params({
       departmentName: 'Бухгалтерия',

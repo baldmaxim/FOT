@@ -817,6 +817,8 @@ export interface IPayrollColumnFilters {
   contract?: 'gph';
   /** Галочка «Только уволенные» там же — только в «Расчётах». */
   status?: 'fired';
+  /** Галочка «Только расчёты по дням» там же — только в «Расчётах» («Справочник → Расчёты по дням»). */
+  by_days?: true;
 }
 
 export interface IPayrollColumnValues {

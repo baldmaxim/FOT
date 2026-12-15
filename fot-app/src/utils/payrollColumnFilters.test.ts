@@ -79,6 +79,21 @@ describe('payrollColumnFilters', () => {
     expect(setPayrollColumnFilter(filters, 'name', null)).toEqual({});
   });
 
+  it('«Только расчёты по дням» в фильтре «Сотрудник»: отдельная галочка, считается фильтром; null снимает', () => {
+    let filters = setPayrollColumnFilter({}, 'name', { name: '', gph: false, byDays: true });
+    expect(filters).toEqual({ by_days: true });
+    expect(JSON.parse(serializePayrollColumnFilters(filters))).toEqual({ by_days: true });
+    expect(isPayrollColumnFilterActive(filters, 'name')).toBe(true);
+    expect(countActivePayrollColumnFilters(filters)).toBe(1);
+
+    filters = setPayrollColumnFilter(filters, 'name', { name: '', gph: false, fired: true, byDays: true });
+    expect(filters).toEqual({ status: 'fired', by_days: true });
+    expect(countActivePayrollColumnFilters(filters)).toBe(2);
+    expect(setPayrollColumnFilter(filters, 'position', ['Маляр']).by_days).toBe(true);
+    expect(setPayrollColumnFilter(filters, 'name', { name: '', gph: false, fired: true })).toEqual({ status: 'fired' });
+    expect(setPayrollColumnFilter(filters, 'name', null)).toEqual({});
+  });
+
   it('ГПХ строки: is_gph сервера важнее договора на дату; без поля (старый бэкенд) — по contract_type', () => {
     expect(isPayrollGphRow({ is_gph: true, contract_type: 'labor' })).toBe(true);
     expect(isPayrollGphRow({ is_gph: false, contract_type: 'gph' })).toBe(false);

@@ -129,6 +129,8 @@ describe('parsePayrollColumnFilters', () => {
     expect(parsePayrollColumnFilters(JSON.stringify(gph))).toEqual({ ok: true, filters: gph });
     const fired = { contract: 'gph', status: 'fired' };
     expect(parsePayrollColumnFilters(JSON.stringify(fired))).toEqual({ ok: true, filters: fired });
+    const byDays = { status: 'fired', by_days: true };
+    expect(parsePayrollColumnFilters(JSON.stringify(byDays))).toEqual({ ok: true, filters: byDays });
   });
 
   it('неизвестные столбцы, лишние ключи, пустые и слишком большие списки — ошибка', () => {
@@ -151,6 +153,10 @@ describe('parsePayrollColumnFilters', () => {
       JSON.stringify({ status: 'active' }),
       JSON.stringify({ status: true }),
       JSON.stringify({ status: ['fired'] }),
+      // «Только расчёты по дням» — только true.
+      JSON.stringify({ by_days: false }),
+      JSON.stringify({ by_days: 'true' }),
+      JSON.stringify({ by_days: 1 }),
       'x'.repeat(8193),
     ];
     for (const raw of bad) expect(parsePayrollColumnFilters(raw).ok, raw.slice(0, 60)).toBe(false);
@@ -234,7 +240,7 @@ describe('appendPayrollColumnFilters', () => {
   it('«Только уволенные» за месяцы «Расчётов» — дата увольнения в них, месяцы своим параметром', () => {
     const where: string[] = [];
     const params: unknown[] = ['x'];
-    appendPayrollColumnFilters(where, params, { status: 'fired' }, { firedMonths: ['2026-10-01'] });
+    appendPayrollColumnFilters(where, params, { status: 'fired' }, { months: ['2026-10-01'] });
     expect(params).toEqual(['x', ['2026-10-01']]);
     expect(where).toHaveLength(1);
     expect(where[0]).toMatch(/employment_status = 'fired' AND dismissal_date IS NOT NULL/);
@@ -242,12 +248,46 @@ describe('appendPayrollColumnFilters', () => {
 
     // Без галочки месяцы не нужны; exclude name снимает и с месяцами.
     const none: unknown[] = [];
-    appendPayrollColumnFilters([], none, {}, { firedMonths: ['2026-10-01'] });
+    appendPayrollColumnFilters([], none, {}, { months: ['2026-10-01'] });
     expect(none).toEqual([]);
     const excluded: string[] = [];
     const excludedParams: unknown[] = [];
-    appendPayrollColumnFilters(excluded, excludedParams, { status: 'fired' }, { exclude: 'name', firedMonths: ['2026-10-01'] });
+    appendPayrollColumnFilters(excluded, excludedParams, { status: 'fired' }, { exclude: 'name', months: ['2026-10-01'] });
     expect(excluded).toEqual([]);
     expect(excludedParams).toEqual([]);
+  });
+
+  it('«Только расчёты по дням» за месяцы — период задевает хоть один месяц, месяцы своим параметром', () => {
+    const where: string[] = [];
+    const params: unknown[] = ['x'];
+    appendPayrollColumnFilters(where, params, { by_days: true }, { months: ['2026-11-01', '2026-12-01'] });
+    expect(params).toEqual(['x', ['2026-11-01', '2026-12-01']]);
+    expect(where).toHaveLength(1);
+    expect(where[0]).toMatch(/FROM payroll_salary_by_days sbd, unnest\(\$2::date\[\]\) AS m\(start\)/);
+    expect(where[0]).toMatch(/sbd\.employee_id = scoped\.employee_id/);
+    expect(where[0]).toMatch(/sbd\.date_from < \(m\.start \+ interval '1 month'\)::date/);
+    expect(where[0]).toMatch(/sbd\.date_to IS NULL OR sbd\.date_to >= m\.start/);
+  });
+
+  it('«Только расчёты по дням» за весь период — любой период справочника; с уволенными — оба; exclude name снимает', () => {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    appendPayrollColumnFilters(where, params, { status: 'fired', by_days: true }, { months: null });
+    expect(where).toEqual([
+      "employment_status = 'fired'",
+      'EXISTS (SELECT 1 FROM payroll_salary_by_days sbd WHERE sbd.employee_id = scoped.employee_id)',
+    ]);
+    expect(params).toEqual([]);
+
+    const excluded: string[] = [];
+    const excludedParams: unknown[] = [];
+    appendPayrollColumnFilters(excluded, excludedParams, { by_days: true }, { exclude: 'name', months: ['2026-12-01'] });
+    expect(excluded).toEqual([]);
+    expect(excludedParams).toEqual([]);
+
+    // Фильтр другого столбца (варианты «Должности») галочку не снимает.
+    const values: string[] = [];
+    appendPayrollColumnFilters(values, [], { by_days: true }, { exclude: 'position', months: ['2026-12-01'] });
+    expect(values).toHaveLength(1);
   });
 });

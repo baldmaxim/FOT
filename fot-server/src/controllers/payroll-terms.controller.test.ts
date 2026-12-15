@@ -1385,6 +1385,25 @@ describe('payrollTermsController.columnValues', () => {
     expectPlaceholdersMatch(sql, params);
   });
 
+  it('«Только расчёты по дням» в вариантах «Расчётов» — по выбранным месяцам; без paid_months — 400', async () => {
+    await payrollTermsController.columnValues(makeReq({
+      query: { column: 'position', paid_months: '2026-11,2026-12', cf: JSON.stringify({ by_days: true }) },
+    } as Partial<AuthenticatedRequest>), makeRes());
+
+    const [sql, params] = pgQuery.mock.calls[0] as unknown as [string, unknown[]];
+    const match = sql.match(/FROM payroll_salary_by_days sbd, unnest\(\$(\d+)::date\[\]\)/);
+    expect(params[Number(match?.[1]) - 1]).toEqual(['2026-11-01', '2026-12-01']);
+    expectPlaceholdersMatch(sql, params);
+
+    pgQuery.mockClear();
+    const res = makeRes();
+    await payrollTermsController.columnValues(makeReq({
+      query: { column: 'position', cf: JSON.stringify({ by_days: true }) },
+    } as Partial<AuthenticatedRequest>), res);
+    expect(res.statusCode).toBe(400);
+    expect(pgQuery).not.toHaveBeenCalled();
+  });
+
   it('суммы упорядочены по числу, поиск по значениям экранируется', async () => {
     await payrollTermsController.columnValues(makeReq({
       query: { column: 'salary', value_q: '4_5' },
@@ -1591,6 +1610,35 @@ describe('payrollTermsController.list: «К выплате» и «Удержан
     expect(sql).toMatch(/employment_status = 'fired'/);
     expect(sql).not.toMatch(/dismissal_date::date/);
     expectPlaceholdersMatch(sql, params);
+  });
+
+  it('«Только расчёты по дням» за месяц — свой параметр месяцев, за весь период — любой период справочника', async () => {
+    await payrollTermsController.list(makeReq({
+      query: { cf: JSON.stringify({ by_days: true }), paid_months: '2026-12' },
+    } as Partial<AuthenticatedRequest>), makeRes());
+    const month = lastListCall();
+    const match = month.sql.match(/FROM payroll_salary_by_days sbd, unnest\(\$(\d+)::date\[\]\)/);
+    expect(match).not.toBeNull();
+    expect(month.params[Number(match?.[1]) - 1]).toEqual(['2026-12-01']);
+    expectPlaceholdersMatch(month.sql, month.params);
+
+    pgQueryOne.mockClear();
+    await payrollTermsController.list(makeReq({
+      query: { cf: JSON.stringify({ by_days: true }), paid_months: 'all' },
+    } as Partial<AuthenticatedRequest>), makeRes());
+    const all = lastListCall();
+    expect(all.sql).toMatch(/EXISTS \(SELECT 1 FROM payroll_salary_by_days sbd WHERE sbd\.employee_id = scoped\.employee_id\)/);
+    expect(all.sql).not.toMatch(/unnest\(\$\d+::date\[\]\) AS m\(start\)/);
+    expectPlaceholdersMatch(all.sql, all.params);
+  });
+
+  it('«Только расчёты по дням» без paid_months («Условия оплаты») — 400 до похода в БД', async () => {
+    const res = makeRes();
+    await payrollTermsController.list(makeReq({
+      query: { cf: JSON.stringify({ by_days: true }) },
+    } as Partial<AuthenticatedRequest>), res);
+    expect(res.statusCode).toBe(400);
+    expect(pgQuery).not.toHaveBeenCalled();
   });
 
   it('неверный paid_months — 400 до похода в БД', async () => {

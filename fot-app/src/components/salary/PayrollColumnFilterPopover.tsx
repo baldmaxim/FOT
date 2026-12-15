@@ -48,6 +48,7 @@ export const PayrollColumnFilterPopover: FC<IPayrollColumnFilterPopoverProps> = 
   const [text, setText] = useState(() => filters.text?.name ?? '');
   const [gph, setGph] = useState(() => filters.contract === 'gph');
   const [fired, setFired] = useState(() => filters.status === 'fired');
+  const [byDays, setByDays] = useState(() => filters.by_days === true);
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebouncedValue(search, 300).trim();
   const dismiss = useOverlayDismiss(onClose);
@@ -91,7 +92,7 @@ export const PayrollColumnFilterPopover: FC<IPayrollColumnFilterPopoverProps> = 
 
   const apply = () => {
     if (valueColumn) onApply(column, selected.length > 0 ? selected : null);
-    else onApply(column, { name: text.trim(), gph, fired: allowFired && fired });
+    else onApply(column, { name: text.trim(), gph, fired: allowFired && fired, byDays: allowFired && byDays });
     onClose();
   };
   const reset = () => {
@@ -177,6 +178,13 @@ export const PayrollColumnFilterPopover: FC<IPayrollColumnFilterPopoverProps> = 
               <label className={styles.option}>
                 <input type="checkbox" checked={fired} onChange={event => setFired(event.target.checked)} />
                 <span className={styles.optionLabel}>Только уволенные</span>
+              </label>
+            )}
+            {/* Люди из «Справочник → Расчёты по дням» за выбранные месяцы. */}
+            {allowFired && (
+              <label className={styles.option}>
+                <input type="checkbox" checked={byDays} onChange={event => setByDays(event.target.checked)} />
+                <span className={styles.optionLabel}>Только расчёты по дням</span>
               </label>
             )}
           </>
