@@ -35,6 +35,7 @@ import { centsToAmount, toCents } from './payroll-summary.attribution.js';
 import { getTermsForPeriod, type IPayrollTerms } from './payroll-terms.service.js';
 import { PAYOUT_LINE_MONTH_SQL } from './payroll-1c-payouts.parser.js';
 import { FSS_SOURCE_LINE_SQL, fssSalaryLinesSql } from './payroll-fss.sql.js';
+import { loadFirstVersions } from './payroll-settlement.store.js';
 
 /** Больше месяцев — расчёт ФОТ не идёт (каждый месяц — отдельный расчёт порции), столбцы ФОТ пусты. */
 export const CALC_COLUMNS_MAX_MONTHS = 12;
@@ -346,6 +347,13 @@ export const getCalcColumns = async (
     timing.liveMs += metrics.liveMs;
     timing.restMs += metrics.restMs;
     timing.buildMs += metrics.buildMs;
+  }
+  // Закреплённый месяц (миграция 416): «Сумма» и её состав — из первой редакции, правки задним числом — «Перерасчётом».
+  for (const month of sorted) {
+    for (const [employeeId, version] of await loadFirstVersions(employeeIds, month)) {
+      const fixed = version.payload.calc as PayrollCalcWithPreliminary | undefined;
+      if (fixed) calcs.get(month)?.set(employeeId, fixed);
+    }
   }
   const asOf = lastDayOfMonth(sorted[sorted.length - 1]);
   const rateStarted = performance.now();

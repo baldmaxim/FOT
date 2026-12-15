@@ -156,7 +156,9 @@ const makeRes = () => {
 describe.skipIf(!PG_URL)('плановая доплата на PostgreSQL', () => {
   beforeAll(async () => {
     await pg.pool!.query(`
-      DROP TABLE IF EXISTS payroll_1c_deduction_journal, payroll_1c_deduction_lines, payroll_1c_deduction_snapshots,
+      DROP TABLE IF EXISTS payroll_recalc_checks, payroll_settlement_positions, payroll_settlement_movements,
+        payroll_calc_versions, payroll_settlement_operations, payroll_settlement_access,
+        payroll_1c_deduction_journal, payroll_1c_deduction_lines, payroll_1c_deduction_snapshots,
         payroll_fss_journal, payroll_fss_payments, payroll_fss_registries, payroll_remainder_approvals,
         payroll_remainder_exports, data_api_keys, payroll_1c_payout_imports, payroll_1c_payout_lines, payroll_1c_payout_documents,
         employee_hr_profiles, employee_assignments, employee_dismissal_events, skud_daily_summary, attendance_adjustments,
@@ -261,6 +263,8 @@ describe.skipIf(!PG_URL)('плановая доплата на PostgreSQL', () =
     await pg.pool!.query(migration('411_payroll_fss_registries.sql'));
     // Удержания 1С (413): «Удержания 1С в ЗП» и «Остаток к выплате» читают снимки.
     await pg.pool!.query(migration('413_payroll_1c_deductions.sql'));
+    // Взаиморасчёты (416): «Сумма» закреплённого месяца и столбцы «Перерасчёт»/«Сальдо» читают регистр (здесь пуст).
+    await pg.pool!.query(migration('416_payroll_settlements.sql'));
     // 402: удалённые доплаты и удержания — колонки deleted_* и created_by_name.
     await applyMigration402((sql, params) => pg.pool!.query(sql, params));
     await applyMigration405((sql, params) => pg.pool!.query(sql, params));

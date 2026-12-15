@@ -38,6 +38,9 @@ vi.mock('../services/payroll/payroll-calc-columns.service.js', async importOrigi
   getCalcColumns: h.getCalcColumns,
 }));
 
+// Взаиморасчёты (416) — регистр пуст.
+vi.mock('../services/payroll/payroll-settlement.read.js', () => ({ getSettlementColumns: vi.fn(async () => new Map()) }));
+
 vi.mock('../services/payroll/payroll-summary.service.js', async importOriginal => ({
   ...await importOriginal<typeof import('../services/payroll/payroll-summary.service.js')>(),
   loadPayrollSummary: h.loadPayrollSummary,
@@ -124,7 +127,9 @@ describe('очередь расчётов «Зарплаты» через HTTP',
     expect(timing).toMatch(/payroll_queue;dur=[\d.]+;desc="normal depth=0"/);
     expect(timing).toMatch(/calc_total;dur=/);
     expect(timing).toMatch(/payroll_calc_columns;dur=/);
-    expect(res.body.data).toEqual({ available: true, rows: [{ employee_id: 1, calc: null }, { employee_id: 2, calc: null }] });
+    expect(res.body.data).toEqual({
+      available: true, rows: [{ employee_id: 1, calc: null, settlement: null }, { employee_id: 2, calc: null, settlement: null }],
+    });
   });
 
   it('«Выплачено» — low; Server-Timing: ожидание и полный маршрут', async () => {

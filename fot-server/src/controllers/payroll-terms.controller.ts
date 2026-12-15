@@ -93,6 +93,7 @@ import {
   type IEmployeeDeductions1c,
 } from '../services/payroll/payroll-1c-deductions.service.js';
 import { recordTermsRecalc } from '../services/payroll/payroll-terms-recalc.service.js';
+import { getSettlementColumns } from '../services/payroll/payroll-settlement.read.js';
 import {
   payrollCalcStaffWhereSql,
   payrollContractorDeptsCte,
@@ -1241,7 +1242,7 @@ const parseEmployeeIdsQuery = (value: unknown): number[] | null => {
  * которого уволен), не в архиве, не подрядчик, отдел в охвате; без повторов, в порядке ids. Общая проверка столбцов ФОТ
  * «Расчётов» и «Выплачено» «Условий оплаты».
  */
-const loadAllowedCalcEmployeeIds = async (
+export const loadAllowedCalcEmployeeIds = async (
   req: AuthenticatedRequest,
   ids: readonly number[],
 ): Promise<{ ids: number[]; contractorRootId: string | null }> => {
@@ -1288,10 +1289,15 @@ const calcColumns = async (req: AuthenticatedRequest, res: Response): Promise<vo
     );
     if (slot.status === 'aborted') return;
     const columns = slot.result;
+    // Взаиморасчёты (миграция 416): «Перерасчёт», «Сальдо на начало», состав «Остатка» — по регистру, без расчёта.
+    const settlements = await getSettlementColumns(allowedIds, months);
     res.setHeader('Server-Timing', [payrollQueueServerTiming('normal', slot), calcColumnsServerTiming(timing)].join(', '));
     res.json({
       success: true,
-      data: { available: true, rows: allowedIds.map(id => ({ employee_id: id, calc: columns.get(id) ?? null })) },
+      data: {
+        available: true,
+        rows: allowedIds.map(id => ({ employee_id: id, calc: columns.get(id) ?? null, settlement: settlements.get(id) ?? null })),
+      },
     });
   } catch (err) {
     if (handleZodError(err, res)) return;

@@ -38,7 +38,7 @@ import type { IStaffMonthTimesheetObject } from '../staff-month-1c.rules.js';
 import { resolveExportModes } from '../timesheet-export-mode.service.js';
 import { loadObjectMeta, timesheetObjectFromMode } from '../timesheet-version-objects-api.js';
 import { gphMonths, payoutLinesSql, sumCalcColumns } from './payroll-calc-columns.service.js';
-import { getPayoutForEmployees, type IPayoutMetrics } from './payroll-calc.service.js';
+import { getPayoutForEmployees, type IPayoutMetrics, type PayrollCalc } from './payroll-calc.service.js';
 import { PAYOUT_LINE_MONTH_SQL } from './payroll-1c-payouts.parser.js';
 import { fssSalaryLinesSql } from './payroll-fss.sql.js';
 import { loadDeductions1c } from './payroll-1c-deductions.service.js';
@@ -58,13 +58,17 @@ import {
   remainderContentHash,
   remainderExportState,
   remainderRow,
+  settlementGate,
   type IRemainderApproval,
+  type IRemainderSettlement,
   type IRemainderPayout,
   type IUnmatchedPayoutLine,
   type RemainderExportState,
   type RemainderReason,
 } from './payroll-remainder-1c.rules.js';
 import { getTermsForPeriod } from './payroll-terms.service.js';
+import { loadMovements, loadPositions, payablePositions } from './payroll-settlement.store.js';
+import { carryAvailable } from './payroll-settlement.rules.js';
 
 /**
  * Организации, по сотрудникам которых 1С может платить остаток (решение пользователя 02.12.2026). СМ пока нет: её база
@@ -187,6 +191,11 @@ export interface IRemainderOptions {
    * not_approved. false — остаток как есть: проверка при нажатии «К выплате», сверка с экраном.
    */
   requireApproval: boolean;
+  /**
+   * true — закрепление и проверка взаиморасчётов (миграция 416): в диагностику — расчёт с «Часами по дням» (как у
+   * листка, суммы те же) и ведомости месяца с ГУИДом и версией.
+   */
+  withCalcs?: boolean;
 }
 
 export interface IRemainderDiagnostics {
@@ -196,6 +205,9 @@ export interface IRemainderDiagnostics {
   /** Удержания 1С, учтённые в остатке. */
   deductions_1c: string;
   payouts: IRemainderPayout[];
+  /** Только с withCalcs: расчёт месяца и ведомости по документам. */
+  calc?: PayrollCalc;
+  documents?: Array<ICountedPayout & { method: string }>;
 }
 
 export interface IRemainderPage {
@@ -314,6 +326,38 @@ const organizationCode = (inn: string | null): string | null => {
 };
 
 /**
+ * Ворота взаиморасчётов снимают остаток строки (ready = false), но выплату 1С не отменяют: остаток, взятый и выплаченный
+ * 1С, остаётся «выплачено» (paid), а не «изменился», если без ворот он 0,00.
+ */
+const settledExportState = (
+  state: RemainderExportState,
+  plain: { ready: boolean; remainder: string | null },
+  consumed: boolean,
+): RemainderExportState => (
+  state === 'changed' && consumed && plain.ready && plain.remainder !== null && toCents(plain.remainder) === 0 ? 'paid' : state
+);
+
+/** Что из регистра взаиморасчётов (миграция 416) меняет «Остаток» месяца — по сотрудникам, у кого есть позиции. */
+const loadRemainderSettlements = async (ids: readonly number[], month: string): Promise<Map<number, IRemainderSettlement>> => {
+  const result = new Map<number, IRemainderSettlement>();
+  const positions = await loadPositions(null, ids);
+  if (positions.size === 0) return result;
+  const movements = await loadMovements(null, [...positions.keys()]);
+  for (const [employeeId, employeePositions] of positions) {
+    const employeeMovements = movements.get(employeeId) ?? [];
+    const payable = payablePositions(employeePositions, employeeMovements, month);
+    const fixed = employeePositions.some(position => position.ref_month === month && position.fixed_at !== null);
+    result.set(employeeId, {
+      fixed,
+      // Зачёт выплат месяца в долги до закрепления — движения своего месяца; у закреплённого свои движения — само закрепление.
+      prior: payable.some(position => position.balance > 0) || (!fixed && employeeMovements.some(movement => movement.ref_month === month)),
+      carry: payable.some(position => carryAvailable(position) > 0),
+    });
+  }
+  return result;
+};
+
+/**
  * Порция «Остатка к выплате». Корень подрядчиков и отдел «Уволенные» — до снимка (настройки; поиск архива может
  * дописать отдел); без корня подрядчиков — 503: иначе подрядчики попали бы в выгрузку.
  */
@@ -343,7 +387,9 @@ export const listPayrollRemainder = async (
     const roster = found.slice(0, limit);
     const ids = roster.map(row => Number(row.id));
 
-    const calcs = await getPayoutForEmployees(ids, month, null, metrics, { fixBrigades: false, strictSources: true });
+    const calcs = await getPayoutForEmployees(ids, month, null, metrics, {
+      fixBrigades: false, strictSources: true, ...(options.withCalcs === true ? { withHoursByDay: true } : {}),
+    });
     const terms = await getTermsForPeriod(ids, monthStart, monthEnd);
     const payoutRows = ids.length === 0 ? [] : await query<IPayoutRow>(PAYOUTS_SQL, [ids, [monthStart]]);
     const fssRows = ids.length === 0 ? [] : await query<IFssRow>(FSS_SQL, [ids, [monthStart]]);
@@ -361,6 +407,8 @@ export const listPayrollRemainder = async (
         approvals.set(Number(row.employee_id), { net: row.net, paid: row.paid, fss: row.fss, deductions_1c: row.deductions_1c });
       }
     }
+    // Взаиморасчёты (416): закрепление и проверка считают остаток как есть, 1С и «К выплате» — через ворота этапа 1.
+    const settlements = options.withCalcs === true ? new Map<number, IRemainderSettlement>() : await loadRemainderSettlements(ids, month);
     const lastExports = new Map<number, IExportRow>();
     if (ids.length > 0) {
       for (const row of await query<IExportRow>(LAST_EXPORTS_SQL, [monthStart, ids])) lastExports.set(Number(row.employee_id), row);
@@ -414,9 +462,23 @@ export const listPayrollRemainder = async (
         deductions1c: deduction?.counted ?? undefined,
         deductionIssues: deduction?.issues ?? [],
       });
-      const result = options.requireApproval ? approvalGate(computed, approvals.get(employeeId) ?? null) : computed;
+      const gated = settlementGate(computed, settlements.get(employeeId) ?? null);
+      const result = options.requireApproval ? approvalGate(gated, approvals.get(employeeId) ?? null) : gated;
+      // Состояние выплаты 1С — без ворот взаиморасчётов: выплаченный остаток закреплённого месяца — «выплачено».
+      const plain = options.requireApproval ? approvalGate(computed, approvals.get(employeeId) ?? null) : computed;
       diagnostics.set(employeeId, {
         net: result.net, paid: result.paid, fss: result.fss, deductions_1c: result.deductions_1c, payouts: byDocument,
+        ...(options.withCalcs === true ? {
+          calc,
+          documents: payouts.map(payout => ({
+            doc_guid: payout.doc_guid,
+            doc_version: payout.doc_version === null ? null : Number(payout.doc_version),
+            doc_number: payout.doc_number,
+            doc_date: payout.doc_date,
+            amount: payout.amount,
+            method: payout.method,
+          })),
+        } : {}),
       });
       const counted = payouts.filter(payout => Number(payout.amount) !== 0);
       const contentHash = remainderContentHash({
@@ -436,8 +498,9 @@ export const listPayrollRemainder = async (
         reasons: result.reasons,
         remainder: result.remainder,
         content_hash: contentHash,
-        export_state: remainderExportState(
-          result, contentHash, lastExport && { contentHash: lastExport.content_hash }, consumed,
+        export_state: settledExportState(
+          remainderExportState(result, contentHash, lastExport && { contentHash: lastExport.content_hash }, consumed),
+          plain, consumed,
         ),
         last_export: lastExport && {
           doc_guid: lastExport.doc_guid,

@@ -11,7 +11,7 @@ export type PayrollTableColumn =
   | 'deductions' | 'calc_remainder'
   | 'calc_rate' | 'calc_timesheet' | 'calc_timesheet_base' | 'calc_overtime' | 'calc_travel' | 'calc_vacation'
   | 'calc_sick' | 'calc_housing' | 'paid_recalc' | 'calc_supplements' | 'calc_deductions' | 'calc_net' | 'card_payouts'
-  | 'fss_payments' | 'fss_salary' | 'deductions_1c';
+  | 'fss_payments' | 'fss_salary' | 'deductions_1c' | 'calc_recalc' | 'calc_opening';
 
 /** Столбцы условий с сортировкой и фильтром; суммы «Выплачено» и «Расчётов» их не имеют. */
 const SORTABLE_COLUMNS: ReadonlySet<PayrollTableColumn> = new Set<PayrollTableColumn>([
@@ -42,13 +42,16 @@ export const PAYROLL_TERMS_TABLE_COLUMNS: PayrollTableColumns = [
 
 /**
  * «Расчёты»: вместо условий и «Выплачено» — сначала «Сумма» ФОТ, остаток и выплаты 1С (решение 02.11.2026, порядок —
- * 03.11.2026), затем удержания 1С и состав зарплаты (payrollCalcColumns.ts). Основное и переработка — под «+» у
+ * 03.11.2026), затем удержания 1С и состав зарплаты (payrollCalcColumns.ts). «Перерасчёт» и «Сальдо на начало» (миграция
+ * 416) — между «Суммой» и «Остатком», видны всегда (решение 15.12.2026). Основное и переработка — под «+» у
  * «Начислено по табелю» (решение 17.11.2026), проезд и проживание — под «+» у «Доплат» (payrollSubColumns.ts, решение
  * 30.10.2026), в шестерёнке их нет.
  */
 export const PAYROLL_CALC_TABLE_COLUMNS: PayrollTableColumns = [
   ...COMMON_COLUMNS,
   { key: 'calc_net', label: 'Сумма' },
+  { key: 'calc_recalc', label: 'Перерасчёт' },
+  { key: 'calc_opening', label: 'Сальдо на начало' },
   { key: 'calc_remainder', label: 'Остаток к выплате' },
   { key: 'card_payouts', label: 'Выплаты на карту (1С)' },
   { key: 'deductions', label: 'Удержания (1С)' },

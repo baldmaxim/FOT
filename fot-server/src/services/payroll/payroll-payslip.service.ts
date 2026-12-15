@@ -30,6 +30,7 @@ import {
   type IPayrollCalcPreliminary,
   type PayrollCalcWithPreliminary,
 } from './payroll-calc.service.js';
+import { loadFirstVersions } from './payroll-settlement.store.js';
 import { attributeMonths, loadMonthBreakdown, monthPairKey } from './payroll-month-attribution.service.js';
 import {
   groupPayslipSchedules,
@@ -216,12 +217,15 @@ export const getPayslipInfo = async (
   options: IPayslipOptions = {},
 ): Promise<IPayrollPayslipInfo> => {
   const payouts = options.preliminary ? getPreliminaryPayoutForEmployees : getPayoutForEmployees;
-  const [calcs, schedules] = await Promise.all([
+  const [calcs, schedules, fixed] = await Promise.all([
     // withHoursByDay — «Часы по дням» и норма по дням к расшифровке оклада по часам; суммы те же.
     payouts([employeeId], month, req, undefined, { withHoursByDay: true }),
     loadPayslipSchedules(employeeId, month),
+    loadFirstVersions([employeeId], month),
   ]);
-  const calc: PayrollCalcWithPreliminary = calcs.get(employeeId) ?? { state: 'not_closed', reason: 'no_period' };
+  // Закреплённый месяц (миграция 416): листок — из первой редакции, как «Сумма» на «Расчётах»; правки — «Перерасчётом».
+  const fixedCalc = fixed.get(employeeId)?.payload.calc as PayrollCalcWithPreliminary | undefined;
+  const calc: PayrollCalcWithPreliminary = fixedCalc ?? calcs.get(employeeId) ?? { state: 'not_closed', reason: 'no_period' };
   if (calc.state !== 'not_closed') return calcPayslip(month, calc, schedules);
 
   // snapshot — сотрудник берётся при любом статусе: уволенный в месяце увольнения тоже со своими днями

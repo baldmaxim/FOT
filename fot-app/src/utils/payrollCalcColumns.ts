@@ -18,6 +18,7 @@ import type {
 } from '../services/payrollService';
 import { accrualPeriodCrossesYear, formatAccrualMonthLabel } from './payrollAccruals';
 import type { PayrollTableColumn } from './payrollColumns';
+import { applySettlementToRemainder, isRemainderFixed } from './payrollSettlement';
 
 /**
  * Столбцы по расчёту ФОТ, суммы которых складываются по месяцам. «Основное» (calc_timesheet_base) — оклад по дням или
@@ -75,7 +76,12 @@ export const PAYROLL_CALC_HEADER_TITLES: Partial<Record<PayrollTableColumn, stri
   calc_deductions: 'Расчёт ФОТ: удержания «Справочника»',
   calc_remainder: 'Сколько осталось доплатить: «Сумма» минус «Выплаты на карту», «ФСС в ЗП» и «Удержания 1С в ЗП». '
     + 'Выплат нет — вся '
-    + '«Сумма»; минус — выплачено больше расчёта',
+    + '«Сумма»; минус — выплачено больше расчёта. При одном месяце — плюс долги прошлых месяцев, назначенные на этот '
+    + 'месяц, и минус перенесённой переплаты (не ниже 0). Закреплённый месяц — остаток при закреплении, в «Итого» не входит',
+  calc_recalc: 'Перерасчёты закреплённых месяцев, проведённые в выбранных месяцах: новая «Сумма» минус прежняя. '
+    + '«Ожидает» — найдено, не проведено (окно «Перерасчёты»). Перерасчёт из 1С — отдельный столбец',
+  calc_opening: 'Только при одном месяце: долг перед сотрудником (+) и переплата (−) по закреплённым месяцам на 1-е число. '
+    + 'Переплата сама не удерживается',
   calc_net: 'Автоматический расчёт ФОТ, без НДФЛ — как «Сумма» в «Табель → Зарплата»: начислено по табелю '
     + '+ отпускные и больничные (1С) + доплаты − удержания (ФОТ). У ГПХ — выплаты на карту (1С) за месяц, '
     + 'выплат нет — расчёт ФОТ',
@@ -216,19 +222,28 @@ export const cardPayoutsTotal = (lines: readonly ICardPayoutLine[]): string | nu
 };
 
 /**
- * «Остаток к выплате»: «Сумма» минус все ведомости выплаты тех же месяцев, «ФСС в ЗП» (строки реестров ФСС с
- * галочкой) и учтённые удержания 1С (миграция 413), в копейках, NUMERIC строкой — как остаток для 1С. Выплат нет — вся «Сумма»; итог ФОТ неизвестен — null.
+ * «Свой» остаток месяца в копейках: «Сумма» минус все ведомости выплаты тех же месяцев, «ФСС в ЗП» (строки реестров ФСС с
+ * галочкой) и учтённые удержания 1С (миграция 413). Выплат нет — вся «Сумма»; итог ФОТ неизвестен — null.
  * cardPayoutsTotal здесь не годится: при одном виде выплаты он null.
  */
-export const calcRemainderAmount = (row: IPayrollTermsRow): string | null => {
+export const calcOwnRemainderCents = (row: IPayrollTermsRow): number | null => {
   const net = row.calc?.net;
   if (!present(net)) return null;
   const paid = sumAmounts(cardPayoutLines(row.card_payouts_by_method).map(line => line.amount)) ?? '0.00';
   const fss = row.fss_salary ?? '0.00';
   const withheld = row.deductions_1c ?? '0.00';
-  const cents = Math.round(Number(net) * 100) - Math.round(Number(paid) * 100) - Math.round(Number(fss) * 100)
+  return Math.round(Number(net) * 100) - Math.round(Number(paid) * 100) - Math.round(Number(fss) * 100)
     - Math.round(Number(withheld) * 100);
-  return (cents / 100).toFixed(2);
+};
+
+/**
+ * «Остаток к выплате», NUMERIC строкой: «свой» месяц с долгами прошлых месяцев и перенесённым минусом (миграция 416,
+ * payrollSettlement.ts); закреплённый месяц — остаток на момент закрепления. Итог ФОТ неизвестен — null.
+ */
+export const calcRemainderAmount = (row: IPayrollTermsRow): string | null => {
+  if (isRemainderFixed(row)) return row.settlement?.month?.fixed?.remainder ?? null;
+  const own = calcOwnRemainderCents(row);
+  return own === null ? null : applySettlementToRemainder(row, own);
 };
 
 /** Сумма столбца ФОТ строки, NUMERIC строкой; нет — null. «Начислено по табелю» и «Доплаты» — сумма группы. */
@@ -281,7 +296,7 @@ const hasColumnData = (row: IPayrollTermsRow, column: PayrollTableColumn): boole
 
 /** Столбцы по расчёту ФОТ — считаются отдельным запросом после строк. */
 const CALC_COLUMNS: ReadonlySet<PayrollTableColumn> = new Set<PayrollTableColumn>([
-  'calc_remainder', 'calc_rate', 'calc_timesheet', 'calc_timesheet_base', 'calc_overtime', 'calc_travel', 'calc_vacation',
+  'calc_recalc', 'calc_opening', 'calc_remainder', 'calc_rate', 'calc_timesheet', 'calc_timesheet_base', 'calc_overtime', 'calc_travel', 'calc_vacation',
   'calc_sick', 'calc_housing', 'calc_supplements', 'calc_deductions', 'calc_net',
 ]);
 

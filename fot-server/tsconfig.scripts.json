@@ -12,6 +12,7 @@
     "sourceMap": false
   },
   "include": [
+    "scripts/settlement-backfill-348.ts",
     "scripts/inventory-contractor-cards.ts",
     "scripts/block-contractor-old-cards.ts",
     "scripts/usage-contractor-old-cards.ts",

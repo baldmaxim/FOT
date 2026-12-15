@@ -88,6 +88,8 @@ interface IPayrollCalcDetails extends IPayrollCalcResult {
   terms: IPayrollTerms[];
   /** Итог того же месяца по прежним условиям (блок «Пересчёт»); только если их передали. */
   previous_net?: string | null;
+  /** Весь расчёт по прежним условиям — только с withPreviousCalc. */
+  previous_calc?: IPayrollCalcResult;
   /**
    * Норма по дням и квота (368) — к «Часам по дням» листка: только с withHoursByDay и окладом по часам (есть часть
    * salary_hours); у закрытого месяца — снимок при закрытии, у живого — по графикам на сейчас.
@@ -435,6 +437,11 @@ export interface IPayoutOptions {
    * у сотрудника из карты его основы месяца берутся из неё, у остальных — сохранённые. Экраны флаг не передают.
    */
   basisSources?: ReadonlyMap<number, readonly IMonthBasisSource[]>;
+  /**
+   * true — к previous_net и весь расчёт по прежним условиям (previous_calc, с «Часами по дням», если они заказаны):
+   * только перенос записей «Пересчёта» (348) во взаиморасчёты (416) — «было» как редакция месяца. Суммы те же.
+   */
+  withPreviousCalc?: boolean;
 }
 
 /**
@@ -648,6 +655,10 @@ const computePayouts = async (
     const calcResult = buildPayrollCalc(calcFacts);
     const salaryHours = calcResult.lines.some(line => line.parts?.some(part => part.kind === 'salary_hours'));
     const previousTerms = options.previousTerms?.get(employeeId);
+    // «Было» по прежним условиям на тех же фактах; «Часы по дням» — только если нужен весь расчёт (перенос 348).
+    const previousCalc = previousTerms
+      ? buildPayrollCalc({ ...calcFacts, terms: previousTerms, ...(options.withPreviousCalc ? {} : { hoursByDay: undefined }) })
+      : null;
     const details: IPayrollCalcDetails = {
       norm_days: basis.normDays,
       period_from: period.from,
@@ -657,7 +668,7 @@ const computePayouts = async (
       rate_allowances: rateAllowances,
       terms,
       ...calcResult,
-      ...(previousTerms ? { previous_net: buildPayrollCalc({ ...calcFacts, terms: previousTerms, hoursByDay: undefined }).net } : {}),
+      ...(previousCalc ? { previous_net: previousCalc.net, ...(options.withPreviousCalc ? { previous_calc: previousCalc } : {}) } : {}),
       ...(options.withHoursByDay && salaryHours ? { norm_plan: basis.normPlan ?? null } : {}),
       ...(options.withDayDates ? {
         day_dates: {
@@ -699,7 +710,7 @@ export const getPayoutForEmployees = async (
   month: string,
   req: AuthenticatedRequest | null,
   metrics?: IPayoutMetrics,
-  options?: Pick<IPayoutOptions, 'fixBrigades' | 'withHoursByDay' | 'strictSources'>,
+  options?: Pick<IPayoutOptions, 'fixBrigades' | 'withHoursByDay' | 'strictSources' | 'previousTerms' | 'withPreviousCalc'>,
 ): Promise<Map<number, PayrollCalc>> => {
   const result = new Map<number, PayrollCalc>();
   for (const [employeeId, calc] of await computePayouts(employeeIds, month, req, metrics, false, options)) {

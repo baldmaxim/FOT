@@ -9,6 +9,7 @@ import { formatCalcRate, isCalcColumn } from './payrollCalcColumns';
 import { payrollColumnAmount } from './payrollCalcTotals';
 import { PAYROLL_CALC_TABLE_COLUMNS, type PayrollTableColumn } from './payrollColumns';
 import { formatPaidAmount } from './payrollPaid';
+import { openingFilterValues, recalcFilterValues } from './payrollSettlement';
 import {
   applyTableView,
   columnFilterOptions,
@@ -21,7 +22,14 @@ import {
 const AMOUNT_VIEW_KEYS: ReadonlySet<PayrollTableColumn> = new Set<PayrollTableColumn>([
   'calc_net', 'calc_remainder', 'card_payouts', 'deductions', 'calc_rate', 'calc_timesheet', 'calc_vacation',
   'calc_sick', 'fss_payments', 'fss_salary', 'deductions_1c', 'paid_recalc', 'calc_supplements', 'calc_deductions',
+  'calc_recalc', 'calc_opening',
 ]);
+
+/** Фильтр «Перерасчёта» и «Сальдо» — по наличию («есть / ожидает / нет», «долг / переплата / нет»), а не по сумме. */
+const FILTER_VALUES: Partial<Record<PayrollTableColumn, (row: IPayrollTermsRow) => string[]>> = {
+  calc_recalc: row => recalcFilterValues(row.settlement),
+  calc_opening: row => openingFilterValues(row.settlement),
+};
 
 export const isPayrollAmountViewColumn = (key: string): key is PayrollTableColumn => (
   AMOUNT_VIEW_KEYS.has(key as PayrollTableColumn)
@@ -63,6 +71,7 @@ export const PAYROLL_AMOUNT_VIEW_COLUMNS: ReadonlyArray<ITableColumn<IPayrollTer
     type: 'money' as const,
     text: row => cellText(row, column.key),
     sortValue: row => sortValue(row, column.key),
+    ...(FILTER_VALUES[column.key] ? { filterValues: FILTER_VALUES[column.key] } : {}),
   }));
 
 export const EMPTY_PAYROLL_AMOUNT_VIEW: ITableView = { sort: '', dir: 'asc', filters: {} };

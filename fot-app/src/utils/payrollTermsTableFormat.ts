@@ -33,6 +33,8 @@ const COL_CLASS: Record<PayrollTableColumn, string> = {
   calc_supplements: 'colCalcGroup',
   calc_deductions: 'colCalcGroup',
   calc_net: 'colCalcSum',
+  calc_recalc: 'colCalcSum',
+  calc_opening: 'colCalcSum',
   card_payouts: 'colCardPayouts',
 };
 

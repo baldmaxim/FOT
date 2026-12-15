@@ -228,6 +228,7 @@
 .calcMuted { color: var(--text-secondary); }
 .calcTotal { font-weight: 600; }
 .calcSub { display: block; color: var(--text-secondary); font-size: 11px; }
+.calcPending { font-style: italic; }
 
 /* «К выплате»: галочка в «№» — вся ячейка тап-зона (44px), клик не открывает карточку строки. */
 .selectCheck {

@@ -14,6 +14,7 @@ import { usePayrollCardExport } from '../../hooks/usePayrollCardExport';
 import { usePayrollCalc } from '../../hooks/usePayrollCalc';
 import { usePayrollPaid } from '../../hooks/usePayrollPaid';
 import { usePayrollTermsForm } from '../../hooks/usePayrollTermsForm';
+import { useSettlementCapability } from '../../hooks/usePayrollSettlements';
 import { moscowCurrentMonth, shiftMonth } from '../../utils/moscowDate';
 import { payrollMonthOptions } from '../../utils/payrollAccruals';
 import { travelAllowance } from '../../utils/payrollRates';
@@ -28,12 +29,14 @@ import { PaidHistoryPanel } from './PaidHistoryPanel';
 import { SalaryHistorySection } from './SalaryHistorySection';
 import { StaffDeductionsList } from './StaffDeductionsList';
 import { PlannedSupplementsList } from './PlannedSupplementsList';
+import { EmployeeSettlementsPanel } from './EmployeeSettlementsPanel';
 import modal from './PayrollModal.module.css';
 import styles from './EmployeePayrollDetails.module.css';
 
 const CARD_TABS: ReadonlyArray<{ key: PayrollCardTab; label: string }> = [
   { key: 'terms', label: 'Условия' },
   { key: 'history', label: 'Зарплата' },
+  { key: 'settlements', label: 'Взаиморасчёты' },
 ];
 
 interface IEmployeePayrollDetailsProps {
@@ -128,6 +131,10 @@ export const EmployeePayrollDetails: FC<IEmployeePayrollDetailsProps> = ({
   const [tab, setTab] = useState<PayrollCardTab>(initialView?.tab ?? 'terms');
   // История монтируется при первом открытии вкладки и дальше остаётся: выбранный месяц и прокрутка целы.
   const [historyMounted, setHistoryMounted] = useState(initialView?.tab === 'history');
+  // «Взаиморасчёты» (миграция 416) — тем, кто видит журнал ведомостей 1С; грузится при первом открытии.
+  const settlementsVisible = useSettlementCapability().data?.can_view === true;
+  const cardTabs = settlementsVisible ? CARD_TABS : CARD_TABS.filter(item => item.key !== 'settlements');
+  const [settlementsMounted, setSettlementsMounted] = useState(initialView?.tab === 'settlements');
   const tabRefs = useRef<Partial<Record<PayrollCardTab, HTMLButtonElement | null>>>({});
   const { exporting, exportCard } = usePayrollCardExport(row, defaultDate, currentMonth);
   const tabId = (key: PayrollCardTab) => `${tabsId}-tab-${key}`;
@@ -136,12 +143,13 @@ export const EmployeePayrollDetails: FC<IEmployeePayrollDetailsProps> = ({
   const selectTab = useCallback((key: PayrollCardTab) => {
     setTab(key);
     if (key === 'history') setHistoryMounted(true);
+    if (key === 'settlements') setSettlementsMounted(true);
   }, []);
 
   // Вкладки — один стоп Tab: между ними стрелки, Home и End (выбор сразу, как по клику).
   const handleTabsKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const index = CARD_TABS.findIndex(item => item.key === tab);
-    const last = CARD_TABS.length - 1;
+    const index = cardTabs.findIndex(item => item.key === tab);
+    const last = cardTabs.length - 1;
     const moves: Partial<Record<string, number>> = {
       ArrowRight: index === last ? 0 : index + 1,
       ArrowLeft: index === 0 ? last : index - 1,
@@ -151,7 +159,7 @@ export const EmployeePayrollDetails: FC<IEmployeePayrollDetailsProps> = ({
     const next = moves[event.key];
     if (next === undefined) return;
     event.preventDefault();
-    const key = CARD_TABS[next].key;
+    const key = cardTabs[next].key;
     selectTab(key);
     tabRefs.current[key]?.focus();
   };
@@ -282,7 +290,7 @@ export const EmployeePayrollDetails: FC<IEmployeePayrollDetailsProps> = ({
 
       {/* Кнопки вкладок — type="button": карточка целиком форма, клик не должен её отправлять. */}
       <div className={styles.tabs} role="tablist" aria-label="Разделы карточки" onKeyDown={handleTabsKeyDown}>
-        {CARD_TABS.map(item => {
+        {cardTabs.map(item => {
           const selected = item.key === tab;
           return (
             <button
@@ -353,6 +361,18 @@ export const EmployeePayrollDetails: FC<IEmployeePayrollDetailsProps> = ({
           <PaidHistoryPanel employeeId={row.employee_id} toMonth={currentMonth} />
         )}
       </div>
+
+      {settlementsVisible && (
+        <div
+          className={styles.historyPanel}
+          role="tabpanel"
+          id={panelId('settlements')}
+          aria-labelledby={tabId('settlements')}
+          hidden={tab !== 'settlements'}
+        >
+          {settlementsMounted && <EmployeeSettlementsPanel employeeId={row.employee_id} />}
+        </div>
+      )}
 
       {/* В «Подробно» вносить нечего — кнопок нет: к списку — переключателем экранов. На истории — тоже нет. */}
       {editable && tab === 'terms' && (

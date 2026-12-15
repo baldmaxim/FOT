@@ -19,6 +19,9 @@ vi.mock('../schedule.service.js', () => ({ ...schedules, isWorkingDay: vi.fn(() 
 const live = vi.hoisted(() => ({ fetchTimesheetDataForEmployees: vi.fn() }));
 vi.mock('../timesheet-export.service.js', () => live);
 
+const settlementStore = vi.hoisted(() => ({ loadFirstVersions: vi.fn() }));
+vi.mock('./payroll-settlement.store.js', () => settlementStore);
+
 import type { AuthenticatedRequest } from '../../types/index.js';
 import { getPayslipInfo, groupPayslipSchedules } from './payroll-payslip.service.js';
 
@@ -51,6 +54,7 @@ const counted = {
 describe('getPayslipInfo — состояния расчёта', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    settlementStore.loadFirstVersions.mockResolvedValue(new Map());
     schedules.resolveSchedulesForPeriod.mockResolvedValue(new Map([[42, new Map(
       septemberDates.map(date => [date, day('5-2', '5+2 (Линия С/О)')]),
     )]]));
@@ -71,6 +75,20 @@ describe('getPayslipInfo — состояния расчёта', () => {
     expect(info.rate_allowances).toEqual(counted.rate_allowances);
     expect(info.schedules).toEqual([{ name: '5+2 (Линия С/О)', from: '2026-09-01', to: '2026-09-30' }]);
     expect(schedules.resolveSchedulesForPeriod).toHaveBeenCalledWith([{ id: 42 }], '2026-09-01', '2026-09-30');
+  });
+
+  it('закреплённый месяц (416) — листок из первой редакции, живой расчёт не берётся', async () => {
+    calcService.getPayoutForEmployees.mockResolvedValue(new Map([[42, {
+      state: 'closed', quality: 'materialized', basis_ids: [1], version_ids: [3], ...counted, net: '160000.00',
+    }]]));
+    settlementStore.loadFirstVersions.mockResolvedValue(new Map([[42, { payload: { calc: {
+      state: 'closed', quality: 'materialized', basis_ids: [1], version_ids: [2], ...counted,
+    } } }]]));
+
+    const info = await getPayslipInfo(42, '2026-09', req);
+
+    expect(settlementStore.loadFirstVersions).toHaveBeenCalledWith([42], '2026-09');
+    expect(info.calc).toMatchObject({ state: 'closed', net: '152730.00' });
   });
 
   it('preliminary — незакрытый месяц предварительно по живому табелю, листок из той же основы', async () => {

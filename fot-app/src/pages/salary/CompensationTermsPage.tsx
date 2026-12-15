@@ -50,6 +50,7 @@ import { PayrollColumnFilterPopover } from '../../components/salary/PayrollColum
 import { PayrollColumnsMenu } from '../../components/salary/PayrollColumnsMenu';
 import { PayrollObjectFilterField } from '../../components/salary/PayrollObjectFilterField';
 import { PayrollRemainderApprovalBar, PayrollRemainderApprovalToggle } from '../../components/salary/PayrollRemainderApprovalBar';
+import { PayrollRecalcsButton } from '../../components/salary/PayrollRecalcsModal';
 import { PayrollTermsTable } from '../../components/salary/PayrollTermsTable';
 import { DepartmentTreeSelect } from '../../components/staff/DepartmentTreeSelect';
 import styles from './CompensationTermsPage.module.css';
@@ -373,6 +374,7 @@ export const CompensationTermsPage: FC<ICompensationTermsPageProps> = ({
         <div className={styles.actions}>
           {actionsExtra}
           {approval.canEdit && <PayrollRemainderApprovalToggle approval={approval} className={styles.exportButton} />}
+          {isCalcScreen && <PayrollRecalcsButton className={styles.exportButton} />}
           {isCalcScreen && (
             <button
               type="button"

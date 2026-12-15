@@ -312,6 +312,16 @@ export const AUDIT_ACTIONS = {
   PAYROLL_FSS_EDITED: 'PAYROLL_FSS_EDITED',
   // «К выплате» на «Расчётах» (миграция 391): месяц, отмеченные сотрудники и суммы; снятие — месяц и сотрудники.
   PAYROLL_REMAINDER_APPROVED: 'PAYROLL_REMAINDER_APPROVED',
+  // Взаиморасчёты (миграция 416): закрепление месяца, перерасчёт (проведён / учтён в 1С / не учитывать), зачёт выплаты,
+  // месяц выплаты долга, перенос минуса, отмена действия — сотрудник, месяц, суммы, операция.
+  PAYROLL_MONTH_FIXED: 'PAYROLL_MONTH_FIXED',
+  PAYROLL_RECALC_POSTED: 'PAYROLL_RECALC_POSTED',
+  PAYROLL_RECALC_ACKNOWLEDGED: 'PAYROLL_RECALC_ACKNOWLEDGED',
+  PAYROLL_RECALC_DISMISSED: 'PAYROLL_RECALC_DISMISSED',
+  PAYROLL_PAYOUT_ALLOCATED: 'PAYROLL_PAYOUT_ALLOCATED',
+  PAYROLL_POSITION_REASSIGNED: 'PAYROLL_POSITION_REASSIGNED',
+  PAYROLL_CARRY_CHANGED: 'PAYROLL_CARRY_CHANGED',
+  PAYROLL_SETTLEMENT_REVERSED: 'PAYROLL_SETTLEMENT_REVERSED',
   PAYROLL_REMAINDER_APPROVAL_REVOKED: 'PAYROLL_REMAINDER_APPROVAL_REVOKED',
   // Виды удержаний сотрудника (миграция 300): добавленные и снятые.
   PAYROLL_EMPLOYEE_DEDUCTIONS_SAVED: 'PAYROLL_EMPLOYEE_DEDUCTIONS_SAVED',

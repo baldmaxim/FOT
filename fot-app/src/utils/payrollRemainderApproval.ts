@@ -7,6 +7,7 @@ import type {
 import { calcRemainderAmount } from './payrollCalcColumns';
 import { formatPaidAmount } from './payrollPaid';
 import { deductions1cIssuesText } from './payrollDeductions1c';
+import { isRemainderFixed, settlementBlockedText } from './payrollSettlement';
 
 /**
  * «К выплате» на «Расчётах» (миграция 391): пометки под «Остатком к выплате», что уйдёт при отправке, причины отказа
@@ -32,7 +33,7 @@ const deductionCents = (amount: string | null | undefined): number => cents(amou
  * 1С его не получит, сервер такую отправку отклонит. Совпадение только по ФИО видит сервер — оно придёт отказом.
  */
 export const remainderBlockedText = (row: IPayrollTermsRow): string | null => {
-  const issues = deductions1cIssuesText(row.deductions_1c_info);
+  const issues = [deductions1cIssuesText(row.deductions_1c_info), settlementBlockedText(row)].filter(Boolean).join('; ');
   return issues ? `не отдаётся: ${issues}` : null;
 };
 
@@ -45,7 +46,7 @@ export const remainderApprovalMark = (
   row: IPayrollTermsRow,
   approval: IRemainderApproval | undefined,
 ): RemainderApprovalMark | null => {
-  if (!approval || row.calc_status || remainderBlockedText(row)) return null;
+  if (!approval || row.calc_status || remainderBlockedText(row) || isRemainderFixed(row)) return null;
   const remainder = calcRemainderAmount(row);
   const net = row.calc?.net;
   if (remainder === null || net === null || net === undefined || cents(remainder) <= 0) return null;
@@ -122,7 +123,7 @@ export const summarizeApprovalSelection = (
     if (!selected.has(row.employee_id)) continue;
     const approval = approvals.get(row.employee_id);
     if (approval) approvedIds.push(row.employee_id);
-    const remainder = row.calc_status || remainderBlockedText(row) ? null : calcRemainderAmount(row);
+    const remainder = row.calc_status || remainderBlockedText(row) || isRemainderFixed(row) ? null : calcRemainderAmount(row);
     if (remainder === null || cents(remainder) <= 0) {
       skipped += 1;
       continue;
@@ -162,6 +163,9 @@ export const REMAINDER_REASON_LABELS: Record<string, string> = {
   organization_changed: 'в месяце работал и в СУ-10, и в СМ',
   organization_unknown: 'организация не определена',
   organization_not_connected: 'СМ пока не подключена к выплате',
+  period_fixed: 'месяц закреплён — остаток перенесён в следующий месяц',
+  prior_positions: 'есть долги прошлых месяцев — 1С получит их позже',
+  carry_pending: 'перенос минуса прошлого месяца — 1С получит позже',
   deductions_pending: 'нет удержаний 1С за месяц',
   unmatched_deduction: 'есть похожая строка удержаний 1С без сотрудника или другой организации',
   deduction_unknown_source: 'удержание 1С документом «прочее»',

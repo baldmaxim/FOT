@@ -2793,8 +2793,8 @@ components:
                    brigade_no_hours, brigade_error, unknown_amount, no_days, vacation_pay, sick_pay, educational_pay,
                    absence_payout_mismatch, dismissal_payout_pending, to_pay_pending, unmatched_payout,
                    payout_id_conflict, organization_changed, organization_unknown, organization_not_connected,
-                   deductions_pending, unmatched_deduction, deduction_unknown_source, deduction_duplicate, gph,
-                   not_approved]
+                   deductions_pending, unmatched_deduction, deduction_unknown_source, deduction_duplicate,
+                   period_fixed, prior_positions, carry_pending, gph, not_approved]
         remainder:
           type: [string, 'null']
           description: Остаток к выплате с копейками (`20000.00`, может быть `0.00` и с минусом); null — не готово.

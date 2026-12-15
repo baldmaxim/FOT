@@ -10,6 +10,8 @@ const termsService = vi.hoisted(() => ({ getTermsForPeriod: vi.fn() }));
 vi.mock('./payroll-terms.service.js', () => termsService);
 const pg = vi.hoisted(() => ({ query: vi.fn() }));
 vi.mock('../../config/postgres.js', () => pg);
+const settlementStore = vi.hoisted(() => ({ loadFirstVersions: vi.fn() }));
+vi.mock('./payroll-settlement.store.js', () => settlementStore);
 
 import { performance } from 'node:perf_hooks';
 
@@ -367,6 +369,7 @@ describe('pickRateAsOf', () => {
 describe('getCalcColumns', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    settlementStore.loadFirstVersions.mockResolvedValue(new Map());
     termsService.getTermsForPeriod.mockResolvedValue(new Map([[7, [terms({ monthly_salary: '250000.00' as unknown as number })]]]));
   });
 
@@ -416,6 +419,21 @@ describe('getCalcColumns', () => {
     expect(pg.query).not.toHaveBeenCalled();
   });
 
+  it('закреплённый месяц (416): «Сумма» и состав — из первой редакции, живой расчёт месяца не берётся', async () => {
+    calcService.getPayoutForEmployees.mockImplementation(async () => new Map<number, PayrollCalc>([
+      [7, closed({ net: '195059.00', lines: [{ code: 'contract', amount: '195059.00' }] })],
+    ]));
+    settlementStore.loadFirstVersions.mockImplementation(async (_ids: number[], month: string) => (month === '2026-11'
+      ? new Map([[7, { payload: { calc: closed({ net: '160000.00', lines: [{ code: 'contract', amount: '160000.00' }] }) } }]])
+      : new Map()));
+
+    const result = await getCalcColumns([7], ['2026-11', '2026-12'], req);
+
+    expect(settlementStore.loadFirstVersions.mock.calls.map(call => call[1])).toEqual(['2026-11', '2026-12']);
+    // Ноябрь — 160 000 из редакции, декабрь — живой 195 059.
+    expect(result.get(7)).toMatchObject({ net: '355059.00', timesheet: '355059.00' });
+  });
+
   it('preliminary — предварительный расчёт; без него — закрытый, как раньше', async () => {
     calcService.getPayoutForEmployees.mockResolvedValue(new Map());
     calcService.getPreliminaryPayoutForEmployees.mockResolvedValue(new Map());
@@ -441,6 +459,7 @@ describe('getCalcColumns', () => {
 describe('замер расчёта столбцов', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    settlementStore.loadFirstVersions.mockResolvedValue(new Map());
     termsService.getTermsForPeriod.mockResolvedValue(new Map());
   });
 

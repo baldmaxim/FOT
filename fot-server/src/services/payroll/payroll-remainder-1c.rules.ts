@@ -39,6 +39,7 @@ export const REMAINDER_REASONS = [
   'absence_payout_mismatch', 'dismissal_payout_pending', 'to_pay_pending',
   'unmatched_payout', 'payout_id_conflict', 'organization_changed', 'organization_unknown', 'organization_not_connected',
   'deductions_pending', 'unmatched_deduction', 'deduction_unknown_source', 'deduction_duplicate',
+  'period_fixed', 'prior_positions', 'carry_pending',
   'gph', 'not_approved',
 ] as const;
 
@@ -191,6 +192,32 @@ export const approvalGate = (row: IRemainderRowResult, approval: IRemainderAppro
     return row;
   }
   return { ...row, ready: false, reasons: ['not_approved'], remainder: null };
+};
+
+/** Взаиморасчёты строки (миграция 416): что из регистра меняет «Остаток» месяца. */
+export interface IRemainderSettlement {
+  /** Месяц закреплён: его остаток уже ушёл в регистр, правки — перерасчётом. */
+  fixed: boolean;
+  /** Долги прошлых месяцев, назначенные на этот, или зачёт выплат месяца в них. */
+  prior: boolean;
+  /** Перенесённый минус прошлых месяцев. */
+  carry: boolean;
+}
+
+/**
+ * Этап 1 взаиморасчётов: строку, чей «Остаток» зависит от регистра, 1С и «К выплате» не получают — выдача долгов и
+ * переноса в 1С (их состав в хеше 391/394) — этап 2. Без взаиморасчётов строка та же.
+ */
+export const settlementGate = (row: IRemainderRowResult, settlement: IRemainderSettlement | null): IRemainderRowResult => {
+  if (!settlement) return row;
+  const added: RemainderReason[] = [];
+  if (settlement.fixed) added.push('period_fixed');
+  if (settlement.prior) added.push('prior_positions');
+  if (settlement.carry) added.push('carry_pending');
+  if (added.length === 0) return row;
+  const reasons = [...new Set([...row.reasons as RemainderReason[], ...added])]
+    .sort((a, b) => REASON_ORDER.get(a)! - REASON_ORDER.get(b)!);
+  return { ...row, ready: false, reasons, remainder: null };
 };
 
 /** Состояние строки для 1С по её последнему подтверждению (миграция 394). */

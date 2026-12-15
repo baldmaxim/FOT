@@ -12,6 +12,7 @@ import type {
   IPayrollTermsRow,
   PayrollPaidMonths,
 } from '../services/payrollService';
+import type { IPayrollSettlementRow } from '../services/payrollSettlementsService';
 
 /** Запрос столбцов ФОТ порции: её id и её месяцы — снимок порции (keepPreviousData держит строки прежнего периода). */
 export interface ICalcPageRequest {
@@ -79,12 +80,16 @@ export const mergeCalcColumns = (
 ): ICalcMerge => {
   const unavailable = states.some(isUnavailable);
   const calcById = new Map<number, IPayrollCalcColumns | null>();
+  const settlementById = new Map<number, IPayrollSettlementRow | null>();
   const statusById = new Map<number, 'pending' | 'error'>();
   if (!unavailable) {
     requests.forEach((request, index) => {
       const state = states[index] ?? { status: 'pending' };
       if (state.status === 'success') {
-        for (const item of state.result.rows) calcById.set(item.employee_id, item.calc);
+        for (const item of state.result.rows) {
+          calcById.set(item.employee_id, item.calc);
+          settlementById.set(item.employee_id, item.settlement ?? null);
+        }
         for (const id of request.ids) if (!calcById.has(id)) calcById.set(id, null);
       } else {
         for (const id of request.ids) statusById.set(id, state.status);
@@ -96,7 +101,9 @@ export const mergeCalcColumns = (
       if ('calc' in row || unavailable) return row;
       const status = statusById.get(row.employee_id);
       if (status) return { ...row, calc_status: status };
-      return calcById.has(row.employee_id) ? { ...row, calc: calcById.get(row.employee_id) ?? null } : row;
+      return calcById.has(row.employee_id)
+        ? { ...row, calc: calcById.get(row.employee_id) ?? null, settlement: settlementById.get(row.employee_id) ?? null }
+        : row;
     }),
     ready: unavailable || requests.every((_, index) => states[index]?.status === 'success'),
     failed: !unavailable && states.some(state => state.status === 'error'),

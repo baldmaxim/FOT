@@ -1,6 +1,7 @@
 import { apiClient } from '../api/client';
 import type { IPayrollCardExport } from '../utils/payrollCardExport';
 import { createSerialRunner } from '../utils/serialRunner';
+import type { IPayrollSettlementRow } from './payrollSettlementsService';
 import type {
   IDeductionSubkind,
   IDeductionSubkindsApi,
@@ -108,7 +109,12 @@ export interface IPayrollCalcColumns {
 /** Ответ calcColumns: столбцы ФОТ по сотрудникам порции. */
 export interface IPayrollCalcColumnsResult {
   available: boolean;
-  rows: Array<{ employee_id: number; calc: IPayrollCalcColumns | null }>;
+  rows: Array<{
+    employee_id: number;
+    calc: IPayrollCalcColumns | null;
+    /** Взаиморасчёты (миграция 416); нет у старого бэкенда. */
+    settlement?: IPayrollSettlementRow | null;
+  }>;
 }
 
 /** Столбцы ФОТ строки ещё считаются (pending) или расчёт не удался (error); нет поля — готово. Только на фронте. */
@@ -234,6 +240,8 @@ export interface IPayrollTermsRow {
   calc?: IPayrollCalcColumns | null;
   /** «Расчёты»: состояние отдельного расчёта ФОТ строки (calcColumns). */
   calc_status?: PayrollCalcStatus;
+  /** «Расчёты»: «Перерасчёт», «Сальдо на начало» и состав «Остатка» (миграция 416) — тем же запросом, что calc. */
+  settlement?: IPayrollSettlementRow | null;
   /**
    * Скоуп правки этого сотрудника (сервер проверит то же при сохранении).
    * Может отсутствовать у старого бэкенда — тогда считаем «можно», решит сервер.

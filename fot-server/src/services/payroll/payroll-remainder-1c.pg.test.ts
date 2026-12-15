@@ -143,7 +143,9 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
   beforeAll(async () => {
     const { Pool: PgPool } = await import('pg');
     raw = new PgPool({ connectionString: PG_URL, max: 3 });
-    await sql(`DROP TABLE IF EXISTS payroll_1c_deduction_journal, payroll_1c_deduction_lines, payroll_1c_deduction_snapshots,
+    await sql(`DROP TABLE IF EXISTS payroll_recalc_checks, payroll_settlement_positions, payroll_settlement_movements,
+                 payroll_calc_versions, payroll_settlement_operations, payroll_settlement_access,
+                 payroll_1c_deduction_journal, payroll_1c_deduction_lines, payroll_1c_deduction_snapshots,
                  payroll_deduction_kinds, staff_deductions, payroll_planned_deductions,
                  payroll_fss_journal, payroll_fss_payments, payroll_fss_registries,
                  payroll_remainder_exports, payroll_remainder_approvals, payroll_1c_payout_to_pay_superseded, payroll_1c_payout_api_states, payroll_1c_payout_api_batches,
@@ -189,6 +191,8 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
                  created_at timestamptz NOT NULL DEFAULT now())`);
     await sql(read('413_payroll_1c_deductions.sql'));
     await sql(read('413_payroll_1c_deductions.sql'));
+    // Взаиморасчёты (416): регистр пуст — остаток без изменений; ворота этапа 1 — payroll-settlement.pg.test.ts.
+    await sql(read('416_payroll_settlements.sql'));
 
     await sql(`INSERT INTO user_profiles (id, full_name) VALUES ($1, 'Бухгалтер Ведомостей')`, [USER]);
     await sql(`INSERT INTO org_departments (id, parent_id, name, kind) VALUES

@@ -18,6 +18,7 @@ import {
 } from './payrollCalcColumns';
 import type { PayrollTableColumn } from './payrollColumns';
 import { formatPaidAmount } from './payrollPaid';
+import { isRemainderFixed, openingAmount, recalcAmount } from './payrollSettlement';
 import { subColumnAmount, type PayrollTableColumnEntry } from './payrollSubColumns';
 
 export interface IPayrollColumnTotal {
@@ -75,6 +76,8 @@ export const payrollColumnAmount = (row: IPayrollTermsRow, column: PayrollTableC
   if (column === 'fss_salary') return row.fss_salary ?? null;
   if (column === 'deductions_1c') return row.deductions_1c ?? null;
   if (column === 'card_payouts') return sumAmounts(cardPayoutLines(row.card_payouts_by_method).map(line => line.amount));
+  if (column === 'calc_recalc') return recalcAmount(row.settlement);
+  if (column === 'calc_opening') return openingAmount(row.settlement);
   return column === 'calc_remainder' || isCalcSumColumn(column) ? calcSumAmount(row, column) : null;
 };
 
@@ -88,8 +91,40 @@ const hasTotal = (entry: PayrollTableColumnEntry): boolean => (
   entry.kind === 'sub'
   || entry.key === 'deductions' || entry.key === 'paid_recalc' || entry.key === 'fss_payments' || entry.key === 'fss_salary'
   || entry.key === 'deductions_1c' || entry.key === 'card_payouts'
-  || entry.key === 'calc_remainder' || isCalcSumColumn(entry.key)
+  || entry.key === 'calc_remainder' || entry.key === 'calc_recalc' || entry.key === 'calc_opening'
+  || isCalcSumColumn(entry.key)
 );
+
+/** Строки, у которых в столбце есть сумма: «у N чел.» в подсказке итога «Перерасчёта» и «Сальдо». */
+const countedTitle = (rows: readonly IPayrollTermsRow[], column: 'calc_recalc' | 'calc_opening'): string | null => {
+  let count = 0;
+  let debt = 0;
+  let overpay = 0;
+  for (const row of rows) {
+    if (payrollColumnAmount(row, column) === null) continue;
+    count += 1;
+    const opening = row.settlement?.month?.opening;
+    if (column === 'calc_opening' && opening) {
+      debt += Math.round(Number(opening.debt) * 100);
+      overpay += Math.round(Number(opening.overpay) * 100);
+    }
+  }
+  if (count === 0) return null;
+  const people = `у ${count.toLocaleString('ru-RU')} чел.`;
+  if (column === 'calc_recalc') return people;
+  return `${people}: долг ${formatPaidAmount(debt / 100)}, переплата ${formatPaidAmount(overpay / 100)}`;
+};
+
+/** «Остаток» закреплённого месяца уже перенесён в следующий — в «Итого» не входит, чтобы не посчитать дважды. */
+const totalAmount = (rows: readonly IPayrollTermsRow[], entry: PayrollTableColumnEntry): string | null => {
+  const counted = entry.kind === 'column' && entry.key === 'calc_remainder' ? rows.filter(row => !isRemainderFixed(row)) : rows;
+  return sumAmounts(counted.map(row => entryAmount(row, entry)));
+};
+
+const fixedTitle = (rows: readonly IPayrollTermsRow[]): string | null => {
+  const fixed = rows.filter(isRemainderFixed).length;
+  return fixed > 0 ? `Без закреплённых месяцев (${fixed.toLocaleString('ru-RU')} чел.): их остаток уже в следующем месяце` : null;
+};
 
 /** Подсказка итога «Выплат на карту»: виды выплат теми же подписями и в том же порядке, что в ячейке. */
 const cardPayoutsTitle = (rows: readonly IPayrollTermsRow[]): string | null => {
@@ -153,11 +188,15 @@ export const payrollColumnTotals = (
     if (!hasTotal(entry)) continue;
     const fromCalc = entry.kind === 'sub' ? entry.sub.type !== 'paid' : isCalcColumn(entry.key);
     const { missing, title } = missingTotal(rows, entry);
+    const key = entry.kind === 'column' ? entry.key : null;
     totals.set(entry.key, {
-      amount: sumAmounts(rows.map(row => entryAmount(row, entry))),
+      amount: totalAmount(rows, entry),
       fromCalc,
       missing,
-      title: entry.kind === 'column' && entry.key === 'card_payouts' ? cardPayoutsTitle(rows) : title,
+      title: key === 'card_payouts' ? cardPayoutsTitle(rows)
+        : key === 'calc_recalc' || key === 'calc_opening' ? countedTitle(rows, key)
+          : key === 'calc_remainder' ? [title, fixedTitle(rows)].filter(Boolean).join('\n') || null
+            : title,
     });
   }
   return totals;

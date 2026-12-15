@@ -29,6 +29,7 @@ import { payrollRegistryController } from '../controllers/payroll-registry.contr
 import { payrollRemainderApprovalsController } from '../controllers/payroll-remainder-approvals.controller.js';
 import { dormitoryStaysController } from '../controllers/dormitory-stays.controller.js';
 import { payrollSalaryByDaysController } from '../controllers/payroll-salary-by-days.controller.js';
+import { payrollSettlementsController } from '../controllers/payroll-settlements.controller.js';
 import { payrollSectionAccessController } from '../controllers/payroll-section-access.controller.js';
 import { payrollStaffDeductionsController } from '../controllers/payroll-staff-deductions.controller.js';
 import { payrollSummaryController } from '../controllers/payroll-summary.controller.js';
@@ -243,6 +244,20 @@ router.post('/deductions-1c/export', paymentsView, payrollDeductions1cController
 router.get('/remainder-approvals', paymentsView, payrollRemainderApprovalsController.list);
 router.post('/remainder-approvals', paymentsEdit, payrollRemainderApprovalsController.approve);
 router.post('/remainder-approvals/revoke', paymentsEdit, payrollRemainderApprovalsController.revoke);
+
+// Взаиморасчёты (416): закрепление месяца, перерасчёты, зачёт, месяц выплаты, перенос минуса, отмена. Смотреть — журнал
+// ведомостей 1С, карточку — охват «Расчётов»; менять — правка ведомостей и ключ «Взаиморасчёты» (в контроллере).
+router.get('/settlements/capability', paymentsView, payrollSettlementsController.capability);
+router.get('/settlements/employee/:id', paymentsView, payrollSettlementsController.employeeHistory);
+router.get('/settlements/checks', paymentsView, payrollSettlementsController.listChecks);
+router.post('/settlements/checks/run', paymentsEdit, payrollSettlementsController.runChecks);
+router.get('/settlements/fix/preview', paymentsEdit, payrollSettlementsController.fixPreview);
+router.post('/settlements/fix', paymentsEdit, payrollSettlementsController.fix);
+router.post('/settlements/recalcs/:decision', paymentsEdit, payrollSettlementsController.decide);
+router.post('/settlements/allocate', paymentsEdit, payrollSettlementsController.allocate);
+router.post('/settlements/reassign', paymentsEdit, payrollSettlementsController.reassign);
+router.post('/settlements/carry', paymentsEdit, payrollSettlementsController.carry);
+router.post('/settlements/reverse', paymentsEdit, payrollSettlementsController.reverse);
 
 // «Расчётные листы» (миграция 393): листок любого сотрудника охвата в виде ЛК и его первый просмотр; «В личном
 // кабинете» — какой месяц видят сотрудники; доступ к листку в ЛК — галочка и «Всем сотрудникам».

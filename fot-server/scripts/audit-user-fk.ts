@@ -39,6 +39,7 @@ const OWNERSHIP = new Set<string>([
   'public.contractor_org_access.user_id',
   'public.employee_hr_drafts.created_by',
   'public.payroll_section_access.user_id',
+  'public.payroll_settlement_access.user_id',
   'public.push_subscriptions.user_id',
   'public.telegram_link_tokens.user_id',
   'public.telegram_outbox.user_id',

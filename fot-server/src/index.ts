@@ -17,6 +17,7 @@ import { startSigurEventsDailyScheduler, stopSigurEventsDailyScheduler } from '.
 import { startSkudSummaryReconcileScheduler, stopSkudSummaryReconcileScheduler } from './services/skud-summary-reconcile.service.js';
 import { startMainObjectSnapshotScheduler, stopMainObjectSnapshotScheduler } from './services/employee-main-object-snapshot.scheduler.js';
 import { startStaffMonthScheduler, stopStaffMonthScheduler } from './services/staff-month-1c.scheduler.js';
+import { startPayrollRecalcCheckScheduler, stopPayrollRecalcCheckScheduler } from './services/payroll/payroll-settlement.scheduler.js';
 import { startTimesheetObjectScheduler, stopTimesheetObjectScheduler } from './services/employee-timesheet-object.scheduler.js';
 import { startTimesheetReminderScheduler, stopTimesheetReminderScheduler } from './services/timesheet-reminder.service.js';
 import { startPatentExpiryReminderScheduler, stopPatentExpiryReminderScheduler } from './services/patent-expiry-reminder.service.js';
@@ -169,6 +170,8 @@ httpServer.listen(PORT, HOST, () => {
   startTimesheetObjectScheduler();
   // Статусы выгрузки объектов и часов в ЗУП3 (миграция 373): «Готов к выгрузке» / «Выгружен» в «Расчётах».
   startStaffMonthScheduler();
+  // Взаиморасчёты (миграция 416): ночью закреплённые месяцы сверяются с живым расчётом — различия «ожидают».
+  startPayrollRecalcCheckScheduler();
   // Прогрев тяжёлых кэшей откладываем: сразу после deploy/restart браузеры
   // массово переподключаются, и холодный полный обход Sigur конкурировал с ними.
   const warmupTimer = setTimeout(() => {
@@ -269,7 +272,7 @@ const gracefulShutdown = (signal: string): void => {
   const stoppers = [
     stopPresencePolling, stopSigurMonitor, stopStructureSyncScheduler, stopStructureWatch,
     stopSigurEventsDailyScheduler, stopSkudSummaryReconcileScheduler, stopMainObjectSnapshotScheduler,
-    stopTimesheetObjectScheduler, stopStaffMonthScheduler,
+    stopTimesheetObjectScheduler, stopStaffMonthScheduler, stopPayrollRecalcCheckScheduler,
     stopTimesheetReminderScheduler, stopPatentExpiryReminderScheduler,
     stopDailyTasksReminderScheduler, stopTimesheetVersionRebuildScheduler,
     stopAccessPointZoneReconcileWorker,

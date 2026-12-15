@@ -88,7 +88,7 @@ export const calcMonthFilterOf = (focus: ICalcFocus | null, filter: ICalcMonthFi
 );
 
 /** Вкладка карточки сотрудника раздела «Зарплата». */
-export type PayrollCardTab = 'terms' | 'history';
+export type PayrollCardTab = 'terms' | 'history' | 'settlements';
 
 /** Что выбрано в карточке «Подробно»: месяцы (null — по умолчанию) и вкладка. */
 export interface IPayrollCardView {
@@ -139,7 +139,7 @@ const readMonthList = (value: unknown): string[] | null => {
 const readCardView = (value: unknown): IPayrollCardView | null => {
   if (!isRecord(value)) return null;
   const { months, tab } = value;
-  if (tab !== 'terms' && tab !== 'history') return null;
+  if (tab !== 'terms' && tab !== 'history' && tab !== 'settlements') return null;
   if (months === null) return { months: null, tab };
   const valid = readMonthList(months);
   return valid ? { months: valid, tab } : null;

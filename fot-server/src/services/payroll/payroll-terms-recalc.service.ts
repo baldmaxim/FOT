@@ -88,7 +88,7 @@ const loadOpenRecords = (employeeId: number): Promise<IRecalcRecord[]> => query<
 );
 
 /** Даты ведомостей окончательного расчёта по месяцам начисления. */
-const loadFinalPayoutDates = async (employeeId: number): Promise<Map<string, string[]>> => {
+export const loadFinalPayoutDates = async (employeeId: number): Promise<Map<string, string[]>> => {
   const rows = await query<{ month: string; doc_date: string }>(
     `SELECT DISTINCT to_char(${PAYOUT_LINE_MONTH_SQL}, 'YYYY-MM') AS month, to_char(d.doc_date, 'YYYY-MM-DD') AS doc_date
        FROM payroll_1c_payout_lines l

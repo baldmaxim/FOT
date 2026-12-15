@@ -7,6 +7,7 @@ import { cx } from '../../utils/motion';
 import {
   calcBrigadeOutputSub,
   calcIssuesNote,
+  calcOwnRemainderCents,
   calcSumAmount,
   calcWithoutGphPaid,
   cardPayoutLines,
@@ -18,12 +19,23 @@ import {
   type PayrollCalcAmountColumn,
 } from '../../utils/payrollCalcColumns';
 import { formatPaidAmount } from '../../utils/payrollPaid';
+import {
+  isRemainderFixed,
+  openingLines,
+  openingTitle,
+  recalcAmount,
+  recalcNote,
+  recalcTitle,
+  remainderSettlementNote,
+  remainderSettlementTitle,
+} from '../../utils/payrollSettlement';
 import { deductions1cIssuesText, deductions1cSourceNote, deductions1cTitle } from '../../utils/payrollDeductions1c';
 import styles from './PayrollTermsTable.module.css';
 
 /** Столбцы состава зарплаты «Расчётов»: ФОТ по табелю и суммы 1С (payrollCalcColumns.ts). */
 export type PayrollCalcCellColumn =
-  | PayrollCalcAmountColumn | 'calc_rate' | 'paid_recalc' | 'fss_payments' | 'fss_salary' | 'deductions_1c' | 'card_payouts';
+  | PayrollCalcAmountColumn | 'calc_rate' | 'paid_recalc' | 'fss_payments' | 'fss_salary' | 'deductions_1c' | 'card_payouts'
+  | 'calc_recalc' | 'calc_opening';
 
 interface IPayrollCalcCellProps {
   column: PayrollCalcCellColumn;
@@ -67,6 +79,31 @@ export const PayrollCalcCell: FC<IPayrollCalcCellProps> = ({ column, row, classN
     }
     case 'paid_recalc':
       return <td className={cellClass}>{formatAmount(row.paid_recalc_prev)}</td>;
+    case 'calc_recalc': {
+      // Проведённое за выбранные месяцы и «ожидает» — курсивом под суммой; по строке на месяц — в подсказке.
+      const amount = recalcAmount(row.settlement);
+      const note = recalcNote(row.settlement);
+      return (
+        <td className={cellClass} title={recalcTitle(row.settlement, Boolean(row.settlement?.month))}>
+          {amount === null ? <span className={styles.calcMuted}>—</span> : formatAmount(amount)}
+          {note && <span className={cx(styles.calcSub, row.settlement?.pending && styles.calcPending)}>{note}</span>}
+        </td>
+      );
+    }
+    case 'calc_opening': {
+      // Долг и переплата — разными строками: позиции разных месяцев не сворачиваются.
+      const lines = openingLines(row.settlement);
+      return (
+        <td className={cellClass} title={openingTitle(row.settlement)}>
+          {lines.length === 0 ? <span className={styles.calcMuted}>—</span> : lines.map(line => (
+            <span key={line.label} className={styles.calcLine}>
+              {line.amount}
+              <span className={styles.calcSub}>{line.label}</span>
+            </span>
+          ))}
+        </td>
+      );
+    }
     case 'fss_payments':
       return <td className={cellClass}>{formatAmount(row.fss_payments)}</td>;
     case 'fss_salary':
@@ -133,6 +170,11 @@ export const PayrollCalcCell: FC<IPayrollCalcCellProps> = ({ column, row, classN
       const outputSub = column === 'calc_timesheet' || column === 'calc_timesheet_base' || isResult
         ? calcBrigadeOutputSub(issuesCalc)
         : null;
+      // «Остаток»: долги прошлых месяцев, перенос минуса, закреплён (миграция 416) — своей строкой и подсказкой.
+      const ownCents = column === 'calc_remainder' ? calcOwnRemainderCents(row) : null;
+      const settlementNote = column === 'calc_remainder' ? remainderSettlementNote(row, ownCents) : null;
+      const settlementTitle = column === 'calc_remainder' ? remainderSettlementTitle(row, ownCents) : null;
+      const fixed = column === 'calc_remainder' && isRemainderFixed(row);
       // Вторая строка: выработка не внесена, «К выплате», вид проживания, из чего переработка.
       const sub = outputSub ?? remainderMark ?? (amount === null ? null
         : column === 'calc_housing' ? housingKindsLabel(row.calc)
@@ -141,12 +183,13 @@ export const PayrollCalcCell: FC<IPayrollCalcCellProps> = ({ column, row, classN
               ? `в т. ч. компенсация ${formatAmount(row.calc.vacation_compensation)}` : null);
       return (
         <td
-          className={cx(cellClass, isResult && styles.calcTotal)}
-          title={note ?? undefined}
+          className={cx(cellClass, isResult && styles.calcTotal, fixed && styles.calcMuted)}
+          title={[note, settlementTitle].filter(Boolean).join('\n') || undefined}
         >
           {formatAmount(amount)}
           {note && <AlertTriangle size={12} className={styles.calcWarn} role="img" aria-label={note} />}
           {sub && <span className={styles.calcSub}>{sub}</span>}
+          {settlementNote && settlementNote !== sub && <span className={styles.calcSub}>{settlementNote}</span>}
         </td>
       );
     }
