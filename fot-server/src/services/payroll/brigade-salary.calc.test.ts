@@ -20,7 +20,8 @@ import {
   distributeByWeights,
   effectiveKtu,
   fixedShareKtus,
-  ktuToTenths,
+  hundredthsToKtu,
+  ktuToHundredths,
   maxFixedShare,
   shareConflicts,
   moneyToCents,
@@ -233,7 +234,7 @@ describe('splitMinutesByObjects', () => {
 
 describe('withoutIdleUnknownObject — сохранённый расчёт без «Не определён» из неявок', () => {
   const part = (object_key: string, counted_minutes: number, extra: { fixed_amount?: string } = {}) => (
-    { object_key, counted_minutes, days: { '2026-10-08': 11 }, weight: counted_minutes * 10, amount: null, ...extra }
+    { object_key, counted_minutes, days: { '2026-10-08': 11 }, weight: counted_minutes * 100, amount: null, ...extra }
   );
   const facts = (object_key: string, output: string | null) => ({ object_key, output, object_name: object_key, state: 'no_output', total_weight: 0 });
 
@@ -278,10 +279,20 @@ describe('деньги и КТУ', () => {
     expect(centsToMoney(5n)).toBe('0.05');
   });
 
-  it('КТУ в десятых', () => {
-    expect(ktuToTenths('1.5')).toBe(15);
-    expect(ktuToTenths('0.5')).toBe(5);
-    expect(ktuToTenths('2.0')).toBe(20);
+  it('КТУ в сотых (414): строка ↔ сотые; кратный 0,1 — одним знаком, как до 414', () => {
+    expect(ktuToHundredths('1.5')).toBe(150);
+    expect(ktuToHundredths('1.50')).toBe(150);
+    expect(ktuToHundredths('0.5')).toBe(50);
+    expect(ktuToHundredths('2.0')).toBe(200);
+    expect(ktuToHundredths('1.56')).toBe(156);
+    expect(ktuToHundredths('0.29')).toBe(29);
+    expect(ktuToHundredths('2.2')).toBe(220);
+    expect(hundredthsToKtu(150)).toBe('1.5');
+    expect(hundredthsToKtu(100)).toBe('1.0');
+    expect(hundredthsToKtu(0)).toBe('0.0');
+    expect(hundredthsToKtu(156)).toBe('1.56');
+    expect(hundredthsToKtu(5)).toBe('0.05');
+    expect(hundredthsToKtu(220)).toBe('2.2');
   });
 });
 
@@ -315,17 +326,17 @@ describe('distributeByWeights', () => {
 describe('buildBrigadeObjectDistribution', () => {
   // Бр.Бобокулов: 1 — только Wave, 2 — Wave и Stories (КТУ 1,5), 3 — только Stories.
   const members = [
-    { employee_id: 1, ktu_tenths: 10, byObject: new Map([['wave', 12000]]) },
-    { employee_id: 2, ktu_tenths: 15, byObject: new Map([['wave', 12000], ['stories', 6000]]) },
-    { employee_id: 3, ktu_tenths: 10, byObject: new Map([['stories', 6000]]) },
+    { employee_id: 1, ktu_hundredths: 100, byObject: new Map([['wave', 12000]]) },
+    { employee_id: 2, ktu_hundredths: 150, byObject: new Map([['wave', 12000], ['stories', 6000]]) },
+    { employee_id: 3, ktu_hundredths: 100, byObject: new Map([['stories', 6000]]) },
   ];
 
   it('доля на объекте — по КТУ × минуты на объекте; итог — Σ по объектам; Σ долей объекта = выработке', () => {
     const result = buildBrigadeObjectDistribution(new Map([['wave', 100000n], ['stories', 50000n]]), members, []);
     expect(result.state).toBe('ok');
     expect(result.objects.get('wave')!.amounts).toEqual(new Map([[1, 40000n], [2, 60000n]]));
-    expect(result.objects.get('wave')!.total_weight).toBe(10 * 12000 + 15 * 12000);
-    // Stories: 15 × 6000 : 10 × 6000 = 3 : 2.
+    expect(result.objects.get('wave')!.total_weight).toBe(100 * 12000 + 150 * 12000);
+    // Stories: 150 × 6000 : 100 × 6000 = 3 : 2.
     expect(result.objects.get('stories')!.amounts).toEqual(new Map([[2, 30000n], [3, 20000n]]));
     expect(Object.fromEntries(result.totals)).toEqual({ 1: 40000n, 2: 90000n, 3: 20000n });
   });
@@ -333,21 +344,21 @@ describe('buildBrigadeObjectDistribution', () => {
   it('КТУ 1,0 → 1,4 у рабочего на трёх объектах: новый КТУ на каждом объекте, Σ объекта — ровно выработка; вернули — как было', () => {
     // Рабочий 2 — на всех трёх объектах; 1 и 3 — по одному-два.
     const crew = (ktu: number) => [
-      { employee_id: 1, ktu_tenths: 10, byObject: new Map([['wave', 9000], ['stories', 3000]]) },
-      { employee_id: 2, ktu_tenths: ktu, byObject: new Map([['wave', 3300], ['stories', 660], ['metro', 13800]]) },
-      { employee_id: 3, ktu_tenths: 10, byObject: new Map([['metro', 12000], ['stories', 4000]]) },
+      { employee_id: 1, ktu_hundredths: 100, byObject: new Map([['wave', 9000], ['stories', 3000]]) },
+      { employee_id: 2, ktu_hundredths: ktu, byObject: new Map([['wave', 3300], ['stories', 660], ['metro', 13800]]) },
+      { employee_id: 3, ktu_hundredths: 100, byObject: new Map([['metro', 12000], ['stories', 4000]]) },
     ];
     const outputs = new Map([['wave', 30000000n], ['stories', 10000000n], ['metro', 15000000n]]);
-    const before = buildBrigadeObjectDistribution(outputs, crew(10), []);
-    const after = buildBrigadeObjectDistribution(outputs, crew(14), []);
+    const before = buildBrigadeObjectDistribution(outputs, crew(100), []);
+    const after = buildBrigadeObjectDistribution(outputs, crew(140), []);
     expect(after.state).toBe('ok');
 
     for (const key of outputs.keys()) {
       const was = before.objects.get(key)!.amounts!;
       const now = after.objects.get(key)!.amounts!;
-      // Вес рабочего на объекте — 14 × его минуты: Σ весов выросла ровно на 4 × минуты.
-      const minutes = crew(14)[1].byObject.get(key)!;
-      expect(after.objects.get(key)!.total_weight - before.objects.get(key)!.total_weight).toBe(4 * minutes);
+      // Вес рабочего на объекте — 140 × его минуты (КТУ в сотых): Σ весов выросла ровно на 40 × минуты.
+      const minutes = crew(140)[1].byObject.get(key)!;
+      expect(after.objects.get(key)!.total_weight - before.objects.get(key)!.total_weight).toBe(40 * minutes);
       // Его доля выросла на каждом объекте, у остальных там — уменьшилась.
       expect(now.get(2)!).toBeGreaterThan(was.get(2)!);
       for (const [employeeId, amount] of now) if (employeeId !== 2) expect(amount).toBeLessThan(was.get(employeeId)!);
@@ -358,7 +369,7 @@ describe('buildBrigadeObjectDistribution', () => {
     const shares = [...outputs.keys()].map(key => after.objects.get(key)!.amounts!.get(2)!);
     expect(after.totals.get(2)).toBe(shares.reduce((sum, amount) => sum + amount, 0n));
     // Вернули 1,0 — те же суммы, что были.
-    expect(buildBrigadeObjectDistribution(outputs, crew(10), [])).toEqual(before);
+    expect(buildBrigadeObjectDistribution(outputs, crew(100), [])).toEqual(before);
   });
 
   it('на объекте с минутами выработка не внесена — итог null только у работавших там; общий — no_output', () => {
@@ -381,7 +392,7 @@ describe('buildBrigadeObjectDistribution', () => {
   });
 
   it('0,00 на объекте — всем на объекте 0; без минут — 0,00 при любой выработке, null — если ничего не внесено', () => {
-    const idle = { employee_id: 4, ktu_tenths: 10, byObject: new Map<string, number>() };
+    const idle = { employee_id: 4, ktu_hundredths: 100, byObject: new Map<string, number>() };
     const zero = buildBrigadeObjectDistribution(new Map([['wave', 0n], ['stories', 0n]]), [...members, idle], []);
     expect(zero.state).toBe('ok');
     expect(Object.fromEntries(zero.totals)).toEqual({ 1: 0n, 2: 0n, 3: 0n, 4: 0n });
@@ -404,17 +415,17 @@ describe('buildBrigadeObjectDistribution', () => {
 // ─── «Доля», вписанная рублями (355) ─────────────────────────────────────────────────────────────────────────────
 describe('вписанные доли', () => {
   // 10 человек по 10 учтённых часов на Wave, КТУ 1,0; выработка 1 000 000.
-  const ten = (ktu: (id: number) => number = () => 10, minutes: (id: number) => number = () => 600) => (
+  const ten = (ktu: (id: number) => number = () => 100, minutes: (id: number) => number = () => 600) => (
     Array.from({ length: 10 }, (_, index) => ({
       employee_id: index + 1,
-      ktu_tenths: ktu(index + 1),
+      ktu_hundredths: ktu(index + 1),
       byObject: new Map([['wave', minutes(index + 1)]]),
     }))
   );
   const items = (members: ReturnType<typeof ten>) => members.map(member => ({
     employee_id: member.employee_id,
     minutes: member.byObject.get('wave')!,
-    weight: BigInt(member.ktu_tenths) * BigInt(member.byObject.get('wave')!),
+    weight: BigInt(member.ktu_hundredths) * BigInt(member.byObject.get('wave')!),
   }));
   const OUTPUT = 100_000_000n;
   const fixedOn = (entries: Array<[number, bigint]>) => new Map([['wave', new Map(entries)]]);
@@ -429,7 +440,7 @@ describe('вписанные доли', () => {
     expect(others.reduce((sum, cents) => sum + cents, 0n)).toBe(85_000_000n);
     expect(others.filter(cents => cents === 9_444_445n)).toHaveLength(4);
     expect(others.filter(cents => cents === 9_444_444n)).toHaveLength(5);
-    expect(wave.total_weight).toBe(9 * 6000);
+    expect(wave.total_weight).toBe(9 * 60000);
     expect(wave.fixed_total).toBe(15_000_000n);
     expect(effectiveKtu(15_000_000n, BigInt(wave.total_weight), OUTPUT - wave.fixed_total, 600)).toBe('1.59');
     expect(result.state).toBe('ok');
@@ -454,7 +465,7 @@ describe('вписанные доли', () => {
   });
 
   it('максимум согласован с проверкой: max проходит, max + 1 копейка — нет (разные часы и КТУ)', () => {
-    const members = ten(id => (id % 3 === 0 ? 0 : 5 + id), id => 300 + id * 37);
+    const members = ten(id => (id % 3 === 0 ? 0 : (5 + id) * 10), id => 300 + id * 37);
     for (const [employeeId, fixedOthers] of [
       [1, new Map<number, bigint>()],
       [4, new Map([[2, 3_000_000n]])],
@@ -468,9 +479,9 @@ describe('вписанные доли', () => {
 
   it('два объекта — у одного человека разные расчётные КТУ', () => {
     const members = [
-      { employee_id: 1, ktu_tenths: 10, byObject: new Map([['wave', 600], ['alia', 600]]) },
-      { employee_id: 2, ktu_tenths: 10, byObject: new Map([['wave', 600]]) },
-      { employee_id: 3, ktu_tenths: 10, byObject: new Map([['alia', 600]]) },
+      { employee_id: 1, ktu_hundredths: 100, byObject: new Map([['wave', 600], ['alia', 600]]) },
+      { employee_id: 2, ktu_hundredths: 100, byObject: new Map([['wave', 600]]) },
+      { employee_id: 3, ktu_hundredths: 100, byObject: new Map([['alia', 600]]) },
     ];
     const result = buildBrigadeObjectDistribution(
       new Map([['wave', 100_000n], ['alia', 100_000n]]), members, [],
@@ -497,7 +508,7 @@ describe('вписанные доли', () => {
   });
 
   it('КТУ 0 у остальных: остаток некому — конфликт; ровно вся выработка вписана — сходится, КТУ «—»', () => {
-    const zero = ten(id => (id === 1 ? 10 : 0));
+    const zero = ten(id => (id === 1 ? 100 : 0));
     expect(shareConflicts(OUTPUT, items(zero), new Map([[1, 90_000_000n]]))).toEqual([
       { code: 'remainder_without_weight', amount: '100000.00' },
     ]);
@@ -516,8 +527,8 @@ describe('вписанные доли', () => {
     expect(wave.amounts!.get(2)).toBe(11_111_112n);
     expect(wave.amounts!.get(3)).toBe(11_111_111n);
     expect([...wave.amounts!.values()].reduce((sum, cents) => sum + cents, 0n)).toBe(OUTPUT);
-    expect(wave.total_weight).toBe(9 * 6000);
-    expect(effectiveKtu(0n, 54_000n, OUTPUT, 600)).toBe('0.00');
+    expect(wave.total_weight).toBe(9 * 60000);
+    expect(effectiveKtu(0n, 540_000n, OUTPUT, 600)).toBe('0.00');
   });
 
   it('больше выработки и доля без часов — конфликт, долей на объекте нет ни у кого, итоги null', () => {
@@ -538,7 +549,7 @@ describe('вписанные доли', () => {
     const fixed = fixedOn([[1, 19_000_000n]]);
     expect(buildBrigadeObjectDistribution(new Map([['wave', OUTPUT]]), ten(), [], fixed).objects.get('wave')!.state).toBe('ok');
     // Остальным подняли КТУ до 1,2 — расчётный КТУ Амонова растёт.
-    const ktu = buildBrigadeObjectDistribution(new Map([['wave', OUTPUT]]), ten(id => (id === 1 ? 10 : 12)), [], fixed);
+    const ktu = buildBrigadeObjectDistribution(new Map([['wave', OUTPUT]]), ten(id => (id === 1 ? 100 : 120)), [], fixed);
     expect(ktu.objects.get('wave')!.conflicts).toEqual([{ code: 'ktu_above_max', employee_id: 1, ktu: '2.53' }]);
     // Выработку уменьшили.
     const output = buildBrigadeObjectDistribution(new Map([['wave', 80_000_000n]]), ten(), [], fixed);
@@ -554,9 +565,61 @@ describe('вписанные доли', () => {
   });
 
   it('без вписанных — ровно как до 355 (те же копейки и знаменатель)', () => {
-    const members = ten(id => 5 + id, id => 300 + id * 41);
+    const members = ten(id => (5 + id) * 10, id => 300 + id * 41);
     const before = buildBrigadeObjectDistribution(new Map([['wave', 123_456_789n]]), members, []);
     const after = buildBrigadeObjectDistribution(new Map([['wave', 123_456_789n]]), members, [], new Map());
     expect(after).toEqual(before);
+  });
+});
+
+// ─── КТУ с сотыми (414) ──────────────────────────────────────────────────────────────────────────────────────────
+describe('КТУ с сотыми (414)', () => {
+  it('1,56 / 1,0 / 0,85 на одном объекте: доли пропорциональны 156 : 100 : 85, Σ — ровно выработка до копейки', () => {
+    const members = [
+      { employee_id: 1, ktu_hundredths: 156, byObject: new Map([['wave', 6000]]) },
+      { employee_id: 2, ktu_hundredths: 100, byObject: new Map([['wave', 6000]]) },
+      { employee_id: 3, ktu_hundredths: 85, byObject: new Map([['wave', 6000]]) },
+    ];
+    // 1 000 000,01 ₽ — заведомо не делится нацело.
+    const output = 100_000_001n;
+    const result = buildBrigadeObjectDistribution(new Map([['wave', output]]), members, []);
+    const amounts = result.objects.get('wave')!.amounts!;
+    expect(result.objects.get('wave')!.total_weight).toBe((156 + 100 + 85) * 6000);
+    expect([...amounts.values()].reduce((sum, cents) => sum + cents, 0n)).toBe(output);
+    // Точные доли: 100 000 001 × 156 / 341 = 45 747 801,04…; × 100 / 341 = 29 325 513,49…; × 85 / 341 = 24 926 686,47…
+    // Лишняя копейка — наибольшему остатку (рабочий 2).
+    expect(amounts.get(1)).toBe(45_747_801n);
+    expect(amounts.get(2)).toBe(29_325_514n);
+    expect(amounts.get(3)).toBe(24_926_686n);
+    // Повтор с тем же вводом — те же копейки.
+    expect(buildBrigadeObjectDistribution(new Map([['wave', output]]), members, [])).toEqual(result);
+  });
+
+  it('1,5 в сотых делит так же, как 1,5 в десятых до 414: веса × 10, копейки те же', () => {
+    const tenths = [
+      { employee_id: 1, ktu_hundredths: 15, byObject: new Map([['wave', 7000], ['alia', 1300]]) },
+      { employee_id: 2, ktu_hundredths: 10, byObject: new Map([['wave', 5000]]) },
+      { employee_id: 3, ktu_hundredths: 8, byObject: new Map([['alia', 9100]]) },
+    ];
+    const hundredths = tenths.map(member => ({ ...member, ktu_hundredths: member.ktu_hundredths * 10 }));
+    const outputs = new Map([['wave', 123_456_789n], ['alia', 98_765_43n]]);
+    const before = buildBrigadeObjectDistribution(outputs, tenths, []);
+    const after = buildBrigadeObjectDistribution(outputs, hundredths, []);
+    expect(after.totals).toEqual(before.totals);
+    for (const key of outputs.keys()) {
+      expect(after.objects.get(key)!.amounts).toEqual(before.objects.get(key)!.amounts);
+      expect(after.objects.get(key)!.total_weight).toBe(before.objects.get(key)!.total_weight * 10);
+    }
+  });
+
+  it('расчётный КТУ вписанной доли — в сотых, как до 414; предел 2,20', () => {
+    // 3 рабочих по 10 ч, КТУ 1,0; вписано 500 000 из 1 000 000 → остальные делят 500 000 по весу 2 × 100 × 600.
+    expect(effectiveKtu(50_000_000n, 120_000n, 50_000_000n, 600)).toBe('2.00');
+    const items = [1, 2, 3].map(id => ({ employee_id: id, minutes: 600, weight: 100n * 600n }));
+    expect(shareConflicts(100_000_000n, items, new Map([[1, 52_380_952n]]))).toEqual([]);
+    expect(shareConflicts(100_000_000n, items, new Map([[1, 52_380_953n]]))).toEqual([
+      { code: 'ktu_above_max', employee_id: 1, ktu: '2.20' },
+    ]);
+    expect(maxFixedShare(100_000_000n, items, new Map(), 1)).toEqual({ max: 52_380_952n, limitedBy: 1, exact: false });
   });
 });

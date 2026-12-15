@@ -15,6 +15,7 @@ import type { AuthenticatedRequest } from '../../types/index.js';
 import {
   centsToMoney,
   fixedShareKtus,
+  hundredthsToKtu,
   moneyToCents,
   type BrigadeDistributionState,
   type BrigadeObjectState,
@@ -23,7 +24,7 @@ import {
 import {
   BRIGADE_WHOLE_SHARE_KEY,
   brigadeOutputMode,
-  DEFAULT_KTU_TENTHS,
+  DEFAULT_KTU_HUNDREDTHS,
   totalBrigadeOutput,
   type BrigadeOutputMode,
 } from './brigade-salary-inputs.service.js';
@@ -64,7 +65,7 @@ export interface ITimesheetSalaryRow {
   employee_id: number;
   /** ФИО — только у бригады (группы по объектам рисуются без сетки табеля); у отдела null. */
   full_name: string | null;
-  /** КТУ для выбора — текущий ввод ('1.0' по умолчанию); у отделов null. */
+  /** КТУ — текущий ввод ('1.0' по умолчанию, '1.56' с сотыми); у отделов null. */
   ktu: string | null;
   /** Учтённые часы, по которым посчитана доля; null — суммы нет. */
   counted_hours: number | null;
@@ -118,7 +119,7 @@ export interface ITimesheetSalaryObjectMember {
   hours: number;
   /** Учтённые минуты на объекте — по ним доля. */
   counted_minutes: number;
-  /** КТУ в десятых × учтённые минуты на объекте. */
+  /** КТУ в сотых × учтённые минуты на объекте. */
   weight: number;
   /** Доля на объекте; null — нет (не внесена, конфликт, ошибка). */
   share: string | null;
@@ -149,13 +150,28 @@ export interface ITimesheetSalaryShareConflict extends IBrigadeStoredShareConfli
 
 /**
  * Что открыто пользователю в «Зарплате по объектам» (370): поля «Выработка, ₽» и «Доля», пределы КТУ ('0.0'…'2.2',
- * у начальника участка '0.8'…'1.6'). Нет права — значение показывается текстом.
+ * у начальника участка '0.8'…'1.6'; шаг 0,01, миграция 414). Нет права — значение показывается текстом.
  */
 export interface ITimesheetSalaryAccess {
   can_edit_output: boolean;
   can_edit_share: boolean;
   ktu_min: string;
   ktu_max: string;
+}
+
+/**
+ * «Итого по бригаде»: Σ по участникам расчёта (строки делёжа; окладники без дней в бригаде и ушедшие с вписанной долей
+ * не участвуют), в копейках. Неизвестна хоть одна доля или сумма — null: частичных итогов не бывает.
+ */
+export interface ITimesheetSalaryTotals {
+  /** Σ долей участников; null — неизвестна хоть одна (или участников нет). */
+  share: string | null;
+  /** Σ «Суммы» (к выплате) участников; null — неизвестна хоть одна. */
+  amount: string | null;
+  /** Σ учтённых минут участников — для средней в час. */
+  counted_minutes: number;
+  /** Выработка по объектам: объекты, где у участников есть учтённые часы, а выработка не внесена. */
+  missing_objects: string[];
 }
 
 export interface ITimesheetSalaryResponse {
@@ -180,6 +196,8 @@ export interface ITimesheetSalaryResponse {
   /** Конфликты вписанных долей: object_key ('__brigade__' — сумма бригаде); на этих объектах долей нет. */
   share_conflicts: ITimesheetSalaryShareConflict[];
   access: ITimesheetSalaryAccess;
+  /** «Итого по бригаде»; у отдела null. */
+  totals: ITimesheetSalaryTotals | null;
 }
 
 /** access ответа по уровню доступа: начальник участка — только КТУ в своих пределах. */
@@ -189,8 +207,40 @@ export const salaryAccessOf = (level: BrigadeSalaryLevel): ITimesheetSalaryAcces
   return {
     can_edit_output: full,
     can_edit_share: full,
-    ktu_min: (range.min / 10).toFixed(1),
-    ktu_max: (range.max / 10).toFixed(1),
+    ktu_min: hundredthsToKtu(range.min),
+    ktu_max: hundredthsToKtu(range.max),
+  };
+};
+
+/**
+ * «Итого по бригаде» из строк делёжа (участники) и «Суммы» по ним — в целых копейках, как в «Расчётах»: неизвестна хоть
+ * одна доля или сумма участника — итога нет (null), известные не складываются.
+ */
+export const brigadeSalaryTotals = (
+  rows: ReadonlyArray<{
+    employee_id: number;
+    counted_minutes: number;
+    amount: string | null;
+    objects: ReadonlyArray<{ object_key: string; counted_minutes: number }>;
+  }>,
+  objects: ReadonlyArray<{ object_key: string; object_name: string; output: string | null; state: BrigadeObjectState }>,
+  payouts: ReadonlyMap<number, { net: string | null }>,
+): ITimesheetSalaryTotals => {
+  const sum = (values: ReadonlyArray<string | null | undefined>): string | null => (
+    values.length === 0 || values.some(value => value === null || value === undefined)
+      ? null
+      : centsToMoney(values.reduce((total, value) => total + moneyToCents(value!), 0n))
+  );
+  const counted = new Set(rows.flatMap(row => row.objects
+    .filter(part => part.counted_minutes > 0)
+    .map(part => part.object_key)));
+  return {
+    share: sum(rows.map(row => row.amount)),
+    amount: sum(rows.map(row => payouts.get(row.employee_id)?.net)),
+    counted_minutes: rows.reduce((total, row) => total + row.counted_minutes, 0),
+    missing_objects: objects
+      .filter(object => object.output === null && object.state !== 'by_brigade' && counted.has(object.object_key))
+      .map(object => object.object_name),
   };
 };
 
@@ -275,6 +325,7 @@ export async function getTimesheetSalary(
       objects: [],
       share_conflicts: [],
       access,
+      totals: null,
       rows: memberIds.map(employeeId => {
         const calc = calcs.get(employeeId);
         const counted = calc && calc.state !== 'not_closed' ? calc : null;
@@ -320,12 +371,12 @@ export async function getTimesheetSalary(
   const ktuRange = ktuRangeOf(level);
   const anyFixed = new Set([...(result.inputs.fixedShares ?? new Map<string, Map<number, string>>()).values()]
     .flatMap(byEmployee => [...byEmployee.keys()]));
-  const ktuTenthsOf = (employeeId: number): number => result.inputs.ktu.get(employeeId) ?? DEFAULT_KTU_TENTHS;
+  const ktuHundredthsOf = (employeeId: number): number => result.inputs.ktu.get(employeeId) ?? DEFAULT_KTU_HUNDREDTHS;
   const supervisorMayEditKtu = (employeeId: number): boolean => level.kind !== 'supervisor' || (
     result.state !== 'fixed'
     && !anyFixed.has(employeeId)
-    && ktuTenthsOf(employeeId) >= ktuRange.min
-    && ktuTenthsOf(employeeId) <= ktuRange.max
+    && ktuHundredthsOf(employeeId) >= ktuRange.min
+    && ktuHundredthsOf(employeeId) <= ktuRange.max
   );
   const ktus = fixedShareKtus(
     result.mode === 'brigade' ? result.output_amount : undefined, result.rows, result.objects,
@@ -405,12 +456,13 @@ export async function getTimesheetSalary(
       full_name: conflict.employee_id === undefined ? null : names.get(conflict.employee_id) ?? null,
     })),
     access,
+    totals: brigadeSalaryTotals(result.rows, result.objects, payouts),
     rows: employeeIds.map(employeeId => {
       const row = byEmployee.get(employeeId);
       return {
         employee_id: employeeId,
         full_name: names.get(employeeId) ?? null,
-        ktu: (ktuTenthsOf(employeeId) / 10).toFixed(1),
+        ktu: hundredthsToKtu(ktuHundredthsOf(employeeId)),
         counted_hours: row ? Math.round((row.counted_minutes / 60) * 100) / 100 : null,
         amount: payouts.get(employeeId)?.net ?? null,
         share: row?.amount ?? null,

@@ -315,14 +315,14 @@ describe('payslipLineParts', () => {
       { kind: 'payout_1c', doc_number: '0000-000001', doc_date: '2026-10-05', amount: '100.00' },
       { kind: 'travel', rate: '2730.00', days: 22, norm: 22, amount: '2730.00' },
       {
-        kind: 'brigade', department_id: 'd1', object_key: 'o1', object_name: 'Дом 56', output: '1000000.00', ktu_tenths: 10,
-        counted_minutes: 10560, weight: 105600, total_weight: 2112000, amount: '50000.00',
+        kind: 'brigade', department_id: 'd1', object_key: 'o1', object_name: 'Дом 56', output: '1000000.00', ktu: '1.0',
+        counted_minutes: 10560, weight: 1056000, total_weight: 21120000, amount: '50000.00',
       },
     ])).toEqual([
       { kind: 'travel', rate: '2730.00', days: 22, norm: 22, amount: '2730.00' },
       {
-        kind: 'brigade', object_name: 'Дом 56', output: '1000000.00', ktu_tenths: 10, counted_minutes: 10560,
-        total_weight: 2112000, amount: '50000.00',
+        kind: 'brigade', object_name: 'Дом 56', output: '1000000.00', ktu: '1.0', counted_minutes: 10560,
+        total_weight: 21120000, amount: '50000.00',
       },
     ]);
     expect(payslipLineParts(undefined)).toEqual([]);

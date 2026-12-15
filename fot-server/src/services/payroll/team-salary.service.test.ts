@@ -62,7 +62,7 @@ const closedCalc = (overrides: Partial<IPayrollCalcClosed> = {}): IPayrollCalcCl
       brigade: { ktu: '1.5', hours: 100 },
       parts: [{
         kind: 'brigade', department_id: 'b-1', object_key: 'o-1', object_name: 'ЖК Примавера К14', output: '900000.00',
-        ktu_tenths: 15, counted_minutes: 6000, weight: 90000, total_weight: 1620000, amount: '50000.00',
+        ktu: '1.5', counted_minutes: 6000, weight: 900000, total_weight: 16200000, amount: '50000.00',
       }],
     },
   ],
@@ -114,7 +114,7 @@ describe('toTeamSalaryCalc — белый список', () => {
     });
     expect(dto.lines[1].days).toEqual({ worked: 16, norm: 23 });
     expect(dto.lines[2].brigade).toEqual({ ktu: '1.5', hours: 100 });
-    expect(dto.lines[2].parts![0]).toMatchObject({ kind: 'brigade', object_name: 'ЖК Примавера К14', ktu_tenths: 15 });
+    expect(dto.lines[2].parts![0]).toMatchObject({ kind: 'brigade', object_name: 'ЖК Примавера К14', ktu: '1.5' });
     expect(dto.deductions).toEqual([{ kind_id: 7, kind: 'Штрафы', amount: '1000.00' }]);
   });
 });

@@ -750,8 +750,8 @@ describe('«К выплате (ФОТ)»: бригада', () => {
     output: '500000.00',
     whole: null,
     objects: [{
-      objectKey: 'wave', objectName: 'ЖК Wave', output: '500000.00', countedMinutes: 10560, weight: 158_400,
-      totalWeight: 558_462, amount: '141818.18',
+      objectKey: 'wave', objectName: 'ЖК Wave', output: '500000.00', countedMinutes: 10560, weight: 1_584_000,
+      totalWeight: 5_584_620, amount: '141818.18',
     }],
   };
 
@@ -768,7 +768,7 @@ describe('«К выплате (ФОТ)»: бригада', () => {
       brigade: { ktu: '1.5', hours: 176 },
       parts: [{
         kind: 'brigade', department_id: 'b1', object_key: 'wave', object_name: 'ЖК Wave', output: '500000.00',
-        ktu_tenths: 15, counted_minutes: 10560, weight: 158_400, total_weight: 558_462, amount: '141818.18',
+        ktu: '1.5', counted_minutes: 10560, weight: 1_584_000, total_weight: 5_584_620, amount: '141818.18',
       }],
     }]);
     expect(result.net).toBe('138318.18');
@@ -824,7 +824,7 @@ describe('«К выплате (ФОТ)»: бригада', () => {
     const result = buildPayrollCalc(facts({ workdayDates: [], terms: [], brigadeShares: [idle] }));
     expect(result.lines[0].parts).toEqual([{
       kind: 'brigade', department_id: 'b1', object_key: null, object_name: null, output: '500000.00',
-      ktu_tenths: 15, counted_minutes: 0, weight: 0, total_weight: 0, amount: '0.00',
+      ktu: '1.5', counted_minutes: 0, weight: 0, total_weight: 0, amount: '0.00',
     }]);
     expect(result.net).toBe('0.00');
   });
@@ -1142,13 +1142,13 @@ describe('brigadeShareFacts — доли бригады по объектам с
       {
         employee_id: 1, ktu: '1.5', counted_minutes: 600, amount: '750000.00',
         objects: [
-          { object_key: 'wave', counted_minutes: 400, weight: 6_000, amount: null, days: { '2026-10-01': 7 } },
-          { object_key: 'stories', counted_minutes: 200, weight: 3_000, amount: null, days: { '2026-10-02': 4 } },
+          { object_key: 'wave', counted_minutes: 400, weight: 60_000, amount: null, days: { '2026-10-01': 7 } },
+          { object_key: 'stories', counted_minutes: 200, weight: 30_000, amount: null, days: { '2026-10-02': 4 } },
         ],
       },
       {
         employee_id: 2, ktu: '1.0', counted_minutes: 300, amount: '250000.00',
-        objects: [{ object_key: 'wave', counted_minutes: 300, weight: 3_000, amount: null, days: { '2026-10-01': 5 } }],
+        objects: [{ object_key: 'wave', counted_minutes: 300, weight: 30_000, amount: null, days: { '2026-10-01': 5 } }],
       },
       { employee_id: 3, ktu: '1.0', counted_minutes: 0, amount: '0.00', objects: [] },
     ];
@@ -1158,10 +1158,10 @@ describe('brigadeShareFacts — доли бригады по объектам с
     ];
     const facts = brigadeShareFacts('b1', 'ok', rows, byBrigade, '1000000.00');
     expect(facts.get(1)).toMatchObject({
-      output: '1000000.00', objects: [], whole: { weight: 9_000, totalWeight: 12_000 },
+      output: '1000000.00', objects: [], whole: { weight: 90_000, totalWeight: 120_000 },
       workedDates: ['2026-10-01', '2026-10-02'],
     });
-    expect(facts.get(3)?.whole).toEqual({ weight: 0, totalWeight: 12_000 });
+    expect(facts.get(3)?.whole).toEqual({ weight: 0, totalWeight: 120_000 });
     // По объектам — whole нет, Σ выработок объектов, как раньше.
     expect(brigadeShareFacts('b1', 'ok', rows, objects).get(1)?.whole).toBeNull();
 
@@ -1174,7 +1174,7 @@ describe('brigadeShareFacts — доли бригады по объектам с
     expect(result.lines[0]).toMatchObject({ code: 'brigade', amount: '750000.00' });
     expect(result.lines[0].parts).toEqual([{
       kind: 'brigade', department_id: 'b1', object_key: null, object_name: null, output: '1000000.00',
-      ktu_tenths: 15, counted_minutes: 600, weight: 9_000, total_weight: 12_000, amount: '750000.00',
+      ktu: '1.5', counted_minutes: 600, weight: 90_000, total_weight: 120_000, amount: '750000.00',
     }]);
   });
 });
@@ -1195,30 +1195,30 @@ describe('brigadeShareFacts и строка доли — вписанные до
     ];
     const facts = brigadeShareFacts('b1', 'ok', rows, [], '1000000.00');
     expect(facts.get(1)?.whole).toEqual({
-      weight: 6_000, totalWeight: 12_000, fixed: { amount: '400000.00', total: '400000.00', ktu: '1.33' },
+      weight: 60_000, totalWeight: 120_000, fixed: { amount: '400000.00', total: '400000.00', ktu: '1.33' },
     });
     expect(facts.get(2)?.whole).toEqual({
-      weight: 6_000, totalWeight: 12_000, fixed: { amount: null, total: '400000.00', ktu: null },
+      weight: 60_000, totalWeight: 120_000, fixed: { amount: null, total: '400000.00', ktu: null },
     });
     const fixed = calcOf(facts.get(1)!).lines[0];
     expect(fixed.brigade).toEqual({ ktu: '1.33', hours: 10, fixed: true });
     expect(fixed.parts?.[0]).toMatchObject({ amount: '400000.00', fixed_amount: '400000.00', effective_ktu: '1.33', fixed_total: '400000.00' });
     const free = calcOf(facts.get(2)!).lines[0];
     expect(free.brigade).toEqual({ ktu: '1.0', hours: 10 });
-    expect(free.parts?.[0]).toMatchObject({ amount: '300000.00', weight: 6_000, total_weight: 12_000, fixed_total: '400000.00' });
+    expect(free.parts?.[0]).toMatchObject({ amount: '300000.00', weight: 60_000, total_weight: 120_000, fixed_total: '400000.00' });
     expect(free.parts?.[0]).not.toHaveProperty('fixed_amount');
   });
 
   it('по объектам: вписанная часть и Σ вписанных объекта; КТУ под суммой — месяца; конфликт — пометка части', () => {
-    const objects = [{ object_key: 'wave', object_name: 'ЖК Wave', output: '1000000.00', total_weight: 54_000 }];
+    const objects = [{ object_key: 'wave', object_name: 'ЖК Wave', output: '1000000.00', total_weight: 540_000 }];
     const rows = [
       {
         employee_id: 1, ktu: '1.0', counted_minutes: 600, amount: '150000.00',
-        objects: [{ object_key: 'wave', counted_minutes: 600, weight: 6_000, amount: '150000.00', fixed_amount: '150000.00' }],
+        objects: [{ object_key: 'wave', counted_minutes: 600, weight: 60_000, amount: '150000.00', fixed_amount: '150000.00' }],
       },
       {
         employee_id: 2, ktu: '1.0', counted_minutes: 600, amount: '94444.45',
-        objects: [{ object_key: 'wave', counted_minutes: 600, weight: 6_000, amount: '94444.45' }],
+        objects: [{ object_key: 'wave', counted_minutes: 600, weight: 60_000, amount: '94444.45' }],
       },
     ];
     const facts = brigadeShareFacts('b1', 'ok', rows, objects);

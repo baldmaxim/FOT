@@ -48,7 +48,7 @@
  * смена одной компенсации даёт новую строку условий, но не новую границу округления.
  * Деньги — целые копейки (Math.round(x * 100), как во всей «Зарплате»), наружу — строки с двумя знаками.
  */
-import { BRIGADE_WHOLE_FIXED_KEY, fixedShareKtus } from './brigade-salary.calc.js';
+import { BRIGADE_WHOLE_FIXED_KEY, fixedShareKtus, ktuToHundredths } from './brigade-salary.calc.js';
 import type { PayrollAbsenceDays } from './payroll-basis.service.js';
 import { buildSalaryHoursLines, composeHoursByDay, type IPayrollCalcHoursDay } from './payroll-calc-hours.rules.js';
 import {
@@ -180,11 +180,12 @@ export type PayrollCalcLinePart =
     object_name?: string | null;
     /** Выработка объекта (без объекта — Σ выработок бригады); null — не внесена. */
     output: string | null;
-    ktu_tenths: number;
+    /** КТУ, по которому посчитана доля: '1.5', '1.56'. */
+    ktu: string;
     counted_minutes: number;
     /**
-     * Вес сотрудника — КТУ в десятых × минуты на объекте; total_weight — сумма весов объекта (тот же расчёт доли); при
-     * вписанных долях (355) — Σ весов невписанных.
+     * Вес сотрудника — КТУ в сотых × минуты на объекте (миграция 414); total_weight — сумма весов объекта (тот же расчёт
+     * доли); при вписанных долях (355) — Σ весов невписанных.
      */
     weight: number;
     total_weight: number;
@@ -261,8 +262,8 @@ export interface IBrigadeShareFact {
   workedDates: string[];
 }
 
-/** КТУ '1.5' → 15 десятых. */
-export const ktuTenths = (ktu: string): number => Math.round(Number(ktu) * 10);
+/** КТУ '1.56' → 156 сотых, '1.5' → 150 (миграция 414). */
+export const ktuHundredths = (ktu: string): number => ktuToHundredths(ktu);
 
 /**
  * Факты долей бригады из строк её расчёта (по объектам, 336): у сотрудника — объекты, где у него есть учтённые
@@ -317,11 +318,11 @@ export const brigadeShareFacts = (
   ]));
   const totalWeight = rows
     .filter(row => row.fixed_amount === undefined)
-    .reduce((sum, row) => sum + ktuTenths(row.ktu) * row.counted_minutes, 0);
+    .reduce((sum, row) => sum + ktuHundredths(row.ktu) * row.counted_minutes, 0);
   const wholeFact = (row: typeof rows[number]): NonNullable<IBrigadeShareFact['whole']> => {
     const applied = row.fixed_amount !== undefined && row.amount !== null;
     return {
-      weight: ktuTenths(row.ktu) * row.counted_minutes,
+      weight: ktuHundredths(row.ktu) * row.counted_minutes,
       totalWeight,
       ...(applied || wholeFixedTotal > 0
         ? {
@@ -912,7 +913,7 @@ export const buildPayrollCalc = (facts: IPayrollCalcFacts): IPayrollCalcResult =
           object_key: object.objectKey,
           object_name: object.objectName,
           output: object.output,
-          ktu_tenths: ktuTenths(share.ktu),
+          ktu: share.ktu,
           counted_minutes: object.countedMinutes,
           weight: object.weight,
           total_weight: object.totalWeight,
@@ -925,7 +926,7 @@ export const buildPayrollCalc = (facts: IPayrollCalcFacts): IPayrollCalcResult =
           object_key: null,
           object_name: null,
           output: share.output,
-          ktu_tenths: ktuTenths(share.ktu),
+          ktu: share.ktu,
           counted_minutes: share.countedMinutes,
           weight: share.whole?.weight ?? 0,
           total_weight: share.whole?.totalWeight ?? 0,

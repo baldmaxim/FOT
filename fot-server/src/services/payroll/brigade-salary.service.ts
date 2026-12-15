@@ -43,6 +43,7 @@ import {
   centsToMoney,
   countedMinutesForDay,
   countMemberMinutes,
+  hundredthsToKtu,
   moneyToCents,
   type BrigadeDistributionState,
   type BrigadeObjectState,
@@ -57,7 +58,7 @@ import {
   brigadeOutputMode,
   brigadeSalaryInputsHash,
   brigadeSalaryLockKey,
-  DEFAULT_KTU_TENTHS,
+  DEFAULT_KTU_HUNDREDTHS,
   fixedSharesInCents,
   loadBrigadeSalaryInputs,
   loadBrigadeSalaryInputsMany,
@@ -86,8 +87,20 @@ export type BrigadeSalaryState = 'preliminary' | 'fixed' | 'stale';
 /** Ключ псевдо-объекта «Текущая деятельность» — как CURRENT_ACTIVITY_KEY разбивки. */
 const CURRENT_ACTIVITY_OBJECT_KEY = '__current_activity__';
 
-/** Формат сохранённого результата: 2 — по объектам (336); сумма бригаде (341) — тот же формат с mode = brigade. */
-export const BRIGADE_RESULT_FORMAT = 2;
+/**
+ * Формат сохранённого результата: 2 — по объектам (336), сумма бригаде (341) — тот же формат с mode = brigade, веса —
+ * КТУ в десятых × минуты; 3 — то же, веса в сотых (миграция 414). Новые фиксации пишут 3.
+ */
+export const BRIGADE_RESULT_FORMAT = 3;
+
+/**
+ * Актуальные форматы: 2 читается с весами × 10 (точно, целые) и не пересчитывается — закрытые месяцы не трогаем
+ * (пересчёт берёт текущие графики). Формат 1 (до 336) пересчитывается.
+ */
+const CURRENT_RESULT_FORMATS: readonly number[] = [2, 3];
+
+/** Формат с весами в десятых: при чтении веса × 10. */
+const TENTHS_WEIGHT_FORMAT = 2;
 
 /** Ключ делёжа одной суммой на бригаду: все учтённые минуты месяца — один «объект»; он же ключ вписанной доли. */
 const BRIGADE_WHOLE_KEY = BRIGADE_WHOLE_SHARE_KEY;
@@ -104,7 +117,7 @@ export interface IBrigadeSalaryObjectPart {
   days: Record<string, number>;
   /** Учтённые минуты на объекте — по ним доля. */
   counted_minutes: number;
-  /** КТУ в десятых × учтённые минуты на объекте. */
+  /** КТУ в сотых × учтённые минуты на объекте (у format 2 в БД — в десятых, при чтении × 10). */
   weight: number;
   /** Доля на объекте; null — нет (не внесена, делить не по чему, конфликт, ошибка). */
   amount: string | null;
@@ -114,7 +127,7 @@ export interface IBrigadeSalaryObjectPart {
 
 export interface IBrigadeSalaryResultRow {
   employee_id: number;
-  /** КТУ, по которому посчитана доля, — '1.5'. */
+  /** КТУ, по которому посчитана доля, — '1.5', '1.56'. */
   ktu: string;
   counted_minutes: number;
   /** Итог — Σ долей по объектам; null — суммы нет. */
@@ -262,7 +275,7 @@ function distribute(
     errors.push(...counted.errors);
     return {
       employee_id: employeeId,
-      ktu_tenths: inputs.ktu.get(employeeId) ?? DEFAULT_KTU_TENTHS,
+      ktu_hundredths: inputs.ktu.get(employeeId) ?? DEFAULT_KTU_HUNDREDTHS,
       counted,
       source,
     };
@@ -285,7 +298,7 @@ function distribute(
     outputs,
     members.map(member => ({
       employee_id: member.employee_id,
-      ktu_tenths: member.ktu_tenths,
+      ktu_hundredths: member.ktu_hundredths,
       byObject: mode === 'brigade'
         ? new Map([[BRIGADE_WHOLE_KEY, member.counted.minutes]])
         : member.counted.byObject,
@@ -335,7 +348,7 @@ function distribute(
       const memberKeys = new Set([...member.counted.days.keys(), ...member.counted.byObject.keys()]);
       return {
         employee_id: member.employee_id,
-        ktu: (member.ktu_tenths / 10).toFixed(1),
+        ktu: hundredthsToKtu(member.ktu_hundredths),
         counted_minutes: member.counted.minutes,
         amount: total === null || total === undefined ? null : centsToMoney(total),
         source: member.source,
@@ -348,7 +361,7 @@ function distribute(
             object_key: object.object_key,
             days: Object.fromEntries(member.counted.days.get(object.object_key) ?? []),
             counted_minutes: minutes,
-            weight: member.ktu_tenths * minutes,
+            weight: member.ktu_hundredths * minutes,
             amount: share === undefined ? null : centsToMoney(share),
             ...(mode === 'brigade' ? {} : fixedAmountOf(object.object_key, member.employee_id)),
           };
@@ -494,12 +507,20 @@ const dedupeErrors = (errors: readonly IBrigadeSalaryError[]): IBrigadeSalaryErr
 const STORED_RESULT_COLUMNS = `status, output_amount::text AS output_amount, inputs_hash, versions, errors, rows,
                       objects, format, distribution, mode, share_conflicts, computed_at::text AS computed_at`;
 
-/** Строка brigade_salary_results → сохранённый расчёт: одно правило для одной и многих бригад. */
+/**
+ * Строка brigade_salary_results → сохранённый расчёт: одно правило для одной и многих бригад. У format 2 веса в десятых
+ * — здесь переводятся в сотые (× 10), дальше все читают одни единицы; суммы, минуты и строки КТУ не меняются.
+ */
 const toStoredResult = (row: Record<string, unknown>): IStoredBrigadeResult => {
   const format = Number(row.format ?? 1);
-  const storedRows = (row.rows as IBrigadeSalaryResultRow[]).map(item => ({ ...item, objects: item.objects ?? [] }));
+  const scale = format === TENTHS_WEIGHT_FORMAT ? 10 : 1;
+  const storedRows = (row.rows as IBrigadeSalaryResultRow[]).map(item => ({
+    ...item,
+    objects: (item.objects ?? []).map(part => (scale === 1 ? part : { ...part, weight: Number(part.weight) * scale })),
+  }));
   const errors = row.errors as IBrigadeSalaryError[];
-  const storedObjects = (Array.isArray(row.objects) ? row.objects : []) as IBrigadeSalaryObjectFacts[];
+  const storedObjects = ((Array.isArray(row.objects) ? row.objects : []) as IBrigadeSalaryObjectFacts[])
+    .map(object => (scale === 1 ? object : { ...object, total_weight: Number(object.total_weight) * scale }));
   // «Не определён» из одних неявок (расчёты до 16.11.2026) не показывается; при ошибках расчёта — как сохранено.
   const { rows, objects } = Array.isArray(errors) && errors.length > 0
     ? { rows: storedRows, objects: storedObjects }
@@ -520,12 +541,12 @@ const toStoredResult = (row: Record<string, unknown>): IStoredBrigadeResult => {
   };
 };
 
-/** Месяц бригады уже фиксировали (результат format 2 есть): открытый такой месяц — «Требует перерасчёта». */
+/** Месяц бригады уже фиксировали (результат format 2 или 3 есть): открытый такой месяц — «Требует перерасчёта». */
 async function hasStoredResult(departmentId: string, monthStart: string): Promise<boolean> {
   const found = await query<{ found: number }>(
     `SELECT 1 AS found FROM brigade_salary_results
-      WHERE department_id = $1 AND month = $2::date AND format = $3 LIMIT 1`,
-    [departmentId, monthStart, BRIGADE_RESULT_FORMAT],
+      WHERE department_id = $1 AND month = $2::date AND format = ANY($3::smallint[]) LIMIT 1`,
+    [departmentId, monthStart, [...CURRENT_RESULT_FORMATS]],
   );
   return found.length > 0;
 }
@@ -572,12 +593,12 @@ const isStoredCurrent = (
   inputs: IBrigadeSalaryInputs,
   closure: IBrigadeMonthClosure,
 ): boolean => (
-  stored.format === BRIGADE_RESULT_FORMAT
+  CURRENT_RESULT_FORMATS.includes(stored.format)
   && stored.inputs_hash === brigadeSalaryInputsHash(inputs)
   && sameVersions(stored.versions, closure.versions)
 );
 
-/** Общий итог сохранённого расчёта: у format 2 — сохранённый; у format 1 — как было до 336. */
+/** Общий итог сохранённого расчёта: у format 2–3 — сохранённый; у format 1 — как было до 336. */
 const storedDistribution = (
   status: unknown,
   distribution: unknown,
@@ -895,8 +916,8 @@ export async function loadBrigadeCountedMinutesByDay(
 
 /**
  * Расчёт бригады для вкладки: закрытый месяц — зафиксированный (целиком из сохранённого), открытый — по живому табелю и
- * текущему вводу; если месяц уже фиксировали (format 2), то с пометкой stale. Старый результат (format 1, без объектов)
- * пометки не даёт: такой открытый месяц — просто предварительный.
+ * текущему вводу; если месяц уже фиксировали (format 2 или 3), то с пометкой stale. Старый результат (format 1, без
+ * объектов) пометки не даёт: такой открытый месяц — просто предварительный.
  */
 export async function getBrigadeSalary(
   req: AuthenticatedRequest,

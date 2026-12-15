@@ -163,6 +163,7 @@ import {
 import {
   BrigadeOutputModeConflictError,
   BrigadeShareRejectedError,
+  brigadeSalaryInputsHash,
   loadBrigadeSalaryInputs,
   loadBrigadeSalaryInputsMany,
   setBrigadeKtu,
@@ -172,7 +173,7 @@ import {
   supervisorKtuOptions,
 } from './brigade-salary-inputs.service.js';
 import { lockTimesheetMonthsSession, unlockTimesheetMonthsSession } from '../timesheet-lock.service.js';
-import { fixedShareKtus, moneyToCents } from './brigade-salary.calc.js';
+import { fixedShareKtus, hundredthsToKtu, moneyToCents } from './brigade-salary.calc.js';
 import { checkFixedShare } from './brigade-salary-shares.service.js';
 import { brigadeShareFacts, buildPayrollCalc } from './payroll-calc.rules.js';
 import { loadBrigadeMonthApprovals, loadBrigadeMonthApprovalsMany } from './brigade-salary-source.service.js';
@@ -186,6 +187,7 @@ const MIGRATION = readFileSync(`${MIGRATIONS_DIR}330_brigade_salary.sql`, 'utf8'
 const MIGRATION_336 = readFileSync(`${MIGRATIONS_DIR}336_brigade_salary_object_outputs.sql`, 'utf8');
 const MIGRATION_341 = readFileSync(`${MIGRATIONS_DIR}341_brigade_salary_brigade_outputs.sql`, 'utf8');
 const MIGRATION_355 = readFileSync(`${MIGRATIONS_DIR}355_brigade_salary_fixed_shares.sql`, 'utf8');
+const MIGRATION_414 = readFileSync(`${MIGRATIONS_DIR}414_brigade_salary_ktu_hundredths.sql`, 'utf8');
 
 const BRIGADE = '5049c2c9-1334-49e6-8d55-7a04bebcaa8c';
 const KHODZHAKULOV = 'bc645c62-4ff1-4f9e-a1ce-503196b1eb8e';
@@ -307,6 +309,8 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
     await q(MIGRATION_336);
     await q(MIGRATION_355);
     await q(MIGRATION_355);
+    await q(MIGRATION_414);
+    await q(MIGRATION_414);
   });
 
   beforeEach(async () => {
@@ -369,7 +373,7 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
     await expect(q(`INSERT INTO brigade_salary_fixed_shares (department_id, month, object_key, employee_id, amount)
       VALUES ($1, '2026-09-02', $2, ${A}, 1)`, [BRIGADE, WAVE])).rejects.toThrow(/month_first_day/);
     await expect(q(`INSERT INTO brigade_salary_results (department_id, month, status, inputs_hash, versions, rows, format)
-      VALUES ($1, '2026-09-01', 'fixed', 'x', '[]', '[]', 3)`, [BRIGADE])).rejects.toThrow(/results_format/);
+      VALUES ($1, '2026-09-01', 'fixed', 'x', '[]', '[]', 4)`, [BRIGADE])).rejects.toThrow(/results_format/);
     await expect(q(`INSERT INTO brigade_salary_results (department_id, month, status, inputs_hash, versions, rows, distribution)
       VALUES ($1, '2026-09-01', 'fixed', 'x', '[]', '[]', 'partial')`, [BRIGADE])).rejects.toThrow(/results_distribution/);
   });
@@ -431,12 +435,12 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
       [F]: { 'ЖК Wave': '60000.00' },
     });
     expect(result.objects).toEqual([
-      { object_key: STORIES, object_name: 'ЖК Stories', output: '84000.00', state: 'ok', total_weight: 8400 },
-      { object_key: WAVE, object_name: 'ЖК Wave', output: '228000.00', state: 'ok', total_weight: 22800 },
+      { object_key: STORIES, object_name: 'ЖК Stories', output: '84000.00', state: 'ok', total_weight: 84000 },
+      { object_key: WAVE, object_name: 'ЖК Wave', output: '228000.00', state: 'ok', total_weight: 228000 },
     ]);
     const a = result.rows.find(row => row.employee_id === A)!;
     expect(a.objects.find(part => part.object_key === WAVE)).toEqual({
-      object_key: WAVE, days: { '2026-09-01': 12 }, counted_minutes: 600, weight: 6000, amount: '60000.00',
+      object_key: WAVE, days: { '2026-09-01': 12 }, counted_minutes: 600, weight: 60000, amount: '60000.00',
     });
     expect(result.rows.find(row => row.employee_id === F)?.source).toBe('live');
     expect(result.rows.some(row => row.employee_id === S)).toBe(false);
@@ -445,7 +449,66 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
     const stored = await q<{ status: string; format: number; distribution: string; objects: unknown }>(
       'SELECT status, format, distribution, objects FROM brigade_salary_results',
     );
-    expect(stored).toEqual([expect.objectContaining({ status: 'fixed', format: 2, distribution: 'ok' })]);
+    expect(stored).toEqual([expect.objectContaining({ status: 'fixed', format: 3, distribution: 'ok' })]);
+    expect(audit.calls).toEqual([]);
+  });
+
+  it('414: снимок format 2 (веса в десятых КТУ) читается ×10 — текущий, без пересчёта, записи и аудита; peek = get', async () => {
+    await closeSeptemberInHalves();
+    await enterBoth();
+    await setBrigadeKtu(BRIGADE, '2026-09-01', B, 150, PROFILE);
+    const fixed = await getBrigadeSalary(req, BRIGADE, '2026-09');
+    expect(fixed.state).toBe('fixed');
+    audit.calls.length = 0;
+
+    // Как снимки до 414: те же суммы и отпечаток, веса в десятых, format 2.
+    const [row] = await q<{ rows: Array<{ objects: Array<{ weight: number }> }>; objects: Array<{ total_weight: number }> }>(
+      'SELECT rows, objects FROM brigade_salary_results',
+    );
+    const tenthsRows = row.rows.map(item => ({
+      ...item, objects: item.objects.map(part => ({ ...part, weight: part.weight / 10 })),
+    }));
+    const tenthsObjects = row.objects.map(object => ({ ...object, total_weight: object.total_weight / 10 }));
+    expect(tenthsRows.every(item => item.objects.every(part => Number.isInteger(part.weight)))).toBe(true);
+    await q('UPDATE brigade_salary_results SET format = 2, rows = $1::jsonb, objects = $2::jsonb', [
+      JSON.stringify(tenthsRows), JSON.stringify(tenthsObjects),
+    ]);
+    const before = await q('SELECT * FROM brigade_salary_results');
+
+    const again = await getBrigadeSalary(req, BRIGADE, '2026-09');
+    expect(again).toEqual(fixed);
+    expect(again.rows.find(item => item.employee_id === B)?.ktu).toBe('1.5');
+    expect(await q('SELECT * FROM brigade_salary_results')).toEqual(before);
+    expect(audit.calls).toEqual([]);
+    const shares = await getBrigadeShares(req, BRIGADE, '2026-09');
+    expect((await peekBrigadeSharesMany([BRIGADE], '2026-09')).get(BRIGADE)).toEqual({ state: 'fixed', shares });
+    expect(await peekBrigadeShares(BRIGADE, '2026-09')).toEqual(shares);
+    expect(await q('SELECT * FROM brigade_salary_results')).toEqual(before);
+  });
+
+  it('414: КТУ 1,56 хранится сотыми; повтор того же КТУ ничего не пишет; Σ долей объекта = выработке', async () => {
+    await closeSeptemberInHalves();
+    await enterBoth();
+    const ktuAudit: unknown[] = [];
+    const onAudit = async (_client: unknown, value: unknown) => { ktuAudit.push(value); };
+    await setBrigadeKtu(BRIGADE, '2026-09-01', B, 156, PROFILE, onAudit);
+    expect(await q('SELECT ktu::text AS ktu FROM brigade_salary_ktu')).toEqual([{ ktu: '1.56' }]);
+    const inputs = await loadBrigadeSalaryInputs(BRIGADE, '2026-09-01');
+    expect(inputs.ktu).toEqual(new Map([[B, 156]]));
+    await setBrigadeKtu(BRIGADE, '2026-09-01', B, 156, PROFILE, onAudit);
+    expect(ktuAudit).toHaveLength(1);
+    expect(brigadeSalaryInputsHash(await loadBrigadeSalaryInputs(BRIGADE, '2026-09-01')))
+      .toBe(brigadeSalaryInputsHash(inputs));
+
+    const result = await getBrigadeSalary(req, BRIGADE, '2026-09');
+    expect(result.state).toBe('fixed');
+    const b = result.rows.find(row => row.employee_id === B)!;
+    expect(b.ktu).toBe('1.56');
+    for (const part of b.objects) expect(part.weight).toBe(156 * part.counted_minutes);
+    expect(sumCents(result.rows)).toBe(31200000);
+    // Повторное чтение — тот же снимок, без пересчёта.
+    const again = await getBrigadeSalary(req, BRIGADE, '2026-09');
+    expect(again).toEqual(result);
     expect(audit.calls).toEqual([]);
   });
 
@@ -535,9 +598,9 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
   it('пакетные загрузчики = одиночные: подачи и ввод нескольких бригад, бригада без строк, дубли и порядок id', async () => {
     await closeSeptemberInHalves();
     await enterBoth();
-    await setBrigadeKtu(BRIGADE, '2026-09-01', B, 15, PROFILE);
+    await setBrigadeKtu(BRIGADE, '2026-09-01', B, 150, PROFILE);
     await setBrigadeOutput(KHODZHAKULOV, '2026-09-01', '500000.00', PROFILE);
-    await setBrigadeKtu(KHODZHAKULOV, '2026-09-01', A, 8, PROFILE);
+    await setBrigadeKtu(KHODZHAKULOV, '2026-09-01', A, 80, PROFILE);
     await q(`INSERT INTO timesheet_approvals (department_id, status, start_date, end_date)
       VALUES ($1, 'submitted', '2026-09-01', '2026-09-30'), ($1, 'approved', '2026-08-01', '2026-08-31')`, [KHODZHAKULOV]);
 
@@ -553,7 +616,7 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
     }
     expect(approvals.get(BRIGADE)).toHaveLength(2);
     expect(approvals.get(NO_ROWS)).toEqual([]);
-    expect(inputs.get(BRIGADE)?.ktu).toEqual(new Map([[B, 15]]));
+    expect(inputs.get(BRIGADE)?.ktu).toEqual(new Map([[B, 150]]));
     expect(inputs.get(KHODZHAKULOV)).toMatchObject({ brigadeOutput: '500000.00', outputs: new Map() });
     expect(inputs.get(NO_ROWS)).toEqual({ outputs: new Map(), brigadeOutput: null, ktu: new Map() });
     expect(await loadBrigadeMonthApprovalsMany([], '2026-09')).toEqual(new Map());
@@ -592,7 +655,7 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
     // Старый формат — needs_fix.
     await q('UPDATE brigade_salary_results SET format = 1');
     expect((await peek()).get(BRIGADE)).toEqual({ state: 'needs_fix' });
-    await q('UPDATE brigade_salary_results SET format = 2');
+    await q('UPDATE brigade_salary_results SET format = 3');
 
     // Новая редакция — needs_fix.
     const v3 = await addVersion(h2, 2, payload({ [A]: { '2026-09-16': work(10) }, [B]: { '2026-09-16': work(12) } }));
@@ -635,7 +698,7 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
 
     // Новый КТУ — пересчёт с аудитом: пакетный путь и одиночный дают те же доли, запись и аудит.
     const fixedRow = await row();
-    await setBrigadeKtu(BRIGADE, '2026-09-01', B, 15, PROFILE);
+    await setBrigadeKtu(BRIGADE, '2026-09-01', B, 150, PROFILE);
     const batchStep = await loadPreliminaryBrigadeShares(req, '2026-09', '2026-09-30', [BRIGADE], []);
     const batchRecalc = { shares: batchStep.shares.get(BRIGADE), row: await row(), audit: audit.calls };
     expect(batchRecalc.shares?.state).toBe('fixed');
@@ -669,7 +732,7 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
 
     // Снимок устарел (новый КТУ): расчёт — пересчитанный, а запись прежняя и аудита нет.
     const before = await stored();
-    await setBrigadeKtu(BRIGADE, '2026-09-01', B, 15, PROFILE);
+    await setBrigadeKtu(BRIGADE, '2026-09-01', B, 150, PROFILE);
     audit.calls = [];
     const recalculated = await previewClosedBrigadeShares(BRIGADE, '2026-09');
     expect(await stored()).toEqual(before);
@@ -685,7 +748,7 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
   it('открытая бригада: предварительные доли по вводу из пакета = прежний путь (ввод читается сам)', async () => {
     const { h2 } = await closeSeptemberInHalves();
     await enterBoth();
-    await setBrigadeKtu(BRIGADE, '2026-09-01', B, 15, PROFILE);
+    await setBrigadeKtu(BRIGADE, '2026-09-01', B, 150, PROFILE);
     await q('UPDATE timesheet_approvals SET unlocked_at = now() WHERE id = $1', [h2]);
 
     const step = await loadPreliminaryBrigadeShares(req, '2026-09', '2026-09-30', [BRIGADE], []);
@@ -789,12 +852,12 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
    * Новый КТУ — одно значение везде: КТУ строки = введённому (по нему столбец КТУ), вес каждой части = КТУ × минуты на
    * объекте, Σ долей каждого объекта — ровно выработка.
    */
-  const expectKtuEverywhere = (result: IBrigadeSalaryComputed, employeeId: number, tenths: number) => {
+  const expectKtuEverywhere = (result: IBrigadeSalaryComputed, employeeId: number, hundredths: number) => {
     const row = result.rows.find(item => item.employee_id === employeeId)!;
-    expect(row.ktu).toBe((tenths / 10).toFixed(1));
-    expect(result.inputs.ktu.get(employeeId) ?? 10).toBe(tenths);
+    expect(row.ktu).toBe(hundredthsToKtu(hundredths));
+    expect(result.inputs.ktu.get(employeeId) ?? 100).toBe(hundredths);
     expect(row.objects.filter(part => part.counted_minutes > 0)).toHaveLength(2);
-    for (const part of row.objects) expect(part.weight).toBe(tenths * part.counted_minutes);
+    for (const part of row.objects) expect(part.weight).toBe(hundredths * part.counted_minutes);
     for (const object of result.objects.filter(item => item.output !== null)) {
       const cents = result.rows.reduce((sum, item) => (
         sum + Math.round(Number(item.objects.find(part => part.object_key === object.object_key)?.amount ?? 0) * 100)
@@ -815,33 +878,33 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
     await q('UPDATE timesheet_approvals SET unlocked_at = now() WHERE id = $1', [h2]);
     const openBefore = await getBrigadeSalary(req, BRIGADE, '2026-09');
     expect(openBefore.state).toBe('preliminary');
-    expectKtuEverywhere(openBefore, A, 10);
-    await setBrigadeKtu(BRIGADE, '2026-09-01', A, 14, PROFILE);
+    expectKtuEverywhere(openBefore, A, 100);
+    await setBrigadeKtu(BRIGADE, '2026-09-01', A, 140, PROFILE);
     const open = await getBrigadeSalary(req, BRIGADE, '2026-09');
-    expectKtuEverywhere(open, A, 14);
+    expectKtuEverywhere(open, A, 140);
     const grew = objectAmountsOf(open, A);
     const was = objectAmountsOf(openBefore, A);
     expect(grew[WAVE]).toBeGreaterThan(was[WAVE]);
     expect(grew[STORIES]).toBeGreaterThan(was[STORIES]);
 
     // Закрыли с 1,0 — снимок по 1,0; открыли снова и поставили 1,4 — сразу 1,4 на обоих объектах, не 1,0 снимка.
-    await setBrigadeKtu(BRIGADE, '2026-09-01', A, 10, PROFILE);
+    await setBrigadeKtu(BRIGADE, '2026-09-01', A, 100, PROFILE);
     await q('UPDATE timesheet_approvals SET unlocked_at = NULL WHERE id = $1', [h2]);
     const closed = await getBrigadeSalary(req, BRIGADE, '2026-09');
     expect(closed.state).toBe('fixed');
-    expectKtuEverywhere(closed, A, 10);
+    expectKtuEverywhere(closed, A, 100);
     await q('UPDATE timesheet_approvals SET unlocked_at = now() WHERE id = $1', [h2]);
-    await setBrigadeKtu(BRIGADE, '2026-09-01', A, 14, PROFILE);
+    await setBrigadeKtu(BRIGADE, '2026-09-01', A, 140, PROFILE);
     const reopened = await getBrigadeSalary(req, BRIGADE, '2026-09');
     expect(reopened.state).toBe('stale');
-    expectKtuEverywhere(reopened, A, 14);
+    expectKtuEverywhere(reopened, A, 140);
     expect(objectAmountsOf(reopened, A)).toEqual(grew);
 
     // Закрыли снова — фиксация по 1,4 на обоих объектах.
     await q('UPDATE timesheet_approvals SET unlocked_at = NULL WHERE id = $1', [h2]);
     const refixed = await getBrigadeSalary(req, BRIGADE, '2026-09');
     expect(refixed.state).toBe('fixed');
-    expectKtuEverywhere(refixed, A, 14);
+    expectKtuEverywhere(refixed, A, 140);
   });
 
   it('старый результат (format 1, без объектов): подачу открыли — не отдаётся, считается предварительно; закрыта — пересчёт без пустого аудита', async () => {
@@ -863,7 +926,7 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
     await q('UPDATE timesheet_approvals SET unlocked_at = NULL WHERE id = $1', [h2]);
     const fixed = await getBrigadeSalary(req, BRIGADE, '2026-09');
     expect(fixed.state).toBe('fixed');
-    expect((await q<{ format: number }>('SELECT format FROM brigade_salary_results'))[0].format).toBe(2);
+    expect((await q<{ format: number }>('SELECT format FROM brigade_salary_results'))[0].format).toBe(3);
     // Суммы не поменялись (выработки нет ни раньше, ни сейчас) — пустой пересчёт в аудит не идёт.
     expect(audit.calls).toEqual([]);
   });
@@ -1000,7 +1063,7 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
     expect(again.computed_at).toBe(fixed.computed_at);
 
     fx.workHours = 10;
-    await setBrigadeKtu(BRIGADE, '2026-09-01', B, 15, PROFILE);
+    await setBrigadeKtu(BRIGADE, '2026-09-01', B, 150, PROFILE);
     const withKtu = await getBrigadeSalary(req, BRIGADE, '2026-09');
     expect(withKtu.state).toBe('fixed');
     expect(sumCents(withKtu.rows)).toBe(31200000);
@@ -1009,8 +1072,8 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
   });
 
   it('КТУ 1,0 строку не хранит; выработка нигде не внесена — no_output, сумм нет', async () => {
-    await setBrigadeKtu(BRIGADE, '2026-09-01', A, 15, PROFILE);
-    await setBrigadeKtu(BRIGADE, '2026-09-01', A, 10, PROFILE);
+    await setBrigadeKtu(BRIGADE, '2026-09-01', A, 150, PROFILE);
+    await setBrigadeKtu(BRIGADE, '2026-09-01', A, 100, PROFILE);
     expect(await q('SELECT 1 FROM brigade_salary_ktu')).toHaveLength(0);
 
     await closeSeptemberInHalves();
@@ -1230,7 +1293,7 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
     expect(sumCents(fixed.rows)).toBe(31200000);
     expect(fixed.rows.find(row => row.employee_id === A)!.objects.find(part => part.object_key === WAVE))
       .toMatchObject({ amount: '70000.00', fixed_amount: '70000.00' });
-    expect(fixed.objects.find(object => object.object_key === WAVE)).toMatchObject({ state: 'ok', total_weight: 16800 });
+    expect(fixed.objects.find(object => object.object_key === WAVE)).toMatchObject({ state: 'ok', total_weight: 168000 });
     expect(fixedShareKtus(undefined, fixed.rows, fixed.objects).get(WAVE)?.get(A)).toBe('1.24');
     expect(audit.calls.map(call => call.action)).toEqual(['BRIGADE_SALARY_SHARE_SET', 'BRIGADE_SALARY_RECALCULATED']);
 
@@ -1272,14 +1335,14 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
     await writeShare(WAVE, B, '100000.00');
 
     const ktuAudit: unknown[] = [];
-    const change = await setBrigadeKtu(BRIGADE, '2026-09-01', A, 12, PROFILE, async (_client, value) => { ktuAudit.push(value); });
+    const change = await setBrigadeKtu(BRIGADE, '2026-09-01', A, 120, PROFILE, async (_client, value) => { ktuAudit.push(value); });
     expect(change.cleared_shares.map(item => [item.object_key, item.employee_id, item.amount]).sort()).toEqual([
       [STORIES, A, '50000.00'], [WAVE, A, '50000.00'],
     ].sort());
     expect(ktuAudit).toHaveLength(1);
     expect(await q('SELECT employee_id FROM brigade_salary_fixed_shares')).toEqual([{ employee_id: B }]);
     // Тот же КТУ ещё раз — снимать нечего, аудита нет.
-    await setBrigadeKtu(BRIGADE, '2026-09-01', A, 12, PROFILE, async (_client, value) => { ktuAudit.push(value); });
+    await setBrigadeKtu(BRIGADE, '2026-09-01', A, 120, PROFILE, async (_client, value) => { ktuAudit.push(value); });
     expect(ktuAudit).toHaveLength(1);
 
     const erased = await setOutput(WAVE, null);
@@ -1333,14 +1396,14 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
   });
 
   // ─── 370: КТУ начальника участка ────────────────────────────────────────────────────────────────────────────────
-  const SUPERVISOR_RANGE = { min: 8, max: 16 };
+  const SUPERVISOR_RANGE = { min: 80, max: 160 };
   const MEMBERS = [A, B, F];
   const ktuRows = () => q<{ employee_id: number; ktu: string }>(
     'SELECT employee_id, ktu::text AS ktu FROM brigade_salary_ktu ORDER BY employee_id',
   );
-  const supervisorKtu = (employeeId: number, tenths: number, options = supervisorKtuOptions(
+  const supervisorKtu = (employeeId: number, hundredths: number, options = supervisorKtuOptions(
     BRIGADE, '2026-09', employeeId, MEMBERS, SUPERVISOR_RANGE,
-  )) => setBrigadeKtu(BRIGADE, '2026-09-01', employeeId, tenths, PROFILE, undefined, options);
+  )) => setBrigadeKtu(BRIGADE, '2026-09-01', employeeId, hundredths, PROFILE, undefined, options);
   /** Вторая половина подана с редакцией: её утверждение закрывает месяц (первая уже закрыта). */
   const halfOpen = async (): Promise<number> => {
     await addVersion(await addApproval('2026-09-01', '2026-09-15'), 1, payload({}));
@@ -1368,26 +1431,26 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
 
   it('370: открытый месяц — КТУ 1,2 пишется; закрытый — MONTH_CLOSED; КТУ ОТиЗ 2,0 и вписанная доля — отказ', async () => {
     const second = await halfOpen();
-    await supervisorKtu(A, 12);
-    expect(await ktuRows()).toEqual([{ employee_id: A, ktu: '1.2' }]);
+    await supervisorKtu(A, 120);
+    expect(await ktuRows()).toEqual([{ employee_id: A, ktu: '1.20' }]);
 
     await q(`INSERT INTO brigade_salary_ktu (department_id, month, employee_id, ktu) VALUES ($1, '2026-09-01', $2, 2.0)`, [BRIGADE, B]);
-    await expect(supervisorKtu(B, 12)).rejects.toMatchObject({ code: 'KTU_SET_BY_PAYROLL' });
+    await expect(supervisorKtu(B, 120)).rejects.toMatchObject({ code: 'KTU_SET_BY_PAYROLL' });
     await setOutput(WAVE, '1000000.00');
     await q(`INSERT INTO brigade_salary_fixed_shares (department_id, month, object_key, employee_id, amount)
              VALUES ($1, '2026-09-01', $2, $3, 150000.00)`, [BRIGADE, WAVE, A]);
-    await expect(supervisorKtu(A, 13)).rejects.toMatchObject({ code: 'SHARE_FIXED' });
+    await expect(supervisorKtu(A, 130)).rejects.toMatchObject({ code: 'SHARE_FIXED' });
 
     await q(`UPDATE timesheet_approvals SET status = 'approved' WHERE id = $1`, [second]);
     await q('DELETE FROM brigade_salary_fixed_shares');
-    await expect(supervisorKtu(A, 14)).rejects.toMatchObject({ code: 'MONTH_CLOSED' });
+    await expect(supervisorKtu(A, 140)).rejects.toMatchObject({ code: 'MONTH_CLOSED' });
     // Отказы ничего не пишут: доля не снята, КТУ прежние.
-    expect(await ktuRows()).toEqual([{ employee_id: A, ktu: '1.2' }, { employee_id: B, ktu: '2.0' }]);
+    expect(await ktuRows()).toEqual([{ employee_id: A, ktu: '1.20' }, { employee_id: B, ktu: '2.00' }]);
   });
 
   it('370: закрытие табеля начато раньше — КТУ ждёт его коммита и получает MONTH_CLOSED, в закрытый не пишет', async () => {
     const finishClosing = await startClosing(await halfOpen());
-    const write = supervisorKtu(A, 12);
+    const write = supervisorKtu(A, 120);
     const state = settled(write);
     await new Promise(resolve => setTimeout(resolve, 300));
     expect(state.done).toBe(false);
@@ -1399,9 +1462,9 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
   it('370: без локов табеля (контроль) — та же гонка пропустила бы КТУ в закрытый месяц', async () => {
     const finishClosing = await startClosing(await halfOpen());
     const { guard } = supervisorKtuOptions(BRIGADE, '2026-09', A, MEMBERS, SUPERVISOR_RANGE);
-    await supervisorKtu(A, 12, { guard });
+    await supervisorKtu(A, 120, { guard });
     await finishClosing();
-    expect(await ktuRows()).toEqual([{ employee_id: A, ktu: '1.2' }]);
+    expect(await ktuRows()).toEqual([{ employee_id: A, ktu: '1.20' }]);
   });
 
   it('370: КТУ начат раньше — закрытие ждёт его коммита; КТУ записан до закрытия', async () => {
@@ -1411,7 +1474,7 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
     let entered!: () => void;
     const inGuard = new Promise<void>(resolve => { entered = resolve; });
     const base = supervisorKtuOptions(BRIGADE, '2026-09', A, MEMBERS, SUPERVISOR_RANGE);
-    const write = supervisorKtu(A, 12, {
+    const write = supervisorKtu(A, 120, {
       ...base,
       guard: async (client, before) => { await base.guard!(client, before); entered(); await hold; },
     });
@@ -1423,7 +1486,7 @@ describe.skipIf(!PG_URL)('brigade salary (PostgreSQL, миграции 330 и 33
     release();
     await write;
     await (await closing)();
-    expect(await ktuRows()).toEqual([{ employee_id: A, ktu: '1.2' }]);
+    expect(await ktuRows()).toEqual([{ employee_id: A, ktu: '1.20' }]);
     expect((await q<{ status: string }>('SELECT status FROM timesheet_approvals WHERE id = $1', [second]))[0].status)
       .toBe('approved');
   });

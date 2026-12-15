@@ -39,7 +39,7 @@ vi.mock('./brigade-output-access.service.js', async importOriginal => ({
   getRequestBrigadeSalaryLevel: level.getRequestBrigadeSalaryLevel,
 }));
 
-import { getBrigadeObjectOutputs, getTimesheetSalary } from './timesheet-salary.service.js';
+import { brigadeSalaryTotals, getBrigadeObjectOutputs, getTimesheetSalary } from './timesheet-salary.service.js';
 
 const req = { user: { id: 'user-1' } } as unknown as AuthenticatedRequest;
 const DEPARTMENT = { id: 'dept-1', name: 'Бухгалтерия', kind: 'department' };
@@ -149,10 +149,10 @@ describe('getTimesheetSalary — «Оклад» и «Переработка»', 
       computed_at: '2026-10-27T11:16:00.000Z',
       rows: [{
         employee_id: 1951, ktu: '1.5', counted_minutes: 12600, amount: '273399.53', source: 'version',
-        objects: [{ object_key: 'wave', days: { '2026-09-01': 10 }, counted_minutes: 12600, weight: 189_000, amount: '273399.53' }],
+        objects: [{ object_key: 'wave', days: { '2026-09-01': 10 }, counted_minutes: 12600, weight: 1_890_000, amount: '273399.53' }],
       }],
-      objects: [{ object_key: 'wave', object_name: 'ЖК Wave', output: '1000000.00', state: 'ok', total_weight: 691_300 }],
-      inputs: { outputs: new Map([['wave', { amount: '1000000.00', object_name: 'ЖК Wave' }]]), brigadeOutput: null, ktu: new Map([[1951, 15]]) },
+      objects: [{ object_key: 'wave', object_name: 'ЖК Wave', output: '1000000.00', state: 'ok', total_weight: 6_913_000 }],
+      inputs: { outputs: new Map([['wave', { amount: '1000000.00', object_name: 'ЖК Wave' }]]), brigadeOutput: null, ktu: new Map([[1951, 150]]) },
       share_conflicts: [],
       member_ids: [1951],
     });
@@ -192,16 +192,18 @@ describe('getTimesheetSalary — «Оклад» и «Переработка»', 
       output_amount: '1000000.00',
       state: 'ok',
       total_hours: 10,
-      total_weight: 691_300,
+      total_weight: 6_913_000,
       members: [{
-        employee_id: 1951, days: { '2026-09-01': 10 }, hours: 10, counted_minutes: 12600, weight: 189_000,
+        employee_id: 1951, days: { '2026-09-01': 10 }, hours: 10, counted_minutes: 12600, weight: 1_890_000,
         share: '273399.53', fixed_share: null, effective_ktu: null,
       }],
     }]);
+    // «Итого по бригаде»: Σ участников в копейках.
+    expect(result.totals).toEqual({ share: '273399.53', amount: '269899.53', counted_minutes: 12600, missing_objects: [] });
     // Факт доли для «Суммы» — по объектам.
     expect(calc.previewBrigadePayouts.mock.calls[0][0].get(1951)).toMatchObject({
       amount: '273399.53',
-      objects: [{ objectKey: 'wave', objectName: 'ЖК Wave', output: '1000000.00', totalWeight: 691_300 }],
+      objects: [{ objectKey: 'wave', objectName: 'ЖК Wave', output: '1000000.00', totalWeight: 6_913_000 }],
     });
   });
 
@@ -298,13 +300,13 @@ describe('getTimesheetSalary — начальник участка (370)', () =>
     output_amount: '1000000.00',
     rows: members.map(id => ({
       employee_id: id, counted_minutes: 600, amount: null, source: 'live',
-      objects: [{ object_key: 'wave', days: { '2026-11-03': 10 }, counted_minutes: 600, weight: 6000, amount: null }],
+      objects: [{ object_key: 'wave', days: { '2026-11-03': 10 }, counted_minutes: 600, weight: 60_000, amount: null }],
     })),
-    objects: [{ object_key: 'wave', object_name: 'ЖК Wave', output: '1000000.00', state: 'ok', total_weight: 24_000 }],
+    objects: [{ object_key: 'wave', object_name: 'ЖК Wave', output: '1000000.00', state: 'ok', total_weight: 240_000 }],
     inputs: {
       outputs: new Map([['wave', { amount: '1000000.00', object_name: 'ЖК Wave' }]]),
       brigadeOutput: null,
-      ktu: new Map([[1951, 15], [2325, 20]]),
+      ktu: new Map([[1951, 150], [2325, 200]]),
       fixedShares: new Map([['wave', new Map([[2400, '150000.00']])]]),
     },
     share_conflicts: [],
@@ -338,5 +340,59 @@ describe('getTimesheetSalary — начальник участка (370)', () =>
   it('закрытый месяц — КТУ никому', async () => {
     brigade.getBrigadeSalary.mockResolvedValue(brigadeResult('fixed'));
     expect(editable(await getTimesheetSalary(req, BRIGADE, '2026-11'))).toEqual({ 1951: false, 2325: false, 2400: false, 2500: false });
+  });
+});
+
+describe('brigadeSalaryTotals — «Итого по бригаде»', () => {
+  const part = (object_key: string, counted_minutes: number) => ({ object_key, counted_minutes });
+  const objects = [
+    { object_key: 'wave', object_name: 'ЖК Wave', output: '1000000.00', state: 'ok' as const },
+    { object_key: 'alia', object_name: 'ЖК Alia', output: null, state: 'no_output' as const },
+    { object_key: 'old', object_name: 'ЖК Старый', output: null, state: 'no_output' as const },
+  ];
+
+  it('все доли и суммы известны — Σ в копейках, без float', () => {
+    const rows = [
+      { employee_id: 1, counted_minutes: 600, amount: '0.10', objects: [part('wave', 600)] },
+      { employee_id: 2, counted_minutes: 610, amount: '0.20', objects: [part('wave', 610)] },
+      { employee_id: 3, counted_minutes: 0, amount: '0.00', objects: [] },
+    ];
+    const payouts = new Map([[1, { net: '0.10' }], [2, { net: '0.20' }], [3, { net: '-3500.00' }]]);
+    expect(brigadeSalaryTotals(rows, objects.slice(0, 1), payouts)).toEqual({
+      share: '0.30', amount: '-3499.70', counted_minutes: 1210, missing_objects: [],
+    });
+  });
+
+  it('неизвестна хоть одна доля или сумма — итога нет; объекты без выработки с часами — в подсказку', () => {
+    const rows = [
+      { employee_id: 1, counted_minutes: 600, amount: '500000.00', objects: [part('wave', 600)] },
+      { employee_id: 2, counted_minutes: 900, amount: null, objects: [part('wave', 300), part('alia', 600), part('old', 0)] },
+    ];
+    const totals = brigadeSalaryTotals(rows, objects, new Map([[1, { net: '496500.00' }]]));
+    expect(totals).toEqual({ share: null, amount: null, counted_minutes: 1500, missing_objects: ['ЖК Alia'] });
+  });
+
+  it('доли известны, «Сумма» нет хоть у одного — только «Сумма» null', () => {
+    const rows = [
+      { employee_id: 1, counted_minutes: 600, amount: '500000.00', objects: [part('wave', 600)] },
+      { employee_id: 2, counted_minutes: 600, amount: '500000.00', objects: [part('wave', 600)] },
+    ];
+    const totals = brigadeSalaryTotals(rows, objects.slice(0, 1), new Map([[1, { net: '496500.00' }], [2, { net: null }]]));
+    expect(totals).toMatchObject({ share: '1000000.00', amount: null });
+  });
+
+  it('участников нет — итога нет; сумма бригаде (by_brigade) в подсказку не идёт', () => {
+    expect(brigadeSalaryTotals([], objects, new Map())).toEqual({
+      share: null, amount: null, counted_minutes: 0, missing_objects: [],
+    });
+    const byBrigade = [{ object_key: 'wave', object_name: 'ЖК Wave', output: null, state: 'by_brigade' as const }];
+    const rows = [{ employee_id: 1, counted_minutes: 600, amount: null, objects: [part('wave', 600)] }];
+    expect(brigadeSalaryTotals(rows, byBrigade, new Map()).missing_objects).toEqual([]);
+  });
+
+  it('повтор с теми же строками — тот же итог', () => {
+    const rows = [{ employee_id: 1, counted_minutes: 600, amount: '333333.33', objects: [part('wave', 600)] }];
+    const payouts = new Map([[1, { net: '333333.33' }]]);
+    expect(brigadeSalaryTotals(rows, objects, payouts)).toEqual(brigadeSalaryTotals(rows, objects, payouts));
   });
 });

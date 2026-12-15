@@ -7,7 +7,7 @@
  * Выработка вводится по объектам (решение 29.10.2026, миграция 336): учтённые минуты дня раскладываются по
  * объектам дня пропорционально часам на объекте, выработка объекта делится по КТУ × минуты на этом объекте.
  *
- * Деньги — целые копейки в BigInt, веса — целые (КТУ в десятых × минуты): дробей нет нигде, Σ долей
+ * Деньги — целые копейки в BigInt, веса — целые (КТУ в сотых × минуты, миграция 414): дробей нет нигде, Σ долей
  * объекта равна его выработке до копейки.
  *
  * «Доля», вписанная рублями (миграция 355, решение 09.11.2026): у вписанного ровно она, остаток выработки объекта делится
@@ -227,22 +227,29 @@ export const centsToMoney = (cents: bigint): string => {
   return `${negative ? '-' : ''}${abs / 100n}.${fraction}`;
 };
 
-/** '1.5' → 15. КТУ хранится NUMERIC(2,1). */
-export const ktuToTenths = (ktu: string): number => Math.round(Number(ktu) * 10);
-
-export const tenthsToKtu = (tenths: number): string => (tenths / 10).toFixed(1);
-
-/** КТУ — 0,0…2,2 с шагом 0,1 (миграция 355); предел и для расчётного КТУ вписанной доли. */
-export const KTU_MIN_TENTHS = 0;
-export const KTU_MAX_TENTHS = 22;
-
-/** КТУ, который ставит начальник участка своим бригадам (миграция 370): 0,8…1,6; шире — только ОТиЗ. */
-export const SUPERVISOR_KTU_MIN_TENTHS = 8;
-export const SUPERVISOR_KTU_MAX_TENTHS = 16;
+/** '1.56' → 156, '1.5' / '1.50' → 150. КТУ хранится NUMERIC(3,2) (миграция 414; до неё — NUMERIC(2,1)). */
+export const ktuToHundredths = (ktu: string): number => Math.round(Number(ktu) * 100);
 
 /**
- * Расчётный КТУ вписанной доли, 2 знака: S × W / (R × m) в десятых → '1.59'. Это КТУ, при котором формула дала бы ровно
- * вписанную сумму. W (Σ весов невписанных) или R (остаток выработки) равен нулю — сравнить не с кем, null.
+ * КТУ строкой: кратный 0,1 — одним знаком ('1.5', как до 414: строки ответов и сохранённых расчётов у прежних значений
+ * не меняются), с сотыми — двумя ('1.56').
+ */
+export const hundredthsToKtu = (hundredths: number): string => (
+  (hundredths / 100).toFixed(hundredths % 10 === 0 ? 1 : 2)
+);
+
+/** КТУ — 0,00…2,20 с шагом 0,01 (миграции 355, 414); предел и для расчётного КТУ вписанной доли. */
+export const KTU_MIN_HUNDREDTHS = 0;
+export const KTU_MAX_HUNDREDTHS = 220;
+
+/** КТУ, который ставит начальник участка своим бригадам (миграция 370): 0,80…1,60; шире — только ОТиЗ. */
+export const SUPERVISOR_KTU_MIN_HUNDREDTHS = 80;
+export const SUPERVISOR_KTU_MAX_HUNDREDTHS = 160;
+
+/**
+ * Расчётный КТУ вписанной доли, 2 знака: S × W / (R × m) в сотых → '1.59' (веса — КТУ в сотых × минуты). Это КТУ, при
+ * котором формула дала бы ровно вписанную сумму. W (Σ весов невписанных) или R (остаток выработки) равен нулю —
+ * сравнить не с кем, null.
  */
 export const effectiveKtu = (
   fixedCents: bigint,
@@ -251,7 +258,7 @@ export const effectiveKtu = (
   minutes: number,
 ): string | null => {
   if (freeWeight <= 0n || remainderCents <= 0n || minutes <= 0) return null;
-  const numerator = fixedCents * freeWeight * 10n;
+  const numerator = fixedCents * freeWeight;
   const denominator = remainderCents * BigInt(minutes);
   // Сотые, округление половины вверх.
   const hundredths = (2n * numerator + denominator) / (2n * denominator);
@@ -299,7 +306,7 @@ export type BrigadeObjectState = 'ok' | 'no_output' | 'nothing_to_distribute' | 
  * Почему вписанные доли объекта не сходятся:
  *  - fixed_exceeds_output — Σ вписанных больше выработки, amount — на сколько;
  *  - remainder_without_weight — остаток выработки некому распределить (у остальных КТУ 0 или все вписаны), amount;
- *  - ktu_above_max — расчётный КТУ вписанного выше 2,2 (ktu — расчётный, null — бесконечный: остаток 0);
+ *  - ktu_above_max — расчётный КТУ вписанного выше 2,20 (ktu — расчётный, null — бесконечный: остаток 0);
  *  - fixed_without_hours — доля вписана тому, у кого на объекте нет учтённых часов (или его нет в бригаде).
  */
 export type BrigadeShareConflictCode =
@@ -316,7 +323,8 @@ export interface IBrigadeShareConflict {
 
 export interface IBrigadeObjectMemberInput {
   employee_id: number;
-  ktu_tenths: number;
+  /** КТУ в сотых: 1,56 → 156. */
+  ktu_hundredths: number;
   /** Учтённые минуты по объектам (только > 0). */
   byObject: ReadonlyMap<string, number>;
 }
@@ -324,7 +332,7 @@ export interface IBrigadeObjectMemberInput {
 export interface IBrigadeObjectResult {
   state: BrigadeObjectState;
   /**
-   * Σ весов невписанных — КТУ в десятых × минуты на объекте; точный знаменатель их долей. Без вписанных — Σ весов
+   * Σ весов невписанных — КТУ в сотых × минуты на объекте; точный знаменатель их долей. Без вписанных — Σ весов
    * объекта, как до 355.
    */
   total_weight: number;
@@ -372,7 +380,7 @@ export const buildBrigadeObjectDistribution = (
       .map(member => ({
         employee_id: member.employee_id,
         minutes: member.byObject.get(key)!,
-        weight: BigInt(member.ktu_tenths) * BigInt(member.byObject.get(key)!),
+        weight: BigInt(member.ktu_hundredths) * BigInt(member.byObject.get(key)!),
       }));
     const output = outputs.get(key);
     // Выработка не внесена — вписанные доли не применяются и конфликтом не считаются.
@@ -457,8 +465,8 @@ const distributeObject = (
 
 /**
  * Конфликты вписанных долей объекта с внесённой выработкой (пусто — сходится). Одна функция у расчёта и у проверки
- * ввода: что прошло проверку, то и посчитается. Расчётный КТУ проверяется у всех вписанных, целыми:
- * S × W ≤ 22 × R × m.
+ * ввода: что прошло проверку, то и посчитается. Расчётный КТУ проверяется у всех вписанных, целыми (веса в сотых):
+ * S × W ≤ 220 × R × m.
  */
 export const shareConflicts = (
   output: bigint,
@@ -482,7 +490,7 @@ export const shareConflicts = (
   if (freeWeight === 0n) {
     return remainder > 0n ? [...conflicts, { code: 'remainder_without_weight', amount: centsToMoney(remainder) }] : conflicts;
   }
-  const limit = BigInt(KTU_MAX_TENTHS);
+  const limit = BigInt(KTU_MAX_HUNDREDTHS);
   for (const item of [...fixedItems].sort((a, b) => a.employee_id - b.employee_id)) {
     const share = fixedOnKey.get(item.employee_id)!;
     if (share * freeWeight > limit * remainder * BigInt(item.minutes)) {
@@ -498,7 +506,7 @@ export const shareConflicts = (
 
 /**
  * Наибольшая доля, которую можно вписать сотруднику на объекте при остальных вписанных как есть, — в копейках вниз;
- * limitedBy — чей расчётный КТУ упрётся в 2,2 (сам или уже вписанный). exact — остальным распределять некому (Σ их
+ * limitedBy — чей расчётный КТУ упрётся в 2,20 (сам или уже вписанный). exact — остальным распределять некому (Σ их
  * весов 0): вписать можно только ровно остаток. null — не впишется ничего (остаток уже отрицательный).
  */
 export const maxFixedShare = (
@@ -517,11 +525,11 @@ export const maxFixedShare = (
   const remainder = output - fixedItems.reduce((sum, item) => sum + fixedOthers.get(item.employee_id)!, 0n);
   if (remainder < 0n) return null;
   if (freeWeight === 0n) return { max: remainder, limitedBy: employeeId, exact: true };
-  const limit = BigInt(KTU_MAX_TENTHS);
-  // Сам: S × W' ≤ 22 × m × (R − S) → S ≤ 22·m·R / (W' + 22·m).
+  const limit = BigInt(KTU_MAX_HUNDREDTHS);
+  // Сам (веса в сотых): S × W' ≤ 220 × m × (R − S) → S ≤ 220·m·R / (W' + 220·m).
   const selfLimit = limit * BigInt(self.minutes);
   let best = { max: (selfLimit * remainder) / (freeWeight + selfLimit), limitedBy: employeeId, exact: false };
-  // Уже вписанный j: S_j × W' ≤ 22 × m_j × (R − S) → S ≤ R − ⌈S_j × W' / (22 × m_j)⌉.
+  // Уже вписанный j: S_j × W' ≤ 220 × m_j × (R − S) → S ≤ R − ⌈S_j × W' / (220 × m_j)⌉.
   for (const item of [...fixedItems].sort((a, b) => a.employee_id - b.employee_id)) {
     const denominator = limit * BigInt(item.minutes);
     const need = (fixedOthers.get(item.employee_id)! * freeWeight + denominator - 1n) / denominator;
@@ -561,7 +569,7 @@ export const fixedShareKtus = (
     if (wholeOutput === null || applied.length === 0) return result;
     const freeWeight = rows
       .filter(row => row.fixed_amount === undefined)
-      .reduce((sum, row) => sum + BigInt(ktuToTenths(row.ktu)) * BigInt(row.counted_minutes), 0n);
+      .reduce((sum, row) => sum + BigInt(ktuToHundredths(row.ktu)) * BigInt(row.counted_minutes), 0n);
     const remainder = moneyToCents(wholeOutput)
       - applied.reduce((sum, row) => sum + moneyToCents(row.fixed_amount!), 0n);
     result.set(BRIGADE_WHOLE_FIXED_KEY, new Map(applied.map(row => [

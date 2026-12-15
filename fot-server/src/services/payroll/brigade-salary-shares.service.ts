@@ -17,7 +17,7 @@ import {
 import {
   BRIGADE_WHOLE_SHARE_KEY,
   BrigadeShareRejectedError,
-  DEFAULT_KTU_TENTHS,
+  DEFAULT_KTU_HUNDREDTHS,
   fixedSharesInCents,
   type IBrigadeSalaryInputs,
 } from './brigade-salary-inputs.service.js';
@@ -95,7 +95,7 @@ export const checkFixedShare = (
     .map(item => ({
       employee_id: item.employee_id,
       minutes: item.minutes,
-      weight: BigInt(inputs.ktu.get(item.employee_id) ?? DEFAULT_KTU_TENTHS) * BigInt(item.minutes),
+      weight: BigInt(inputs.ktu.get(item.employee_id) ?? DEFAULT_KTU_HUNDREDTHS) * BigInt(item.minutes),
     }));
   if (!items.some(item => item.employee_id === employeeId)) {
     throw new BrigadeShareRejectedError(

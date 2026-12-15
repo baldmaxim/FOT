@@ -271,7 +271,7 @@ describe('бригада: незакрытый месяц', () => {
   });
 
   it('выработки нет — часы не считаются, доля без суммы (brigade_output), итог неизвестен — не «−удержания»', async () => {
-    inputs.loadBrigadeSalaryInputs.mockResolvedValue({ outputs: new Map(), brigadeOutput: null, ktu: new Map([[7, 15]]) });
+    inputs.loadBrigadeSalaryInputs.mockResolvedValue({ outputs: new Map(), brigadeOutput: null, ktu: new Map([[7, 150]]) });
 
     const calc = (await getPreliminaryPayoutForEmployees([7], '2026-09', req)).get(7);
 
@@ -483,7 +483,7 @@ describe('resolveOpenBrigadeShares', () => {
   const context = { departmentId: BRIGADE, memberIds: [7], memberships: [], windows: new Map() };
 
   it('ввод передан (пакет) — второй раз не читается; не передан — читается сам', async () => {
-    const prefetched = { outputs: new Map(), brigadeOutput: null, ktu: new Map([[7, 15]]) };
+    const prefetched = { outputs: new Map(), brigadeOutput: null, ktu: new Map([[7, 150]]) };
 
     const shares = await resolveOpenBrigadeShares(context, '2026-09', '2026-09-30', prefetched);
     expect(inputs.loadBrigadeSalaryInputs).not.toHaveBeenCalled();

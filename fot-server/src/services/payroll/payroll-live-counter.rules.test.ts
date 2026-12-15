@@ -137,8 +137,8 @@ describe('allocateEmployeeDays', () => {
       code: 'brigade',
       amount: '900.00',
       parts: [{
-        kind: 'brigade', department_id: 'b1', output: '1000', ktu_tenths: 10, counted_minutes: 900, weight: 9000,
-        total_weight: 9000, amount: '900.00',
+        kind: 'brigade', department_id: 'b1', output: '1000', ktu: '1.0', counted_minutes: 900, weight: 90000,
+        total_weight: 90000, amount: '900.00',
       }],
     }], { hours_by_day: [], day_dates: undefined });
     const brigadeMinutes = new Map([

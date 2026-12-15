@@ -25,7 +25,7 @@ import {
   BRIGADE_WHOLE_SHARE_KEY,
   BrigadeKtuRejectedError,
   BrigadeOutputModeConflictError,
-  formatKtuTenths,
+  formatKtuHundredths,
   BrigadeShareRejectedError,
   isOutputModeConflictDbError,
   loadBrigadeSalaryInputs,
@@ -36,7 +36,9 @@ import {
   type IBrigadeOutputChange,
   supervisorKtuOptions,
 } from '../services/payroll/brigade-salary-inputs.service.js';
-import { KTU_MAX_TENTHS, KTU_MIN_TENTHS, moneyToCents } from '../services/payroll/brigade-salary.calc.js';
+import {
+  hundredthsToKtu, KTU_MAX_HUNDREDTHS, KTU_MIN_HUNDREDTHS, moneyToCents,
+} from '../services/payroll/brigade-salary.calc.js';
 import { checkFixedShare, type IShareMinutes } from '../services/payroll/brigade-salary-shares.service.js';
 import { listBrigadeOutputs } from '../services/payroll/brigade-output-list.service.js';
 import { getBrigadeObjectsSummary } from '../services/payroll/brigade-objects-summary.service.js';
@@ -75,7 +77,7 @@ import {
   payrollMonthSchema,
 } from './payroll-dictionary.helpers.js';
 
-const KTU_MESSAGE = 'КТУ — от 0,0 до 2,2 с шагом 0,1';
+const KTU_MESSAGE = 'КТУ — от 0 до 2,2, не больше двух знаков после запятой';
 
 const departmentIdSchema = z.string({ required_error: 'Выберите бригаду', invalid_type_error: 'Выберите бригаду' })
   .uuid('Выберите бригаду');
@@ -127,9 +129,9 @@ const ktuSchema = z.object({
   employee_id: payrollEmployeeIdSchema,
   ktu: z.number({ required_error: KTU_MESSAGE, invalid_type_error: KTU_MESSAGE })
     .finite(KTU_MESSAGE)
-    .min(KTU_MIN_TENTHS / 10, KTU_MESSAGE)
-    .max(KTU_MAX_TENTHS / 10, KTU_MESSAGE)
-    .refine(value => hasMaxDecimals(value, 1), KTU_MESSAGE),
+    .min(KTU_MIN_HUNDREDTHS / 100, KTU_MESSAGE)
+    .max(KTU_MAX_HUNDREDTHS / 100, KTU_MESSAGE)
+    .refine(value => hasMaxDecimals(value, 2), KTU_MESSAGE),
 });
 
 /** «Доля», вписанная рублями (355): null — стереть (доля снова по формуле). */
@@ -495,9 +497,9 @@ const isBrigadeShareMember = async (
 };
 
 /**
- * PUT /api/payroll/timesheet-salary/ktu { department_id, month, employee_id, ktu } — КТУ рабочего, 0,0…2,2 (начальник
- * участка — 0,8…1,6, 370). Снимает его вписанные доли за месяц (доля снова по формуле); КТУ, снятие и аудит — одной
- * транзакцией под замком бригады. Начальнику — 409, если месяц закрыт или у рабочего решение ОТиЗ.
+ * PUT /api/payroll/timesheet-salary/ktu { department_id, month, employee_id, ktu } — КТУ рабочего, 0,00…2,20 до сотых
+ * (начальник участка — 0,80…1,60, 370; сотые — 414). Снимает его вписанные доли за месяц (доля снова по формуле); КТУ,
+ * снятие и аудит — одной транзакцией под замком бригады. Начальнику — 409, если месяц закрыт или у рабочего решение ОТиЗ.
  */
 const setKtu = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
@@ -506,11 +508,11 @@ const setKtu = async (req: AuthenticatedRequest, res: Response): Promise<void> =
     if (!department) return;
     const level = await getRequestBrigadeSalaryLevel(req);
     const range = ktuRangeOf(level);
-    const ktuTenths = Math.round(ktu * 10);
-    if (ktuTenths < range.min || ktuTenths > range.max) {
+    const ktuHundredths = Math.round(ktu * 100);
+    if (ktuHundredths < range.min || ktuHundredths > range.max) {
       res.status(400).json({
         success: false,
-        error: `КТУ — от ${formatKtuTenths(range.min)} до ${formatKtuTenths(range.max)} с шагом 0,1`,
+        error: `КТУ — от ${formatKtuHundredths(range.min)} до ${formatKtuHundredths(range.max)}, не больше двух знаков после запятой`,
         code: 'KTU_OUT_OF_RANGE',
       });
       return;
@@ -528,7 +530,7 @@ const setKtu = async (req: AuthenticatedRequest, res: Response): Promise<void> =
       ? supervisorKtuOptions(department.id, month, employeeId, members, range)
       : {};
     const { after } = await setBrigadeKtu(
-      department.id, `${month}-01`, employeeId, ktuTenths, req.user.id,
+      department.id, `${month}-01`, employeeId, ktuHundredths, req.user.id,
       (client, change) => auditService.logFromRequestWithClient(client, req, req.user.id, 'BRIGADE_SALARY_KTU_SET', {
         entityType: 'brigade_salary_ktu',
         entityId: `${department.id}:${month}:${employeeId}`,
@@ -536,13 +538,13 @@ const setKtu = async (req: AuthenticatedRequest, res: Response): Promise<void> =
           department: department.name,
           month,
           employee_id: employeeId,
-          ktu: { from: (change.before / 10).toFixed(1), to: (change.after / 10).toFixed(1) },
+          ktu: { from: hundredthsToKtu(change.before), to: hundredthsToKtu(change.after) },
           ...(change.cleared_shares.length > 0 ? { cleared_shares: change.cleared_shares } : {}),
         },
       }),
       options,
     );
-    res.json({ success: true, data: { employee_id: employeeId, ktu: (after / 10).toFixed(1) } });
+    res.json({ success: true, data: { employee_id: employeeId, ktu: hundredthsToKtu(after) } });
   } catch (err) {
     if (handlePayrollZodError(err, res)) return;
     if (err instanceof BrigadeKtuRejectedError) {

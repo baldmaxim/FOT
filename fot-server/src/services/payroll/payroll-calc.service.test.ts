@@ -79,9 +79,9 @@ const source = (over: Record<string, unknown> = {}) => ({
 
 const shareRow = {
   employee_id: 7, ktu: '1.5', counted_minutes: 10560, amount: '141818.18', source: 'version',
-  objects: [{ object_key: 'wave', days: {}, counted_minutes: 10560, weight: 158_400, amount: '141818.18' }],
+  objects: [{ object_key: 'wave', days: {}, counted_minutes: 10560, weight: 1_584_000, amount: '141818.18' }],
 };
-const waveObject = { object_key: 'wave', object_name: 'ЖК Wave', output: '500000.00', state: 'ok', total_weight: 158_400 };
+const waveObject = { object_key: 'wave', object_name: 'ЖК Wave', output: '500000.00', state: 'ok', total_weight: 1_584_000 };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -253,22 +253,22 @@ describe('«К выплате (ФОТ)» бригады', () => {
     const calc = (await getPayoutForEmployees([7], '2026-09', req)).get(7);
 
     expect(calc).toMatchObject({ state: 'closed', net: '138318.18', missing: [] });
-    // Формула доли: выработка бригады и веса — КТУ в десятых × минуты (бригада из одного рабочего).
+    // Формула доли: выработка бригады и веса — КТУ в сотых × минуты (бригада из одного рабочего).
     expect(calc?.state === 'closed' && calc.lines).toEqual([{
       code: 'brigade',
       amount: '141818.18',
       brigade: { ktu: '1.5', hours: 176 },
       parts: [{
         kind: 'brigade', department_id: BRIGADE, object_key: 'wave', object_name: 'ЖК Wave', output: '500000.00',
-        ktu_tenths: 15, counted_minutes: 10560, weight: 158_400, total_weight: 158_400, amount: '141818.18',
+        ktu: '1.5', counted_minutes: 10560, weight: 1_584_000, total_weight: 1_584_000, amount: '141818.18',
       }],
     }]);
     const tab = await previewBrigadePayouts(new Map([[7, {
       departmentId: BRIGADE, amount: shareRow.amount, ktu: shareRow.ktu, countedMinutes: shareRow.counted_minutes,
       distribution: 'ok', output: '500000.00',
       objects: [{
-        objectKey: 'wave', objectName: 'ЖК Wave', output: '500000.00', countedMinutes: 10560, weight: 158_400,
-        totalWeight: 158_400, amount: '141818.18',
+        objectKey: 'wave', objectName: 'ЖК Wave', output: '500000.00', countedMinutes: 10560, weight: 1_584_000,
+        totalWeight: 1_584_000, amount: '141818.18',
       }],
     }]]), '2026-09');
     expect(tab.get(7)?.net).toBe('138318.18');

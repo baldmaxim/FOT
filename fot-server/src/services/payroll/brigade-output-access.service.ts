@@ -12,10 +12,10 @@ import { query, queryOne } from '../../config/postgres.js';
 import type { AuthenticatedRequest } from '../../types/index.js';
 import { listSupervisedBrigadeIds } from '../brigade-supervisors.service.js';
 import {
-  KTU_MAX_TENTHS,
-  KTU_MIN_TENTHS,
-  SUPERVISOR_KTU_MAX_TENTHS,
-  SUPERVISOR_KTU_MIN_TENTHS,
+  KTU_MAX_HUNDREDTHS,
+  KTU_MIN_HUNDREDTHS,
+  SUPERVISOR_KTU_MAX_HUNDREDTHS,
+  SUPERVISOR_KTU_MIN_HUNDREDTHS,
 } from './brigade-salary.calc.js';
 import { getRequestPayrollSectionAccess } from './payroll-access.service.js';
 
@@ -116,11 +116,11 @@ export async function getRequestBrigadeSalaryLevel(req: AuthenticatedRequest): P
   return brigadeIds.length > 0 ? { kind: 'supervisor', brigadeIds: new Set(brigadeIds) } : { kind: 'none' };
 }
 
-/** Пределы КТУ уровня в десятых: начальник участка — 0,8…1,6, остальные с правом — 0,0…2,2. */
+/** Пределы КТУ уровня в сотых: начальник участка — 0,80…1,60, остальные с правом — 0,00…2,20. */
 export const ktuRangeOf = (level: BrigadeSalaryLevel): { min: number; max: number } => (
   level.kind === 'supervisor'
-    ? { min: SUPERVISOR_KTU_MIN_TENTHS, max: SUPERVISOR_KTU_MAX_TENTHS }
-    : { min: KTU_MIN_TENTHS, max: KTU_MAX_TENTHS }
+    ? { min: SUPERVISOR_KTU_MIN_HUNDREDTHS, max: SUPERVISOR_KTU_MAX_HUNDREDTHS }
+    : { min: KTU_MIN_HUNDREDTHS, max: KTU_MAX_HUNDREDTHS }
 );
 
 /** Галочка начальника для панели и авторизации: ошибка базы пробрасывается (панель — 500). */

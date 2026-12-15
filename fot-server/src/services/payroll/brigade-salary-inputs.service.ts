@@ -24,11 +24,12 @@ import {
   listEmployeeMembershipsForDepartmentsPeriod,
 } from '../timesheet-department-assignments.service.js';
 import { lockTimesheetMonthsOnClient } from '../timesheet-lock.service.js';
-import { centsToMoney, moneyToCents } from './brigade-salary.calc.js';
+import { centsToMoney, hundredthsToKtu, ktuToHundredths, moneyToCents } from './brigade-salary.calc.js';
 import { loadBrigadeMonthApprovals, monthBounds, resolveBrigadeMonthClosure } from './brigade-salary-source.service.js';
 import { isCoveredByTerms, type ITermsPeriod } from './payroll-terms-coverage.js';
 
-export const DEFAULT_KTU_TENTHS = 10;
+/** КТУ по умолчанию (нет строки) — 1,0, в сотых. */
+export const DEFAULT_KTU_HUNDREDTHS = 100;
 
 /** Ключ вписанной доли при выработке одной суммой на бригаду (341): «объект» — вся бригада. */
 export const BRIGADE_WHOLE_SHARE_KEY = '__brigade__';
@@ -45,7 +46,7 @@ export interface IBrigadeSalaryInputs {
   outputs: Map<string, IBrigadeObjectOutput>;
   /** Выработка одной суммой на бригаду (341) — NUMERIC(12,2) строкой; null — не внесена. С outputs не бывает. */
   brigadeOutput: string | null;
-  /** КТУ в десятых, только отличные от 1,0. */
+  /** КТУ в сотых (1,56 → 156), только отличные от 1,0. */
   ktu: Map<number, number>;
   /**
    * «Доли», вписанные рублями (355): ключ выработки (object_key или '__brigade__') → сотрудник → NUMERIC(12,2) строкой.
@@ -101,8 +102,8 @@ const buildBrigadeSalaryInputs = (
 ): IBrigadeSalaryInputs => {
   const ktu = new Map<number, number>();
   for (const row of ktuRows) {
-    const tenths = Math.round(Number(row.ktu) * 10);
-    if (tenths !== DEFAULT_KTU_TENTHS) ktu.set(Number(row.employee_id), tenths);
+    const hundredths = ktuToHundredths(row.ktu);
+    if (hundredths !== DEFAULT_KTU_HUNDREDTHS) ktu.set(Number(row.employee_id), hundredths);
   }
   const outputs = new Map<string, IBrigadeObjectOutput>();
   for (const row of outputRows) outputs.set(row.object_key, { amount: row.amount, object_name: row.object_name });
@@ -276,13 +277,20 @@ export const BRIGADE_INPUTS_HASH_PREFIX = 'v2:';
  * Отпечаток ввода: меняется только от реальной смены выработки, КТУ или вписанной доли. Порядок строк SQL и Map не
  * важен — пары сортируются; имя объекта не входит (переименование расчёт не меняет). Сумма бригаде (341), вписанные
  * доли (355) и окладники (27.11.2026) входят, только когда они есть: у расчётов без них отпечаток байт-в-байт прежний,
- * и закрытые месяцы не пересчитываются.
+ * и закрытые месяцы не пересчитываются. КТУ, кратный 0,1, входит прежним числом десятых (15), с сотыми — строкой
+ * ('1.56'): отпечаток месяцев без сотых байт-в-байт тот же, что до миграции 414.
  */
 export const brigadeSalaryInputsHash = (inputs: IBrigadeSalaryInputs): string => {
   const outputs = [...inputs.outputs]
     .map(([key, output]) => [key, centsToMoney(moneyToCents(output.amount))])
     .sort(([a], [b]) => a.localeCompare(b));
-  const ktu = [...inputs.ktu].filter(([, tenths]) => tenths !== DEFAULT_KTU_TENTHS).sort(([a], [b]) => a - b);
+  const ktu = [...inputs.ktu]
+    .filter(([, hundredths]) => hundredths !== DEFAULT_KTU_HUNDREDTHS)
+    .sort(([a], [b]) => a - b)
+    .map(([employeeId, hundredths]) => [
+      employeeId,
+      hundredths % 10 === 0 ? hundredths / 10 : hundredthsToKtu(hundredths),
+    ]);
   const shares = [...(inputs.fixedShares ?? [])]
     .filter(([, byEmployee]) => byEmployee.size > 0)
     .sort(([a], [b]) => a.localeCompare(b))
@@ -469,7 +477,7 @@ export async function setBrigadeOutput(
   }, audit);
 }
 
-/** Смена КТУ: прежнее и новое значения в десятых и снятые вписанные доли сотрудника за месяц. */
+/** Смена КТУ: прежнее и новое значения в сотых и снятые вписанные доли сотрудника за месяц. */
 export interface IBrigadeKtuChange {
   before: number;
   after: number;
@@ -489,12 +497,12 @@ export interface ISetBrigadeKtuOptions {
    * подачи под теми же локами (session-level, конфликтуют с xact), и проверка guard видит месяц уже без гонки.
    */
   lockTimesheetEmployeeIds?: readonly number[];
-  /** Проверка под замком до записи (прежний КТУ в десятых); бросает BrigadeKtuRejectedError — ничего не пишется. */
+  /** Проверка под замком до записи (прежний КТУ в сотых); бросает BrigadeKtuRejectedError — ничего не пишется. */
   guard?: (client: PoolClient, before: number) => Promise<void>;
 }
 
-/** КТУ в десятых — текстом ответа: 8 → '0,8'. */
-export const formatKtuTenths = (tenths: number): string => (tenths / 10).toFixed(1).replace('.', ',');
+/** КТУ в сотых — текстом ответа: 80 → '0,8', 156 → '1,56'. */
+export const formatKtuHundredths = (hundredths: number): string => hundredthsToKtu(hundredths).replace('.', ',');
 
 /**
  * Путь начальника участка (370): локи табеля всех рабочих бригады за месяц (закрытие/открытие подач берёт те же) — до
@@ -516,7 +524,7 @@ export const supervisorKtuOptions = (
     if (before < range.min || before > range.max) {
       throw new BrigadeKtuRejectedError(
         'KTU_SET_BY_PAYROLL',
-        `КТУ ${formatKtuTenths(before)} поставил ОТиЗ — изменить его может только ОТиЗ`,
+        `КТУ ${formatKtuHundredths(before)} поставил ОТиЗ — изменить его может только ОТиЗ`,
       );
     }
     const fixed = await client.query(
@@ -531,7 +539,7 @@ export const supervisorKtuOptions = (
 });
 
 /**
- * КТУ в десятых; 1,0 удаляет строку. Выбор КТУ снимает все вписанные доли сотрудника за месяц (доля снова по формуле).
+ * КТУ в сотых (156 — 1,56); 1,0 удаляет строку. Выбор КТУ снимает все вписанные доли сотрудника за месяц (доля снова по формуле).
  * Одна транзакция под замком бригады: КТУ, снятие долей и аудит — аудит только при реальной смене (КТУ другой или
  * снята хоть одна доля); тот же КТУ без долей — ни записи в аудит, ни смены отпечатка. options — путь начальника
  * участка (370): локи табеля до замка бригады и проверка под замком.
@@ -540,7 +548,7 @@ export async function setBrigadeKtu(
   departmentId: string,
   monthStart: string,
   employeeId: number,
-  ktuTenths: number,
+  ktuHundredths: number,
   actorUserId: string,
   audit?: (client: PoolClient, change: IBrigadeKtuChange) => Promise<void>,
   options: ISetBrigadeKtuOptions = {},
@@ -559,25 +567,25 @@ export async function setBrigadeKtu(
         WHERE department_id = $1 AND month = $2::date AND employee_id = $3`,
       [departmentId, monthStart, employeeId],
     )).rows[0];
-    const before = previous ? Math.round(Number(previous.ktu) * 10) : DEFAULT_KTU_TENTHS;
+    const before = previous ? ktuToHundredths(previous.ktu) : DEFAULT_KTU_HUNDREDTHS;
     if (options.guard) await options.guard(client, before);
-    if (ktuTenths === DEFAULT_KTU_TENTHS) {
+    if (ktuHundredths === DEFAULT_KTU_HUNDREDTHS) {
       await client.query(
         'DELETE FROM brigade_salary_ktu WHERE department_id = $1 AND month = $2::date AND employee_id = $3',
         [departmentId, monthStart, employeeId],
       );
-    } else if (before !== ktuTenths) {
+    } else if (before !== ktuHundredths) {
       await client.query(
         `INSERT INTO brigade_salary_ktu (department_id, month, employee_id, ktu, updated_by, updated_at)
          VALUES ($1, $2::date, $3, $4::numeric, $5, now())
          ON CONFLICT (department_id, month, employee_id)
          DO UPDATE SET ktu = EXCLUDED.ktu, updated_by = EXCLUDED.updated_by, updated_at = now()`,
-        [departmentId, monthStart, employeeId, (ktuTenths / 10).toFixed(1), actorUserId],
+        [departmentId, monthStart, employeeId, (ktuHundredths / 100).toFixed(2), actorUserId],
       );
     }
     const cleared = await clearShares(client, departmentId, monthStart, { employeeId });
-    const change: IBrigadeKtuChange = { before, after: ktuTenths, cleared_shares: cleared };
-    if (audit && (before !== ktuTenths || cleared.length > 0)) await audit(client, change);
+    const change: IBrigadeKtuChange = { before, after: ktuHundredths, cleared_shares: cleared };
+    if (audit && (before !== ktuHundredths || cleared.length > 0)) await audit(client, change);
     return change;
   });
 }

@@ -617,11 +617,11 @@ const ktuWrites = (change: { before: number; after: number; cleared_shares: unkn
 };
 
 describe('timesheetSalaryController.setKtu', () => {
-  it('КТУ 1,5 — сохраняется в десятых, аудит в транзакции записи', async () => {
-    svc.setBrigadeKtu.mockImplementation(ktuWrites({ before: 10, after: 15, cleared_shares: [] }));
+  it('КТУ 1,5 — сохраняется в сотых (414), аудит в транзакции записи; строки — как до 414', async () => {
+    svc.setBrigadeKtu.mockImplementation(ktuWrites({ before: 100, after: 150, cleared_shares: [] }));
     const res = await putKtu({ department_id: BRIGADE_ID, month: '2026-10', employee_id: 1951, ktu: 1.5 });
     expect(res.statusCode).toBe(200);
-    expect(svc.setBrigadeKtu).toHaveBeenCalledWith(BRIGADE_ID, '2026-10-01', 1951, 15, 'user-1', expect.any(Function), {});
+    expect(svc.setBrigadeKtu).toHaveBeenCalledWith(BRIGADE_ID, '2026-10-01', 1951, 150, 'user-1', expect.any(Function), {});
     expect(res.body.data).toEqual({ employee_id: 1951, ktu: '1.5' });
     expect(audit.logFromRequestWithClient).toHaveBeenCalledWith(
       CLIENT, expect.anything(), 'user-1', 'BRIGADE_SALARY_KTU_SET',
@@ -630,9 +630,21 @@ describe('timesheetSalaryController.setKtu', () => {
     expect(audit.logFromRequest).not.toHaveBeenCalled();
   });
 
+  it('КТУ 1,56 — сотые: в сервис 156, в ответе и аудите «1.56»', async () => {
+    svc.setBrigadeKtu.mockImplementation(ktuWrites({ before: 150, after: 156, cleared_shares: [] }));
+    const res = await putKtu({ department_id: BRIGADE_ID, month: '2026-10', employee_id: 1951, ktu: 1.56 });
+    expect(res.statusCode).toBe(200);
+    expect(svc.setBrigadeKtu).toHaveBeenCalledWith(BRIGADE_ID, '2026-10-01', 1951, 156, 'user-1', expect.any(Function), {});
+    expect(res.body.data).toEqual({ employee_id: 1951, ktu: '1.56' });
+    expect(audit.logFromRequestWithClient).toHaveBeenCalledWith(
+      CLIENT, expect.anything(), 'user-1', 'BRIGADE_SALARY_KTU_SET',
+      expect.objectContaining({ details: expect.objectContaining({ ktu: { from: '1.5', to: '1.56' } }) }),
+    );
+  });
+
   it('выбор КТУ снимает вписанные доли — они в том же аудите', async () => {
     const cleared = [{ object_key: WAVE, employee_id: 1951, amount: '150000.00' }];
-    svc.setBrigadeKtu.mockImplementation(ktuWrites({ before: 10, after: 10, cleared_shares: cleared }));
+    svc.setBrigadeKtu.mockImplementation(ktuWrites({ before: 100, after: 100, cleared_shares: cleared }));
     const res = await putKtu({ department_id: BRIGADE_ID, month: '2026-10', employee_id: 1951, ktu: 1 });
     expect(res.statusCode).toBe(200);
     expect(audit.logFromRequestWithClient).toHaveBeenCalledWith(
@@ -641,22 +653,23 @@ describe('timesheetSalaryController.setKtu', () => {
     );
   });
 
-  it('тот же КТУ без долей — без аудита', async () => {
-    svc.setBrigadeKtu.mockImplementation(ktuWrites({ before: 12, after: 12, cleared_shares: [] }));
-    expect((await putKtu({ department_id: BRIGADE_ID, month: '2026-10', employee_id: 1951, ktu: 1.2 })).statusCode).toBe(200);
+  it('тот же КТУ без долей (повтор 1,56) — без аудита', async () => {
+    svc.setBrigadeKtu.mockImplementation(ktuWrites({ before: 156, after: 156, cleared_shares: [] }));
+    expect((await putKtu({ department_id: BRIGADE_ID, month: '2026-10', employee_id: 1951, ktu: 1.56 })).statusCode).toBe(200);
+    expect((await putKtu({ department_id: BRIGADE_ID, month: '2026-10', employee_id: 1951, ktu: 1.56 })).statusCode).toBe(200);
     expect(audit.logFromRequestWithClient).not.toHaveBeenCalled();
   });
 
-  it.each([0, 2.2, 0.1, 2])('КТУ %s — в диапазоне 0,0…2,2', async ktu => {
-    svc.setBrigadeKtu.mockImplementation(ktuWrites({ before: 10, after: Math.round(ktu * 10), cleared_shares: [] }));
+  it.each([0, 2.2, 0.1, 2, 1.56, 0.05, 1.25, 0.29, 2.19])('КТУ %s — в диапазоне 0,00…2,20', async ktu => {
+    svc.setBrigadeKtu.mockImplementation(ktuWrites({ before: 100, after: Math.round(ktu * 100), cleared_shares: [] }));
     const res = await putKtu({ department_id: BRIGADE_ID, month: '2026-10', employee_id: 1951, ktu });
     expect(res.statusCode).toBe(200);
     expect(svc.setBrigadeKtu).toHaveBeenCalledWith(
-      BRIGADE_ID, '2026-10-01', 1951, Math.round(ktu * 10), 'user-1', expect.any(Function), {},
+      BRIGADE_ID, '2026-10-01', 1951, Math.round(ktu * 100), 'user-1', expect.any(Function), {},
     );
   });
 
-  it.each([-0.1, 2.3, 0.05, 1.25])('КТУ %s — 400', async ktu => {
+  it.each([-0.1, -0.01, 2.3, 2.21, 1.555, 0.001])('КТУ %s — 400', async ktu => {
     const res = await putKtu({ department_id: BRIGADE_ID, month: '2026-10', employee_id: 1951, ktu });
     expect(res.statusCode).toBe(400);
     expect(svc.setBrigadeKtu).not.toHaveBeenCalled();
@@ -835,7 +848,7 @@ describe('КТУ и «Доля» по галочке «Выработка» бе
     svc.listBrigadeSupervisorEmployeeIdsForDepartments.mockResolvedValue(new Set());
     svc.getBrigadeSalary.mockResolvedValue(tenOnWave());
     svc.query.mockResolvedValue(NAMES);
-    svc.setBrigadeKtu.mockImplementation(ktuWrites({ before: 10, after: 15, cleared_shares: [] }));
+    svc.setBrigadeKtu.mockImplementation(ktuWrites({ before: 100, after: 150, cleared_shares: [] }));
     svc.setBrigadeShare.mockImplementation(shareWrites(waveInputs()));
   });
   afterEach(() => { vi.useRealTimers(); });
@@ -916,7 +929,7 @@ describe('галочка начальника участка (370) — свои 
     svc.resolveTimesheetReadableDepartmentId.mockImplementation(async (_req: unknown, id: string) => id);
     svc.resolveTimesheetScope.mockResolvedValue('department');
     svc.getTimesheetSalary.mockResolvedValue({ rows: [] });
-    svc.setBrigadeKtu.mockImplementation(guardedKtu(10));
+    svc.setBrigadeKtu.mockImplementation(guardedKtu(100));
   });
   afterEach(() => { vi.useRealTimers(); });
 
@@ -947,19 +960,21 @@ describe('галочка начальника участка (370) — свои 
     expect((await getAs(BRIGADE_ID, '2026-07')).statusCode).toBe(403);
   });
 
-  it.each([0.8, 1.2, 1.6])('КТУ %s — в пределах начальника: локи табеля всех рабочих бригады и guard', async ktu => {
+  it.each([0.8, 1.2, 1.6, 0.85, 1.56])('КТУ %s — в пределах начальника: локи табеля всех рабочих бригады и guard', async ktu => {
     const res = await ktuAs(ktu);
     expect(res.statusCode).toBe(200);
     expect(svc.setBrigadeKtu).toHaveBeenCalledWith(
-      BRIGADE_ID, '2026-11-01', 1951, Math.round(ktu * 10), 'user-sup', expect.any(Function),
+      BRIGADE_ID, '2026-11-01', 1951, Math.round(ktu * 100), 'user-sup', expect.any(Function),
       { lockTimesheetEmployeeIds: [1951, 2325], guard: expect.any(Function) },
     );
   });
 
-  it.each([0.7, 1.7, 0, 2.2])('КТУ %s — 400 «от 0,8 до 1,6», записи нет', async ktu => {
+  it.each([0.7, 1.7, 0, 2.2, 0.79, 1.61])('КТУ %s — 400 «от 0,8 до 1,6», записи нет', async ktu => {
     const res = await ktuAs(ktu);
     expect(res.statusCode).toBe(400);
-    expect(res.body).toMatchObject({ code: 'KTU_OUT_OF_RANGE', error: 'КТУ — от 0,8 до 1,6 с шагом 0,1' });
+    expect(res.body).toMatchObject({
+      code: 'KTU_OUT_OF_RANGE', error: 'КТУ — от 0,8 до 1,6, не больше двух знаков после запятой',
+    });
     expect(svc.setBrigadeKtu).not.toHaveBeenCalled();
   });
 
@@ -994,14 +1009,14 @@ describe('галочка начальника участка (370) — свои 
   });
 
   it('КТУ ОТиЗ вне 0,8–1,6 (2,0) — 409 KTU_SET_BY_PAYROLL', async () => {
-    svc.setBrigadeKtu.mockImplementation(guardedKtu(20));
+    svc.setBrigadeKtu.mockImplementation(guardedKtu(200));
     const res = await ktuAs(1.2);
     expect(res.statusCode).toBe(409);
     expect(res.body).toMatchObject({ code: 'KTU_SET_BY_PAYROLL', error: 'КТУ 2,0 поставил ОТиЗ — изменить его может только ОТиЗ' });
   });
 
   it('у рабочего вписана доля — 409 SHARE_FIXED', async () => {
-    svc.setBrigadeKtu.mockImplementation(guardedKtu(10, [{ '?column?': 1 }]));
+    svc.setBrigadeKtu.mockImplementation(guardedKtu(100, [{ '?column?': 1 }]));
     const res = await ktuAs(1.2);
     expect(res.statusCode).toBe(409);
     expect(res.body.code).toBe('SHARE_FIXED');
@@ -1012,10 +1027,10 @@ describe('галочка начальника участка (370) — свои 
     expect(svc.setBrigadeKtu).not.toHaveBeenCalled();
   });
 
-  it('обе галочки — уровень «Выработка»: 0,0…2,2 и без guard', async () => {
+  it('обе галочки — уровень «Выработка»: 0,00…2,20 и без guard', async () => {
     svc.getRequestBrigadeSalaryLevel.mockResolvedValue({ kind: 'output' });
-    svc.setBrigadeKtu.mockImplementation(ktuWrites({ before: 10, after: 22, cleared_shares: [] }));
+    svc.setBrigadeKtu.mockImplementation(ktuWrites({ before: 100, after: 220, cleared_shares: [] }));
     expect((await ktuAs(2.2)).statusCode).toBe(200);
-    expect(svc.setBrigadeKtu).toHaveBeenCalledWith(BRIGADE_ID, '2026-11-01', 1951, 22, 'user-sup', expect.any(Function), {});
+    expect(svc.setBrigadeKtu).toHaveBeenCalledWith(BRIGADE_ID, '2026-11-01', 1951, 220, 'user-sup', expect.any(Function), {});
   });
 });

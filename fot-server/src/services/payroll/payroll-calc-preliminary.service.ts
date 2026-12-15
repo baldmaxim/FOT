@@ -23,10 +23,11 @@ import {
 } from '../timesheet-department-assignments.service.js';
 import { fetchTimesheetDataForEmployees, type IExportDayValue } from '../timesheet-export.service.js';
 import {
-  DEFAULT_KTU_TENTHS,
+  DEFAULT_KTU_HUNDREDTHS,
   loadBrigadeSalaryInputs,
   type IBrigadeSalaryInputs,
 } from './brigade-salary-inputs.service.js';
+import { hundredthsToKtu } from './brigade-salary.calc.js';
 import { computeBrigadePreliminaryShares, type IBrigadeShares } from './brigade-salary.service.js';
 import { buildBasisDraftsForDays, emptyAbsenceDays, type IBasisDayValue } from './payroll-basis.service.js';
 import type { ICalcMonthBasis, IMonthBrigadeDays } from './payroll-month-basis.service.js';
@@ -139,7 +140,7 @@ export const resolveOpenBrigadeShares = async (
       output_amount: null,
       rows: context.memberIds.filter(employeeId => !salariedAll(employeeId)).map(employeeId => ({
         employee_id: employeeId,
-        ktu: ((inputs.ktu.get(employeeId) ?? DEFAULT_KTU_TENTHS) / 10).toFixed(1),
+        ktu: hundredthsToKtu(inputs.ktu.get(employeeId) ?? DEFAULT_KTU_HUNDREDTHS),
         counted_minutes: 0,
         amount: null,
         source: 'live' as const,
