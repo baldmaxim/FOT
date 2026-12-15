@@ -12,6 +12,12 @@ import {
   type IHousingAllowanceRow,
   type IPayrollSupplementRow,
 } from '../../../services/payrollRegistryService';
+import {
+  oneTimeDuplicateQuestion,
+  oneTimeRestoreQuestion,
+  runDocumentRestore,
+  type DocumentRestoreStatus,
+} from '../../../utils/documentRestore';
 import { formatDate } from '../../../utils/formatMoney';
 import { moscowTodayIso } from '../../../utils/moscowDate';
 import {
@@ -21,7 +27,14 @@ import {
   stayRemovalMode,
   supplementPeriod,
   supplementRowKey,
+  type ISupplementRegistryRow,
 } from '../../../utils/payrollRegistries';
+import { refreshSalaryModeQueries } from '../../../utils/salaryModeCache';
+
+/** ↺ «Вернуть» (миграция 419) — только у разовой доплаты: плановую снимают новой версией периода. */
+export const canRestoreSupplementRow = (row: ISupplementRegistryRow): boolean => (
+  row.supplement?.kind === 'one_time' && row.supplement.id !== null && canEditSupplement(row.supplement)
+);
 
 /**
  * 🗑 «Убрать» и перечитывание на вкладках «Доплаты» («Доплата за месяц», «Плановые доплаты», «Квартира»): одна логика.
@@ -89,6 +102,31 @@ export const useSupplementRemoval = () => {
     }, refreshSupplements);
   };
 
+  /**
+   * ↺ «Вернуть» удалённую разовую (миграция 419): вопрос → запрос; такая же действующая — второй вопрос «Вернуть всё
+   * равно?». После — всё, где видна сумма к выплате (листки, ЛК, счётчик): удаление их тоже меняло.
+   */
+  const restoreSupplement = async (row: IPayrollSupplementRow) => {
+    const { id, deleted_at: stamp } = row;
+    if (busyKey !== null || row.kind !== 'one_time' || id === null || !stamp) return;
+    if (!window.confirm(oneTimeRestoreQuestion(row))) return;
+    setBusyKey(supplementRowKey(row));
+    try {
+      const status: DocumentRestoreStatus | 'cancelled' = await runDocumentRestore(
+        stamp,
+        body => payrollRegistryService.restoreOneTime(id, body),
+        duplicates => window.confirm(oneTimeDuplicateQuestion(row.full_name, duplicates)),
+      );
+      if (status === 'already_active') toast.info('Уже восстановлено');
+    } catch (err) {
+      toast.error(err instanceof ApiError && err.message ? err.message : 'Не удалось вернуть');
+    } finally {
+      setBusyKey(null);
+      void refreshSupplements();
+      void refreshSalaryModeQueries(queryClient);
+    }
+  };
+
   /** key — ключ нажатой строки: одно проживание в «Доплате за месяц» — строка на каждый месяц. */
   const removeHousing = async (row: IHousingAllowanceRow, key = housingRowKey(row)) => {
     if (busyKey !== null) return;
@@ -116,6 +154,7 @@ export const useSupplementRemoval = () => {
   return {
     busyKey,
     removeSupplement,
+    restoreSupplement,
     removeHousing,
     refreshSupplements,
     refreshHousing,

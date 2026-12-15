@@ -43,7 +43,7 @@ import { SupplementFilesModal } from './SupplementFilesModal';
 import { SupplementForm } from './SupplementForm';
 import { StayCheckoutModal } from './StayCheckoutModal';
 import { useSupplementFileOpen } from './useSupplementFileOpen';
-import { useSupplementRemoval } from './useSupplementRemoval';
+import { canRestoreSupplementRow, useSupplementRemoval } from './useSupplementRemoval';
 import fileStyles from './SupplementFiles.module.css';
 import tableStyles from '../../ui/registry/RegistryTable.module.css';
 import styles from '../../ui/registry/RegistryTabs.module.css';
@@ -122,7 +122,7 @@ export const SupplementRegistry: FC<ISupplementRegistryProps> = ({ canEdit, onCl
   const months = useRegistryMonths();
   const rates = usePayrollRates();
   const {
-    busyKey, removeSupplement, removeHousing, refreshSupplements, refreshHousing,
+    busyKey, removeSupplement, restoreSupplement, removeHousing, refreshSupplements, refreshHousing,
     housingCheckout, closeHousingCheckout, checkoutHousing,
   } = useSupplementRemoval();
   const [filterOpen, setFilterOpen] = useState(false);
@@ -268,6 +268,8 @@ export const SupplementRegistry: FC<ISupplementRegistryProps> = ({ canEdit, onCl
           canEditRow={canEditSupplementRow}
           onCopy={canEdit ? handleCopy : undefined}
           canCopyRow={canCopySupplementRow}
+          onRestore={canEdit ? row => { if (row.supplement) void restoreSupplement(row.supplement); } : undefined}
+          canRestoreRow={canRestoreSupplementRow}
           busyKey={busyKey}
           groupRows={EMPLOYEE_ROW_GROUP}
           cellRenderers={cellRenderers}

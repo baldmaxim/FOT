@@ -1,5 +1,6 @@
 import { apiClient } from '../api/client';
 import type { ITableExportSnapshot } from '../utils/tableView';
+import type { DocumentRestoreStatus, IDocumentRestoreBody } from '../utils/documentRestore';
 import {
   fetchFileUrl,
   NO_FILE_CHANGES,
@@ -452,6 +453,10 @@ export const payrollRegistryService = {
     await apiClient.delete(`/payroll/supplements/one-time/${id}`);
   },
 
+  /** «Вернуть» удалённую (миграция 419); такая же действующая — 409 DOCUMENT_RESTORE_DUPLICATE. */
+  restoreOneTime: async (id: number, body: IDocumentRestoreBody): Promise<DocumentRestoreStatus> =>
+    (await apiClient.post<{ status: DocumentRestoreStatus }>(`/payroll/supplements/one-time/${id}/restore`, body)).status,
+
   listSupplementReasons: (signal?: AbortSignal) =>
     list<IPayrollSupplementReason>('/payroll/supplement-reasons', signal),
 
@@ -569,6 +574,10 @@ export const payrollRegistryService = {
   removeDeduction: async (id: number): Promise<void> => {
     await apiClient.delete(`/payroll/staff-deductions/${id}`);
   },
+
+  /** «Вернуть» удалённое (миграция 419); такое же действующее — 409 DOCUMENT_RESTORE_DUPLICATE. */
+  restoreDeduction: async (id: number, body: IDocumentRestoreBody): Promise<DocumentRestoreStatus> =>
+    (await apiClient.post<{ status: DocumentRestoreStatus }>(`/payroll/staff-deductions/${id}/restore`, body)).status,
 
   /** Объекты для «Места» нарушения (миграция 383) — тот же список, что у кадров. */
   listDeductionObjects: (signal?: AbortSignal) =>

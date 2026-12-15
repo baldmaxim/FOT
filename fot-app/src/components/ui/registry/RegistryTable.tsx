@@ -2,7 +2,7 @@ import {
   useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactElement,
   type ReactNode,
 } from 'react';
-import { Copy, Pencil, Trash2 } from 'lucide-react';
+import { Copy, Pencil, RotateCcw, Trash2 } from 'lucide-react';
 
 import { ColumnValuesFilterPopover } from '../ColumnValuesFilterPopover';
 import { TableSortHeader } from '../TableSortHeader';
@@ -46,7 +46,7 @@ const NO_WIDTHS: ColumnWidths = {};
 
 /** Подсветка строки таблицы-реестра и подсказка при наведении. */
 export interface IRegistryRowTone {
-  /** deleted — удалённая доплата или удержание (миграция 402): зачёркнута, без ✎ и 🗑. */
+  /** deleted — удалённая доплата или удержание (миграция 402): зачёркнута, без ✎ и 🗑 (↺ «Вернуть» — onRestore). */
   tone: 'dismissed' | 'brigade' | 'deleted';
   hint: string;
 }
@@ -82,6 +82,9 @@ export interface IRegistryTableProps<Row> {
    */
   onCopy?: (row: Row) => void;
   canCopyRow?: (row: Row) => boolean;
+  /** Передан — у удалённой строки ↺ «Вернуть» на месте ✎ (миграция 419); canRestoreRow не передано — как 🗑. */
+  onRestore?: (row: Row) => void;
+  canRestoreRow?: (row: Row) => boolean;
   /** Строка, которую удаляют: её кнопки неактивны. */
   busyKey?: string | number | null;
   /** Таблица в модальном окне: фильтр столбца — над окном. */
@@ -132,7 +135,8 @@ export interface IRegistryTableProps<Row> {
  */
 export const RegistryTable = <Row,>({
   columns, rows, sizeRows = rows, visibleRows, view, onViewChange, loading, label, rowKey, rowLabel,
-  onEdit, onDelete, deleteLabel = 'Удалить', canEditRow, canDeleteRow, onCopy, canCopyRow, busyKey = null,
+  onEdit, onDelete, deleteLabel = 'Удалить', canEditRow, canDeleteRow, onCopy, canCopyRow, onRestore, canRestoreRow,
+  busyKey = null,
   raisedFilters = false, onFilterOpenChange,
   onRowClick, footer = null, groupRows, cellRenderers, rowTone, headerLeads, columnWidths = NO_WIDTHS, onColumnWidth, dismissedFilter,
   emptyFilterFirst = false,
@@ -146,7 +150,7 @@ export const RegistryTable = <Row,>({
     () => (filterFor ? columnFilterOptions(rows, columns, view.filters, filterFor.key, { emptyFirst: emptyFilterFirst }) : []),
     [filterFor, rows, columns, view.filters, emptyFilterFirst],
   );
-  const withActions = onEdit !== undefined || onDelete !== undefined || onCopy !== undefined;
+  const withActions = onEdit !== undefined || onDelete !== undefined || onCopy !== undefined || onRestore !== undefined;
   const actionsWidth = onCopy ? REGISTRY_ACTIONS_WIDE_WIDTH : REGISTRY_ACTIONS_WIDTH;
   const actionsWidthTouch = onCopy ? REGISTRY_ACTIONS_WIDE_WIDTH_TOUCH : REGISTRY_ACTIONS_WIDTH_TOUCH;
   const columnCount = columns.length + (withActions ? 2 : 1);
@@ -332,6 +336,7 @@ export const RegistryTable = <Row,>({
             const editable = !deletedRow && (canEditRow ? canEditRow(row) : true);
             const deletable = !deletedRow && (canDeleteRow ? canDeleteRow(row) : editable);
             const copyable = onCopy !== undefined && (canCopyRow ? canCopyRow(row) : true);
+            const restorable = deletedRow && onRestore !== undefined && (canRestoreRow ?? canDeleteRow ?? canEditRow ?? (() => true))(row);
             const group = groups?.[index] ?? null;
             // Не первая строка группы: столбцы сотрудника пустые на экране, текст — для экранного диктора.
             const repeated = group !== null && !group.first;
@@ -390,7 +395,7 @@ export const RegistryTable = <Row,>({
                 {withActions && (
                   // ✎ и 🗑 — не клик по строке: у кликабельной строки («Квартира») окно строки не открывается.
                   <td className={styles.cellActions} onClick={event => event.stopPropagation()}>
-                    {((onEdit && editable) || (onDelete && deletable) || copyable) && (
+                    {((onEdit && editable) || (onDelete && deletable) || copyable || restorable) && (
                       <span className={styles.actions}>
                         {/* Строка без «Копировать» — на его месте пусто: ✎ и 🗑 всех строк в своих столбцах. */}
                         {onCopy && (copyable ? (
@@ -405,8 +410,8 @@ export const RegistryTable = <Row,>({
                             <Copy size={14} aria-hidden="true" />
                           </button>
                         ) : <span className={styles.iconSlot} aria-hidden="true" />)}
-                        {/* 🗑 без ✎ — на месте ✎ пусто: корзины всех строк в одном столбце. */}
-                        {onEdit && (editable ? (
+                        {/* 🗑 без ✎ — на месте ✎ пусто: корзины всех строк в одном столбце. У удалённой — ↺. */}
+                        {(onEdit || onRestore) && (onEdit && editable ? (
                           <button
                             type="button"
                             className={styles.iconBtn}
@@ -416,6 +421,17 @@ export const RegistryTable = <Row,>({
                             disabled={busyKey === key}
                           >
                             <Pencil size={14} aria-hidden="true" />
+                          </button>
+                        ) : restorable && onRestore ? (
+                          <button
+                            type="button"
+                            className={styles.iconBtn}
+                            title="Вернуть"
+                            aria-label={`Вернуть: ${rowLabel(row)}`}
+                            onClick={() => onRestore(row)}
+                            disabled={busyKey === key}
+                          >
+                            <RotateCcw size={14} aria-hidden="true" />
                           </button>
                         ) : <span className={styles.iconSlot} aria-hidden="true" />)}
                         {onDelete && deletable && (

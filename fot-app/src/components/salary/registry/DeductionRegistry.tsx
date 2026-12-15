@@ -24,6 +24,7 @@ const PAYROLL_DEDUCTIONS_API: IDeductionRegistryApi<IDeductionRegistryRow> = {
   listStaff: (months, signal) => payrollRegistryService.listDeductions(months.param, signal),
   canEditStaff: row => row.can_edit,
   removeStaff: payrollRegistryService.removeDeduction,
+  restoreStaff: payrollRegistryService.restoreDeduction,
   staffEditor: {
     searchEmployees: payrollRegistryService.searchEmployees,
     add: payrollRegistryService.addDeduction,

@@ -24,6 +24,7 @@ const STAFF_DEDUCTIONS_API: IDeductionRegistryApi<IStaffDeduction> = {
     .filter(row => staffDeductionInMonths(row, months.value)),
   canEditStaff: () => true,
   removeStaff: staffDeductionService.remove,
+  restoreStaff: staffDeductionService.restore,
   staffEditor: {
     searchEmployees: staffDeductionService.searchEmployees,
     add: staffDeductionService.add,

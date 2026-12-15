@@ -361,7 +361,8 @@ export type IPayrollTermsChange =
 export interface IPlannedDeductionChange {
   id: number;
   planned_id: number;
-  action: 'assigned' | 'changed' | 'closed' | 'removed';
+  /** restored — «Вернуть» удалённое (миграция 419), «стало» — весь период. */
+  action: 'assigned' | 'changed' | 'closed' | 'removed' | 'restored';
   kind_name: string | null;
   subkind_name: string | null;
   amount: string | null;

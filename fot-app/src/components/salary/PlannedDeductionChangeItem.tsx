@@ -39,7 +39,7 @@ const author = (change: IPlannedDeductionChange): string => {
 /**
  * Запись «Истории изменений» карточки о плановом удержании (миграция 357): назначено, изменено («было → стало»: сумма
  * и сумма последнего месяца, а вид и период — если менялись), убрано с месяца (период закрыт, прошлые месяцы
- * удержаны), удалено.
+ * удержаны), удалено, возвращено (миграция 419).
  */
 export const PlannedDeductionChangeItem: FC<IPlannedDeductionChangeItemProps> = ({ change }) => {
   const removed = change.action === 'removed';
@@ -64,6 +64,9 @@ export const PlannedDeductionChangeItem: FC<IPlannedDeductionChangeItemProps> = 
       <div className={styles.amounts}>
         {change.action === 'assigned' && (
           <span className={styles.amount}>назначено {amounts(change.amount, change.last_month_amount)}</span>
+        )}
+        {change.action === 'restored' && (
+          <span className={styles.amount}>возвращено {amounts(change.amount, change.last_month_amount)}</span>
         )}
         {change.action === 'changed' && (
           <>

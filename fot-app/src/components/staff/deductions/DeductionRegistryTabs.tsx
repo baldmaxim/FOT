@@ -41,6 +41,7 @@ import {
 } from '../../../utils/plannedDeductionTable';
 import { staffDeductionKindLabel } from '../../../utils/staffDeductionTable';
 import type { ITableExportSnapshot } from '../../../utils/tableView';
+import type { DocumentRestoreStatus, IDocumentRestoreBody } from '../../../utils/documentRestore';
 import { FilePreviewModal } from '../../documents/FilePreviewModal';
 import { SupplementFilesModal } from '../../salary/registry/SupplementFilesModal';
 import fileStyles from '../../salary/registry/SupplementFiles.module.css';
@@ -55,6 +56,7 @@ import { PlannedDeductionBatchForm } from './PlannedDeductionBatchForm';
 import { PlannedDeductionForm, type IPlannedDeductionEditorApi } from './PlannedDeductionForm';
 import { StaffDeductionBatchForm } from './StaffDeductionBatchForm';
 import { StaffDeductionModal, type IStaffDeductionEditorApi } from './StaffDeductionModal';
+import { canRestoreMonthRow, useDeductionRestore } from './useDeductionRestore';
 
 type DeductionTab = 'month' | 'planned';
 
@@ -75,6 +77,8 @@ export interface IDeductionRegistryApi<Staff extends IStaffDeduction> {
   /** Можно ли ✎ и 🗑 помесячной строки (в «Зарплате» — can_edit строки). */
   canEditStaff: (row: Staff) => boolean;
   removeStaff: (id: number) => Promise<void>;
+  /** ↺ «Вернуть» удалённое (миграция 419). */
+  restoreStaff: (id: number, body: IDocumentRestoreBody) => Promise<DocumentRestoreStatus>;
   staffEditor: IStaffDeductionEditorApi;
   planned: IPlannedDeductionApi;
   /** Поиск «Добавить сотрудника» планового — тот же, что у помесячного. */
@@ -278,6 +282,9 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
     plannedDeductionRemovalQuestion(row, moscowTodayIso()),
     () => api.planned.remove(row),
   );
+  const { restoreMonthRow, restorePlannedRow } = useDeductionRestore({
+    restoreStaff: api.restoreStaff, planned: api.planned, busyKey, setBusyKey,
+  });
 
   /** Документ участка строки — свежий (revision и строки), не из таблицы. */
   const loadDistribution = async (id: number, key: string): Promise<IDistributionDocument | null> => {
@@ -364,6 +371,8 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
           canEditRow={canEditMonthRow}
           onCopy={canEdit ? copyMonthRow : undefined}
           canCopyRow={canCopyMonthRow}
+          onRestore={canEdit ? restoreMonthRow : undefined}
+          canRestoreRow={canRestoreMonthRow}
           busyKey={busyKey}
           groupRows={EMPLOYEE_ROW_GROUP}
           isDeleted={isDeletedDocument}
@@ -395,6 +404,7 @@ export const DeductionRegistryTabs = <Staff extends IStaffDeduction,>({
           onEdit={canEdit ? row => setEditor({ mode: 'planned', row }) : undefined}
           onDelete={canEdit ? row => { void removePlanned(row, plannedRowKey(row)); } : undefined}
           onCopy={canEdit ? row => setEditor({ mode: 'add-planned', source: row }) : undefined}
+          onRestore={canEdit ? row => restorePlannedRow(row, plannedRowKey(row)) : undefined}
           deleteLabel="Убрать"
           canEditRow={canEditPlannedRow}
           busyKey={busyKey}

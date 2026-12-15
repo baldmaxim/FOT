@@ -1,5 +1,6 @@
 import { apiClient } from '../api/client';
 import type { ITableExportSnapshot } from '../utils/tableView';
+import type { DocumentRestoreStatus, IDocumentRestoreBody } from '../utils/documentRestore';
 import {
   fetchFileUrl,
   NO_FILE_CHANGES,
@@ -213,6 +214,9 @@ export interface IStaffDeductionKindPayload {
 
 interface IApiResponse<T> { success: boolean; data: T }
 
+/** Ответ «Вернуть» (миграция 419): вернули или уже действует. */
+interface IRestoreResponse { success: boolean; status: DocumentRestoreStatus }
+
 /** «Добавить сотрудника»: работающие и уволенные за месяцы выбора; уволенному — месяц не позже увольнения. */
 export interface IStaffDeductionCandidate extends IDormitoryCandidate {
   /** YYYY-MM-DD; работающий — null (старый сервер поля не присылает). */
@@ -273,6 +277,10 @@ export const plannedDeductionApi = (base: string) => ({
     });
     return res.action;
   },
+
+  /** «Вернуть» удалённое целиком (419): пересечение — 409 PLANNED_DEDUCTION_EXISTS, изменили — DOCUMENT_RESTORE_STALE. */
+  restore: async (id: number, body: Pick<IDocumentRestoreBody, 'expected_deleted_at'>): Promise<DocumentRestoreStatus> =>
+    (await apiClient.post<IRestoreResponse>(`${base}/${id}/restore`, body)).status,
 });
 
 export type IPlannedDeductionApi = ReturnType<typeof plannedDeductionApi>;
@@ -332,6 +340,10 @@ export const staffDeductionService = {
   remove: async (deductionId: number): Promise<void> => {
     await apiClient.delete<IApiResponse<IStaffDeduction>>(`/staff-deductions/${deductionId}`);
   },
+
+  /** «Вернуть» удалённое (419); такое же действующее — 409 DOCUMENT_RESTORE_DUPLICATE. */
+  restore: async (deductionId: number, body: IDocumentRestoreBody): Promise<DocumentRestoreStatus> =>
+    (await apiClient.post<IRestoreResponse>(`/staff-deductions/${deductionId}/restore`, body)).status,
 
   /** xlsx ровно той таблицы, что на экране: сортировка и фильтры уже применены. */
   exportTable: async (table: ITableExportSnapshot): Promise<{ blob: Blob; filename: string }> =>
