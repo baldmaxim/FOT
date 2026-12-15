@@ -147,6 +147,8 @@ router.get('/supplements/one-time/candidates', termsEdit, payrollSupplementsCont
 router.post('/supplements/one-time/batch', termsEdit, acceptSupplementFiles, payrollSupplementsController.addOneTimeBatch);
 router.patch('/supplements/one-time/:id', termsEdit, acceptSupplementFiles, payrollSupplementsController.updateOneTime);
 router.delete('/supplements/one-time/:id', termsEdit, payrollSupplementsController.removeOneTime);
+// «Вернуть» удалённое (миграция 419) — право как у DELETE.
+router.post('/supplements/one-time/:id/restore', termsEdit, payrollSupplementsController.restoreOneTime);
 // Ссылка на файл разовой доплаты (5 минут) — по клику.
 router.get('/supplements/one-time/:id/files/:fileId/url', termsView, payrollSupplementsController.fileUrl);
 // Основания разовой доплаты (миграция 340): список общий, переименование меняет основание и у доплат.
@@ -185,6 +187,7 @@ router.post('/staff-deductions/batch', termsEdit, acceptSupplementFiles, payroll
 router.patch('/staff-deductions/:id', termsEdit, acceptSupplementFiles, payrollStaffDeductionsController.update);
 router.get('/staff-deductions/:id/files/:fileId/url', deductionsView, payrollStaffDeductionsController.fileUrl);
 router.delete('/staff-deductions/:id', termsEdit, payrollStaffDeductionsController.remove);
+router.post('/staff-deductions/:id/restore', termsEdit, payrollStaffDeductionsController.restore);
 // «Плановые удержания» (миграция 357): те же записи, что у кадров; by-month — развёртка по месяцам, как в расчёте.
 router.get('/planned-deductions', deductionsView, payrollPlannedDeductionsController.list);
 router.get('/planned-deductions/by-month', deductionsView, payrollPlannedDeductionsController.listByMonth);
@@ -193,6 +196,7 @@ router.post('/planned-deductions/batch', termsEdit, acceptSupplementFiles, payro
 router.patch('/planned-deductions/:id', termsEdit, acceptSupplementFiles, payrollPlannedDeductionsController.update);
 router.get('/planned-deductions/:id/files/:fileId/url', deductionsView, payrollPlannedDeductionsController.fileUrl);
 router.delete('/planned-deductions/:id', termsEdit, payrollPlannedDeductionsController.remove);
+router.post('/planned-deductions/:id/restore', termsEdit, payrollPlannedDeductionsController.restore);
 // «Экспорт» видимых строк таблицы (:table — housing, supplements, compensation-stops, overtime-stops, dormitory-allowances,
 // dormitory-stays, deductions, planned-deductions, summary).
 router.post('/registry/:table/export', deductionsView, payrollRegistryController.exportTable);

@@ -21,6 +21,7 @@ const ALLOWED: Record<string, Record<string, string>> = {
     'services/staff-deduction-distribution.service.ts': 'документ участка (404): строки текущей версии, и удалённые',
     'services/staff-deduction-distribution-preview.ts': 'документ участка (404): «было», предупреждения — действующие',
     'services/staff-deduction-distribution-write.service.ts': 'документ участка (404): инвариант — действующие строки',
+    'services/payroll/payroll-document-restore.service.ts': '«Вернуть» (419): дубли — действующие, deleted_at IS NULL',
   },
   payroll_planned_deductions: {
     'services/payroll/payroll-month-deductions.sql.ts': 'денежный фрагмент, deleted_at IS NULL',
@@ -31,6 +32,7 @@ const ALLOWED: Record<string, Record<string, string>> = {
   payroll_one_time_supplements: {
     'services/payroll/payroll-one-time-active.sql.ts': 'денежный фрагмент, deleted_at IS NULL',
     'services/payroll/payroll-supplements.service.ts': 'реестр (флаг includeDeleted), запись, файлы',
+    'services/payroll/payroll-document-restore.service.ts': '«Вернуть» (419): дубли — действующие, deleted_at IS NULL',
   },
 };
 

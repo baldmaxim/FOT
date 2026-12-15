@@ -19,6 +19,10 @@ const service = vi.hoisted(() => ({
 }));
 vi.mock('../services/payroll/payroll-planned-deductions.service.js', () => service);
 
+// «Вернуть» (миграция 419): сервис возврата — заглушка, блокировки и пересечение проверяет PG-тест.
+const restoreService = vi.hoisted(() => ({ restorePlannedDeduction: vi.fn() }));
+vi.mock('../services/payroll/payroll-document-restore.service.js', () => restoreService);
+
 const employees = vi.hoisted(() => ({
   getEmployeeState: vi.fn(async () => ({
     employment_status: 'active', dismissal_date: null, is_archived: false, is_contractor: false,
@@ -368,5 +372,65 @@ describe('ссылка на файл (403)', () => {
     await handlers.fileUrl(urlReq(), inside);
     expect(inside.statusCode).toBe(200);
     access.scope.mockResolvedValue({ kind: 'employees', employeeIds: null } as never);
+  });
+});
+
+describe('«Вернуть» (миграция 419)', () => {
+  const DELETED_AT = '2026-11-10T09:00:00.123456Z';
+  const restoreReq = (body: unknown) => makeReq({ params: { id: '5' }, body } as never);
+
+  it('вернули целиком: 200 restored, актор — пользователь, аудит RESTORED с источником раздела', async () => {
+    restoreService.restorePlannedDeduction.mockImplementation(async (_id: number, _actor: string, options: AuditOptions) => {
+      await options.audit?.({}, ROW);
+      return { status: 'restored', row: ROW };
+    });
+    const res = makeRes();
+    await handlers.restore(restoreReq({ expected_deleted_at: DELETED_AT }), res);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toMatchObject({ success: true, status: 'restored', data: { id: 5 } });
+    expect(restoreService.restorePlannedDeduction).toHaveBeenCalledWith(
+      5, 'user-1', expect.objectContaining({ expectedDeletedAt: DELETED_AT }),
+    );
+    expect(audit.logFromRequestWithClient).toHaveBeenCalledWith(
+      {}, expect.anything(), 'user-1', 'PAYROLL_PLANNED_DEDUCTION_RESTORED',
+      expect.objectContaining({ entityId: '5', details: expect.objectContaining({ source: 'test', amount: '5000.00' }) }),
+    );
+  });
+
+  it('confirm_duplicate_ids у планового — 400; нет права — 403; сервис не вызывается', async () => {
+    const bad = makeRes();
+    await handlers.restore(restoreReq({ expected_deleted_at: DELETED_AT, confirm_duplicate_ids: [9] }), bad);
+    expect(bad.statusCode).toBe(400);
+    access.canWrite.mockResolvedValueOnce(false);
+    const denied = makeRes();
+    await handlers.restore(restoreReq({ expected_deleted_at: DELETED_AT }), denied);
+    expect(denied.statusCode).toBe(403);
+    expect(restoreService.restorePlannedDeduction).not.toHaveBeenCalled();
+  });
+
+  it('пересечение — 409 PLANNED_DEDUCTION_EXISTS; удалили снова — 409 STALE; уже действует — 200 без аудита', async () => {
+    restoreService.restorePlannedDeduction.mockResolvedValueOnce({ status: 'exists', existing: { ...ROW, id: 6 } });
+    const overlap = makeRes();
+    await handlers.restore(restoreReq({ expected_deleted_at: DELETED_AT }), overlap);
+    expect(overlap.statusCode).toBe(409);
+    expect(overlap.body.code).toBe('PLANNED_DEDUCTION_EXISTS');
+
+    restoreService.restorePlannedDeduction.mockResolvedValueOnce({ status: 'stale' });
+    const stale = makeRes();
+    await handlers.restore(restoreReq({ expected_deleted_at: DELETED_AT }), stale);
+    expect(stale.statusCode).toBe(409);
+    expect(stale.body.code).toBe('DOCUMENT_RESTORE_STALE');
+
+    restoreService.restorePlannedDeduction.mockResolvedValueOnce({ status: 'already_active', row: ROW });
+    const active = makeRes();
+    await handlers.restore(restoreReq({ expected_deleted_at: DELETED_AT }), active);
+    expect(active.statusCode).toBe(200);
+    expect(active.body.status).toBe('already_active');
+    expect(audit.logFromRequestWithClient).not.toHaveBeenCalled();
+
+    restoreService.restorePlannedDeduction.mockResolvedValueOnce(null);
+    const missing = makeRes();
+    await handlers.restore(restoreReq({ expected_deleted_at: DELETED_AT }), missing);
+    expect(missing.statusCode).toBe(404);
   });
 });

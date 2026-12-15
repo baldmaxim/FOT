@@ -43,6 +43,8 @@ router.post('/planned/batch', deductionsEdit, acceptSupplementFiles, c.plannedAd
 router.patch('/planned/:id', deductionsEdit, acceptSupplementFiles, c.plannedUpdate);
 router.get('/planned/:id/files/:fileId/url', deductionsView, c.plannedFileUrl);
 router.delete('/planned/:id', deductionsEdit, c.plannedRemove);
+// «Вернуть» удалённое (миграция 419) — право как у DELETE.
+router.post('/planned/:id/restore', deductionsEdit, c.plannedRestore);
 // «Питание на участок» (миграция 404): сумма участка делится по дням табеля одним документом.
 router.get('/distributions/sites', deductionsEdit, distributions.sites);
 router.post('/distributions/preview', deductionsEdit, distributions.preview);
@@ -56,5 +58,6 @@ router.post('/batch', deductionsEdit, acceptSupplementFiles, c.addBatch);
 router.patch('/:id', deductionsEdit, acceptSupplementFiles, c.update);
 router.get('/:id/files/:fileId/url', deductionsView, c.fileUrl);
 router.delete('/:id', deductionsEdit, c.remove);
+router.post('/:id/restore', deductionsEdit, c.restore);
 
 export default router;

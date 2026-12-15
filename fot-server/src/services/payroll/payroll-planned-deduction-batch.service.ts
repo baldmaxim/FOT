@@ -56,7 +56,7 @@ export const addPlannedDeductionBatch = async (input: {
       await lockPayrollEmployeesInOrder(client, items.map(item => item.employeeId));
       const refusals: IPayrollBatchRefusal[] = [];
       for (const item of items) {
-        const existing = await findPlannedOverlap(client, item.employeeId, { ...input.fields, amount: item.amount }, null);
+        const existing = await findPlannedOverlap(client, item.employeeId, input.fields, null);
         if (existing) {
           refusals.push({ employee_id: item.employeeId, code: 'PLANNED_DEDUCTION_EXISTS', error: input.overlapMessage(existing) });
         }

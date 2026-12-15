@@ -100,7 +100,7 @@ export interface IPlannedDeductionInput {
 export interface IPlannedDeductionChange {
   id: number;
   planned_id: number;
-  action: 'assigned' | 'changed' | 'closed' | 'removed';
+  action: 'assigned' | 'changed' | 'closed' | 'removed' | 'restored';
   kind_name: string | null;
   subkind_name: string | null;
   amount: string | null;
@@ -276,7 +276,7 @@ export const getPlannedDeduction = async (id: number): Promise<IPlannedDeduction
     [id],
   ))[0] ?? null;
 
-const readRow = async (client: PoolClient, id: number, lock: boolean): Promise<IPlannedDeduction | null> =>
+export const readRow = async (client: PoolClient, id: number, lock: boolean): Promise<IPlannedDeduction | null> =>
   (await client.query<IPlannedDeduction>(
     `SELECT ${SELECT_COLUMNS} FROM payroll_planned_deductions p ${SELECT_JOINS}
       WHERE p.id = $1${lock ? ' FOR UPDATE OF p' : ''}`,
@@ -289,7 +289,7 @@ const monthStart = (month: string | null): string | null => (month === null ? nu
 export const findOverlap = async (
   client: PoolClient,
   employeeId: number,
-  input: IPlannedDeductionInput,
+  input: Pick<IPlannedDeductionInput, 'kind_id' | 'subkind_id' | 'month_from' | 'month_to'>,
   exceptId: number | null,
 ): Promise<IPlannedDeduction | null> => {
   const found = await client.query<{ id: number }>(
@@ -311,7 +311,7 @@ export const findOverlap = async (
 
 type ChangeAction = IPlannedDeductionChange['action'];
 
-const insertChange = async (
+export const insertChange = async (
   client: PoolClient,
   change: { action: ChangeAction; plannedId: number; employeeId: number; after: IPlannedDeduction | null;
     before: IPlannedDeduction | null; actorId: string | null },

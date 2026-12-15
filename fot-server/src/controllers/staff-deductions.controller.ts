@@ -30,6 +30,7 @@ import { moscowTodayIso } from '../utils/date.utils.js';
 import { handlePayrollZodError, parsePayrollDictionaryId } from './payroll-dictionary.helpers.js';
 import { deductionFileUrlHandler } from './payroll-deduction-files.handlers.js';
 import { includeDeletedQuery, resolveDeleter } from './payroll-document-deletion.js';
+import { createStaffDeductionRestoreHandler } from './staff-deduction-restore.handler.js';
 import { createPlannedDeductionBatchHandler } from './planned-deduction-batch.handlers.js';
 import { createPlannedDeductionHandlers } from './planned-deduction-handlers.js';
 import {
@@ -305,6 +306,8 @@ export const staffDeductionsController = {
   }),
   update,
   remove,
+  // «Вернуть» удалённое (миграция 419): право — как у DELETE.
+  restore: createStaffDeductionRestoreHandler({ canWrite: canWriteDeduction, logPrefix: 'staffDeductions' }),
   fileUrl,
   exportTable,
   addKind,
@@ -319,6 +322,7 @@ export const staffDeductionsController = {
   }),
   plannedUpdate: planned.update,
   plannedRemove: planned.remove,
+  plannedRestore: planned.restore,
   plannedFileUrl: planned.fileUrl,
   plannedExport: exportPlannedTable,
   violationObjects: listViolationObjectsHandler,

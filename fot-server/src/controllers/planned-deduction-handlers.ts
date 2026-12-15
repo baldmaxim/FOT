@@ -31,7 +31,9 @@ import {
   withUploadedDeductionFiles,
   type IDeductionFilesRequest,
 } from './payroll-deduction-files.handlers.js';
+import { restorePlannedDeduction } from '../services/payroll/payroll-document-restore.service.js';
 import { documentDeletedBody, includeDeletedQuery, resolveDeleter } from './payroll-document-deletion.js';
+import { plannedRestoreSchema, sendDocumentRestoreResult } from './payroll-document-restore.js';
 import {
   PLANNED_DEDUCTION_NOT_FOUND,
   PLANNED_DEDUCTION_STALE,
@@ -310,5 +312,39 @@ export const createPlannedDeductionHandlers = (access: IPlannedDeductionAccess) 
     }
   };
 
-  return { list, listByMonth, add, update, remove, fileUrl, canSee };
+  /**
+   * POST …/:id/restore — вернуть удалённое плановое целиком (миграция 419): право — как у «Убрать»; пересечение с
+   * действующим того же вида и подвида — 409 как у правки.
+   */
+  const restore = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const { expected_deleted_at: expected } = plannedRestoreSchema.parse(req.body ?? {});
+      const target = await writable(req, res);
+      if (!target) return;
+      const result = await restorePlannedDeduction(target.id, req.user.id, {
+        expectedDeletedAt: expected,
+        audit: (client, row) => auditService.logFromRequestWithClient(client, req, req.user.id,
+          'PAYROLL_PLANNED_DEDUCTION_RESTORED', {
+            entityType: 'payroll_planned_deductions',
+            entityId: String(target.id),
+            details: { source: access.source, ...plannedDeductionAuditDetails(row) },
+          }),
+      });
+      if (result === null) {
+        res.status(404).json(PLANNED_DEDUCTION_NOT_FOUND);
+        return;
+      }
+      if (result.status === 'exists') {
+        res.status(409).json(plannedDeductionExistsBody(result.existing));
+        return;
+      }
+      sendDocumentRestoreResult(res, result);
+    } catch (err) {
+      if (handlePayrollZodError(err, res)) return;
+      console.error('plannedDeductions.restore error:', err);
+      res.status(500).json({ success: false, error: 'Ошибка возврата планового удержания' });
+    }
+  };
+
+  return { list, listByMonth, add, update, remove, restore, fileUrl, canSee };
 };

@@ -25,6 +25,7 @@ import {
 } from './payroll-dictionary.helpers.js';
 import { deductionFileUrlHandler } from './payroll-deduction-files.handlers.js';
 import { includeDeletedQuery, resolveDeleter } from './payroll-document-deletion.js';
+import { createStaffDeductionRestoreHandler } from './staff-deduction-restore.handler.js';
 import {
   listViolationObjectsHandler,
   sendStaffDeductionWriteRefusal,
@@ -128,6 +129,10 @@ export const payrollStaffDeductionsController = {
   }),
   update,
   remove,
+  // «Вернуть» удалённое (миграция 419): право — как у DELETE.
+  restore: createStaffDeductionRestoreHandler({
+    canWrite: canWritePayrollRegistryEmployee, auditSource: AUDIT_SOURCE, logPrefix: 'payrollStaffDeductions',
+  }),
   fileUrl,
   violationObjects: listViolationObjectsHandler,
 };

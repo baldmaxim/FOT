@@ -201,7 +201,7 @@ export const getDeduction = async (id: number): Promise<IStaffDeduction | null> 
   queryOne<IStaffDeduction>(`${DEDUCTION_SELECT} WHERE s.id = $1`, [id]);
 
 /** Строка внутри транзакции; lock — FOR UPDATE: правка и удаление видят одно «было». */
-const readDeduction = async (client: PoolClient, id: number, lock: boolean): Promise<IStaffDeduction | null> =>
+export const readDeduction = async (client: PoolClient, id: number, lock: boolean): Promise<IStaffDeduction | null> =>
   (await client.query<IStaffDeduction>(`${DEDUCTION_SELECT} WHERE s.id = $1${lock ? ' FOR UPDATE OF s' : ''}`, [id]))
     .rows[0] ?? null;
 

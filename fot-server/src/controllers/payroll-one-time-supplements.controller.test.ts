@@ -23,6 +23,10 @@ const supplements = vi.hoisted(() => ({
 }));
 vi.mock('../services/payroll/payroll-supplements.service.js', () => supplements);
 
+// «Вернуть» (миграция 419): сервис возврата — заглушка, блокировки и дубли проверяет PG-тест.
+const restoreService = vi.hoisted(() => ({ restoreOneTimeSupplement: vi.fn() }));
+vi.mock('../services/payroll/payroll-document-restore.service.js', () => restoreService);
+
 const r2 = vi.hoisted(() => ({
   isEnabledAsync: vi.fn(),
   uploadObject: vi.fn(),
@@ -385,6 +389,64 @@ describe('удаление доплаты', () => {
       'tx', expect.anything(), 'user-1', 'PAYROLL_ONE_TIME_SUPPLEMENT_DELETED',
       expect.objectContaining({ details: expect.objectContaining({ files: [{ file_name: 'Файл 7.pdf', file_size: 100 }] }) }),
     );
+  });
+});
+
+describe('«Вернуть» (миграция 419)', () => {
+  const DELETED_AT = '2026-12-10T08:00:00.123456Z';
+  const restoreReq = (body: unknown) => makeReq({ params: { id: '5' }, body });
+
+  it('вернули: 200 restored, аудит RESTORED с файлами в транзакции сервиса', async () => {
+    restoreService.restoreOneTimeSupplement.mockImplementation(async (_id, options) => {
+      await options.audit('tx', ROW);
+      return { status: 'restored', row: ROW };
+    });
+    const res = makeRes();
+    await c.restoreOneTime(restoreReq({ expected_deleted_at: DELETED_AT }), res);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toMatchObject({ success: true, status: 'restored', data: { id: 5 } });
+    expect(restoreService.restoreOneTimeSupplement).toHaveBeenCalledWith(5, expect.objectContaining({
+      expectedDeletedAt: DELETED_AT, confirmDuplicateIds: undefined,
+    }));
+    expect(audit.logFromRequestWithClient).toHaveBeenCalledWith(
+      'tx', expect.anything(), 'user-1', 'PAYROLL_ONE_TIME_SUPPLEMENT_RESTORED',
+      expect.objectContaining({ details: expect.objectContaining({ files: [{ file_name: 'Файл 7.pdf', file_size: 100 }] }) }),
+    );
+  });
+
+  it('дубль — 409 с найденными; повтор с набором — в сервис; лишнее поле — 400', async () => {
+    const duplicates = [{ id: 8, month: '2026-10', amount: '3300.00', comment: null }];
+    restoreService.restoreOneTimeSupplement.mockResolvedValueOnce({ status: 'duplicate', duplicates });
+    const first = makeRes();
+    await c.restoreOneTime(restoreReq({ expected_deleted_at: DELETED_AT }), first);
+    expect(first.statusCode).toBe(409);
+    expect(first.body).toMatchObject({ code: 'DOCUMENT_RESTORE_DUPLICATE', duplicates });
+
+    restoreService.restoreOneTimeSupplement.mockResolvedValueOnce({ status: 'restored', row: ROW });
+    const second = makeRes();
+    await c.restoreOneTime(restoreReq({ expected_deleted_at: DELETED_AT, confirm_duplicate_ids: [8] }), second);
+    expect(second.statusCode).toBe(200);
+    expect(restoreService.restoreOneTimeSupplement).toHaveBeenLastCalledWith(5, expect.objectContaining({
+      confirmDuplicateIds: [8],
+    }));
+
+    const extra = makeRes();
+    await c.restoreOneTime(restoreReq({ expected_deleted_at: DELETED_AT, allow_duplicate: true }), extra);
+    expect(extra.statusCode).toBe(400);
+  });
+
+  it('нет права — 403; удалили снова — 409 STALE', async () => {
+    oneTimeScope.checkOneTimeWritable.mockResolvedValueOnce({ denied: [42], allowed: new Map() });
+    const denied = makeRes();
+    await c.restoreOneTime(restoreReq({ expected_deleted_at: DELETED_AT }), denied);
+    expect(denied.statusCode).toBe(403);
+    expect(restoreService.restoreOneTimeSupplement).not.toHaveBeenCalled();
+
+    restoreService.restoreOneTimeSupplement.mockResolvedValueOnce({ status: 'stale' });
+    const stale = makeRes();
+    await c.restoreOneTime(restoreReq({ expected_deleted_at: DELETED_AT }), stale);
+    expect(stale.statusCode).toBe(409);
+    expect(stale.body.code).toBe('DOCUMENT_RESTORE_STALE');
   });
 });
 

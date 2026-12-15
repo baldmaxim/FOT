@@ -41,7 +41,9 @@ import {
   payrollPlannedCommentSchema,
   payrollPositiveMoneySchema,
 } from './payroll-dictionary.helpers.js';
+import { restoreOneTimeSupplement } from '../services/payroll/payroll-document-restore.service.js';
 import { documentDeletedBody, resolveDeleter } from './payroll-document-deletion.js';
+import { documentRestoreSchema, sendDocumentRestoreResult } from './payroll-document-restore.js';
 
 /** Основание разовой доплаты: пробелы схлопнуты, 1–200 символов (CHECK миграции 315). */
 export const oneTimeReasonSchema = z.string({ required_error: 'Укажите основание', invalid_type_error: 'Укажите основание' })
@@ -329,6 +331,50 @@ const removeOneTime = async (req: AuthenticatedRequest, res: Response): Promise<
 };
 
 /**
+ * POST /api/payroll/supplements/one-time/:id/restore — вернуть удалённую разовую доплату (миграция 419): право — как
+ * у DELETE, месяц не проверяется; такая же действующая — 409 DOCUMENT_RESTORE_DUPLICATE, повтор с её id — возврат.
+ */
+const restoreOneTime = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  try {
+    const body = documentRestoreSchema.parse(req.body ?? {});
+    const id = parsePayrollDictionaryId(req);
+    const current = id === null ? null : await getOneTimeSupplement(id);
+    if (id === null || !current) {
+      res.status(404).json(NOT_FOUND);
+      return;
+    }
+    if ((await checkOneTimeWritable(req, [current.employee_id])).denied.length > 0) {
+      res.status(403).json(NO_ACCESS);
+      return;
+    }
+    const result = await restoreOneTimeSupplement(id, {
+      expectedDeletedAt: body.expected_deleted_at,
+      confirmDuplicateIds: body.confirm_duplicate_ids,
+      audit: (client, row) => auditService.logFromRequestWithClient(
+        client, req, req.user.id, 'PAYROLL_ONE_TIME_SUPPLEMENT_RESTORED', {
+          entityType: 'payroll_one_time_supplements',
+          entityId: String(id),
+          details: {
+            ...oneTimeAudit(row),
+            files: filesAudit(row.files),
+            ...(body.confirm_duplicate_ids?.length ? { confirmed_duplicate_ids: body.confirm_duplicate_ids } : {}),
+          },
+        },
+      ),
+    });
+    if (!result) {
+      res.status(404).json(NOT_FOUND);
+      return;
+    }
+    sendDocumentRestoreResult(res, result, 'Уже есть такая же действующая разовая доплата');
+  } catch (err) {
+    if (handlePayrollZodError(err, res)) return;
+    console.error('payrollSupplements.restoreOneTime error:', err);
+    res.status(500).json({ success: false, error: 'Ошибка возврата доплаты' });
+  }
+};
+
+/**
  * GET /api/payroll/supplements/one-time/:id/files/:fileId/url?disposition=inline|attachment — ссылка на файл
  * (5 минут) по клику. Сотрудник вне охвата «Доплаты» или файл не этой доплаты — 404.
  */
@@ -362,5 +408,6 @@ export const oneTimeSupplementHandlers = {
   addOneTime,
   updateOneTime,
   removeOneTime,
+  restoreOneTime,
   fileUrl,
 };

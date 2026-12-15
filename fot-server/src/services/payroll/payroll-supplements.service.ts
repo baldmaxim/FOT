@@ -321,7 +321,7 @@ export const getOneTimeSupplement = async (id: number): Promise<IOneTimeSuppleme
  * у READ COMMITTED новый запрос видит файлы, записанные тем, кто держал блокировку до нас (в одном запросе с
  * FOR UPDATE подзапрос файлов читался бы по снимку до ожидания — два параллельных добавления прошли бы лимит).
  */
-const readOneTime = async (client: PoolClient, id: number, lock: boolean): Promise<IOneTimeSupplement | null> => {
+export const readOneTime = async (client: PoolClient, id: number, lock: boolean): Promise<IOneTimeSupplement | null> => {
   if (lock) {
     const locked = await client.query('SELECT 1 FROM payroll_one_time_supplements WHERE id = $1 FOR UPDATE', [id]);
     if (locked.rowCount === 0) return null;

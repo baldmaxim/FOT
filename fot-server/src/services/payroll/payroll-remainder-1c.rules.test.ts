@@ -376,3 +376,57 @@ describe('remainderExportState — состояние строки для 1С', 
     expect(remainderExportState({ ready: false, remainder: '0.00' }, OTHER, { contentHash: H }, true)).toBe('changed');
   });
 });
+
+describe('«Вернуть» документ (419) и отметка «К выплате» — по суммам, без своей логики', () => {
+  const H = (row: ReturnType<typeof remainderRow>) => remainderContentHash({
+    employeeId: 7, month: '2026-12', ready: row.ready, reasons: row.reasons, remainder: row.remainder, net: row.net,
+    paid: row.paid, fss: row.fss, deductions1c: row.deductions_1c,
+  });
+  // С доплатой 10 000: «Сумма» 120 000, аванс 50 000 — остаток 70 000; без неё (удалена) — 110 000.
+  const withDoc = remainderRow(input({ net: '120000.00', payouts: [pay('Аванс', '50000.00')] }));
+  const withoutDoc = remainderRow(input({ net: '110000.00', payouts: [pay('Аванс', '50000.00')] }));
+  const sentWithDoc = { net: '120000.00', paid: '50000.00', fss: '0.00' };
+
+  it('вернули — те же четыре суммы, что в отметке: отметка снова действует; без документа — not_approved', () => {
+    expect(approvalGate(withoutDoc, sentWithDoc)).toMatchObject({ ready: false, reasons: ['not_approved'] });
+    expect(approvalGate(withDoc, sentWithDoc)).toMatchObject({ ready: true, remainder: '70000.00' });
+  });
+
+  it('тот же «Остаток» при другой «Сумме» и выплатах — not_approved: отправить заново', () => {
+    // Отправили без документа при авансе 40 000 (остаток 70 000), вернули документ и пришёл аванс 10 000 — снова 70 000.
+    const sentWithoutDoc = { net: '110000.00', paid: '40000.00', fss: '0.00' };
+    const restored = remainderRow(input({ net: '120000.00', payouts: [pay('Аванс', '40000.00'), pay('Аванс', '10000.00')] }));
+    expect(restored.remainder).toBe('70000.00');
+    expect(approvalGate(restored, sentWithoutDoc)).toMatchObject({ ready: false, reasons: ['not_approved'], remainder: null });
+  });
+
+  it('1С подтвердила A с документом → удалили (changed) → вернули: тот же хеш — exported, проводит ровно A', () => {
+    const a = approvalGate(withDoc, sentWithDoc);
+    const ack = { contentHash: H(a) };
+    expect(remainderExportState(approvalGate(withoutDoc, sentWithDoc), H(approvalGate(withoutDoc, sentWithDoc)), ack, false))
+      .toBe('changed');
+    const back = approvalGate(withDoc, sentWithDoc);
+    expect(remainderExportState(back, H(back), ack, false)).toBe('exported');
+  });
+
+  it('удалили, отправили заново A′, 1С взяла A′, затем вернули — не совпадает с отметкой A′: not_approved и changed', () => {
+    const sentWithoutDoc = { net: '110000.00', paid: '50000.00', fss: '0.00' };
+    const aPrime = approvalGate(withoutDoc, sentWithoutDoc);
+    expect(aPrime).toMatchObject({ ready: true, remainder: '60000.00' });
+    const back = approvalGate(withDoc, sentWithoutDoc);
+    expect(back).toMatchObject({ ready: false, reasons: ['not_approved'] });
+    expect(remainderExportState(back, H(back), { contentHash: H(aPrime) }, false)).toBe('changed');
+  });
+
+  it('после учтённой ведомости «Премии» вернули документ — остаток не 0,00: доплата к выплате или changed', () => {
+    const paidOff = remainderRow(input({ net: '110000.00', payouts: [pay('Аванс', '50000.00'), pay('Премии', '60000.00')] }));
+    const ack = { contentHash: H(paidOff) };
+    expect(remainderExportState(paidOff, H(paidOff), ack, true)).toBe('paid');
+    const back = approvalGate(
+      remainderRow(input({ net: '120000.00', payouts: [pay('Аванс', '50000.00'), pay('Премии', '60000.00')] })),
+      { net: '110000.00', paid: '50000.00', fss: '0.00' },
+    );
+    expect(back).toMatchObject({ ready: false, reasons: ['not_approved'] });
+    expect(remainderExportState(back, H(back), ack, true)).toBe('changed');
+  });
+});
