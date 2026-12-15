@@ -4,7 +4,9 @@ import { describe, expect, it } from 'vitest';
 import type { IPayrollCalcClosed } from './payroll-calc.service.js';
 import {
   approvalGate,
+  blockGate,
   matchesUnmatchedLine,
+  REMAINDER_REASONS,
   personNameKey,
   remainderContentHash,
   remainderExportState,
@@ -428,5 +430,55 @@ describe('«Вернуть» документ (419) и отметка «К вы�
     );
     expect(back).toMatchObject({ ready: false, reasons: ['not_approved'] });
     expect(remainderExportState(back, H(back), ack, true)).toBe('changed');
+  });
+});
+
+describe('blockGate — «Блокировка премии» (420)', () => {
+  const ready = remainderRow(input({ payouts: [pay('Аванс', '50000.00')] }));
+  const sent = { net: '120000.00', paid: '50000.00', fss: '0.00' };
+  // Порядок сервиса для 1С: settlementGate → blockGate → approvalGate.
+  const forOneC = (row: ReturnType<typeof remainderRow>, blocked: boolean, approval: typeof sent | null) => (
+    approvalGate(blockGate(row, blocked), approval)
+  );
+
+  it('готовый положительный остаток — payment_blocked без суммы, и с отметкой «К выплате»; «Сумма» и выплаты те же', () => {
+    const shut = {
+      ready: false, reasons: ['payment_blocked'], remainder: null, net: '120000.00', paid: '50000.00', fss: '0.00', deductions_1c: '0.00',
+    };
+    expect(forOneC(ready, true, sent)).toEqual(shut);
+    // Без отметки — тоже payment_blocked, а не not_approved: блок перебивает.
+    expect(forOneC(ready, true, null)).toEqual(shut);
+    expect(REMAINDER_REASONS.indexOf('payment_blocked')).toBe(REMAINDER_REASONS.indexOf('not_approved') - 1);
+  });
+
+  it('без блока — как было: отметка действует, без неё not_approved', () => {
+    expect(forOneC(ready, false, sent)).toEqual(approvalGate(ready, sent));
+    expect(forOneC(ready, false, null)).toMatchObject({ reasons: ['not_approved'] });
+    expect(blockGate(ready, false)).toBe(ready);
+  });
+
+  it('0,00, минус и не готовые — как есть: платить нечего', () => {
+    const paidOff = remainderRow(input({ payouts: [pay('Аванс', '50000.00'), pay('Премии', '70000.00')] }));
+    expect(forOneC(paidOff, true, null)).toMatchObject({ ready: true, remainder: '0.00', reasons: [] });
+    const overpaid = remainderRow(input({ payouts: [pay('Премии', '171000.00')] }));
+    expect(forOneC(overpaid, true, null)).toMatchObject({ ready: true, remainder: '-51000.00' });
+    const notReady = remainderRow(input({ gph: true }));
+    expect(blockGate(notReady, true)).toBe(notReady);
+  });
+
+  it('хеш заблокированной другой: 1С видит, что строка не та, что взята', () => {
+    const hash = (row: ReturnType<typeof remainderRow>) => remainderContentHash({
+      employeeId: 7, month: '2026-12', ready: row.ready, reasons: row.reasons, remainder: row.remainder, net: row.net, paid: row.paid,
+      fss: row.fss, deductions1c: row.deductions_1c,
+    });
+    const open = approvalGate(ready, sent);
+    const shut = forOneC(ready, true, sent);
+    expect(hash(shut)).not.toBe(hash(open));
+    expect(remainderExportState(shut, hash(shut), { contentHash: hash(open) }, false)).toBe('changed');
+    // Блок после учтённой ведомости и доплаты: остаток к выплате снова есть — заблокирован, состояние changed.
+    const topUp = remainderRow(input({ payouts: [pay('Аванс', '50000.00'), pay('Премии', '60000.00')] }));
+    const topUpShut = forOneC(topUp, true, { net: '120000.00', paid: '110000.00', fss: '0.00' });
+    expect(topUpShut).toMatchObject({ ready: false, reasons: ['payment_blocked'], remainder: null });
+    expect(remainderExportState(topUpShut, hash(topUpShut), { contentHash: hash(open) }, true)).toBe('changed');
   });
 });

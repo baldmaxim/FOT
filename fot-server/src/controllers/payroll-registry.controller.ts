@@ -23,6 +23,8 @@ const REGISTRY_SHEETS = new Map<string, ITableSnapshotSheet>([
   ['planned-deductions', { sheetName: 'Плановые удержания', tableName: 'PlannedDeductions' }],
   ['summary', { sheetName: 'Свод', tableName: 'PayrollSummary' }],
   ['calc', { sheetName: 'Расчёты', tableName: 'PayrollCalc' }],
+  // «Блокировка премии» (миграция 420).
+  ['remainder-blocks', { sheetName: 'Блокировка премии', tableName: 'RemainderBlocks' }],
 ]);
 
 /**

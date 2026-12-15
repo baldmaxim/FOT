@@ -1485,6 +1485,8 @@ paths:
         `export_state: ready` (`ready: true`, `remainder > 0`, ещё не взят) и подтверждать `POST /payroll/remainder/ack`;
         минус — переплата. Положительный остаток — только по сотрудникам, которых
         бухгалтер отправил «К выплате» в «Расчётах» ФОТ и у которых он с тех пор не изменился; иначе `not_approved`.
+        Заблокированному («Блокировка премии») положительный остаток не отдаётся — `payment_blocked`; взятый до блока с
+        теми же суммами — `exported`.
         Порция считается из одного снимка базы, ответ не кешируется.
         Порядок, защищающий от двойной оплаты, — API_1C.md, раздел «Остаток к выплате», п. 4. Нужны доступ ключа к таблице
         `employees` и право `allow_payroll_remainder_read`.
@@ -1676,8 +1678,9 @@ paths:
                           type: string
                           enum: [changed, not_ready, not_found, already_counted]
                           description: |
-                            `changed` — остаток или его суммы изменились (нынешние — в строке); `not_ready` — платить нельзя
-                            (`reasons`); `not_found` — нет в остатке месяца; `already_counted` — эта ведомость уже пришла в ФОТ.
+                            `changed` — остаток или его суммы изменились (нынешние — в строке; у заблокированного —
+                            `remainder: null`, `payment_blocked`); `not_ready` — платить нельзя (`reasons`); `not_found` — нет
+                            в остатке месяца; `already_counted` — эта ведомость уже пришла в ФОТ.
                         remainder:
                           type: [string, 'null']
                         reasons:
@@ -2794,7 +2797,7 @@ components:
                    absence_payout_mismatch, dismissal_payout_pending, to_pay_pending, unmatched_payout,
                    payout_id_conflict, organization_changed, organization_unknown, organization_not_connected,
                    deductions_pending, unmatched_deduction, deduction_unknown_source, deduction_duplicate,
-                   period_fixed, prior_positions, carry_pending, gph, not_approved]
+                   period_fixed, prior_positions, carry_pending, gph, payment_blocked, not_approved]
         remainder:
           type: [string, 'null']
           description: Остаток к выплате с копейками (`20000.00`, может быть `0.00` и с минусом); null — не готово.

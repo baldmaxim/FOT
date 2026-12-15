@@ -106,7 +106,7 @@ describe.skipIf(!PG_URL)('payroll-settlement — PostgreSQL', () => {
   beforeAll(async () => {
     const { Pool: PgPool } = await import('pg');
     raw = new PgPool({ connectionString: PG_URL, max: 3 });
-    await sql(`DROP TABLE IF EXISTS payroll_terms_recalcs, payroll_recalc_checks, payroll_settlement_positions, payroll_settlement_movements,
+    await sql(`DROP TABLE IF EXISTS payroll_remainder_blocks, payroll_terms_recalcs, payroll_recalc_checks, payroll_settlement_positions, payroll_settlement_movements,
                  payroll_calc_versions, payroll_settlement_operations, payroll_settlement_access, audit_logs,
                  payroll_one_time_supplements,
                  payroll_1c_deduction_journal, payroll_1c_deduction_lines, payroll_1c_deduction_snapshots,
@@ -157,6 +157,8 @@ describe.skipIf(!PG_URL)('payroll-settlement — PostgreSQL', () => {
     await sql(read('416_payroll_settlements.sql'));
     // Повторный запуск миграции безопасен.
     await sql(read('416_payroll_settlements.sql'));
+    // «Блокировка премии» (420): пусто — отметки «К выплате» и ответ 1С как без неё.
+    await sql(read('420_payroll_remainder_blocks.sql'));
 
     await sql(`INSERT INTO user_profiles (id, full_name) VALUES ($1, 'Бухгалтер Расчётов')`, [USER]);
     await sql(`INSERT INTO org_departments (id, parent_id, name, kind) VALUES

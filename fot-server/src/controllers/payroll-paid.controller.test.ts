@@ -32,6 +32,10 @@ const deductions = vi.hoisted(() => ({
 
 vi.mock('../services/payroll/payroll-1c-deductions.service.js', () => deductions);
 
+const blocks = vi.hoisted(() => ({ findRemainderBlock: vi.fn(async () => null as unknown) }));
+
+vi.mock('../services/payroll/payroll-remainder-blocks.service.js', () => blocks);
+
 import { payrollPaidController } from './payroll-paid.controller.js';
 
 const makeRes = () => {
@@ -155,7 +159,7 @@ describe('Расчётный листок месяца', () => {
     await payrollPaidController.getPayslip(makeReq({ query: { month: '2026-07' } } as Partial<AuthenticatedRequest>), res);
 
     expect(res.statusCode).toBe(200);
-    expect(res.body.data).toEqual({ ...info, fss_salary: [], deductions_1c: null, deductions_1c_info: null });
+    expect(res.body.data).toEqual({ ...info, fss_salary: [], deductions_1c: null, deductions_1c_info: null, remainder_block: null });
     expect(fss.listEmployeeFssSalary).toHaveBeenCalledWith(42, '2026-07');
     expect(payslip.getPayslipInfo).toHaveBeenCalledWith(
       42, '2026-07', expect.objectContaining({ user: expect.any(Object) }), { preliminary: false },
@@ -190,7 +194,22 @@ describe('Расчётный листок месяца', () => {
     await payrollPaidController.getPayslip(makeReq({ query: { month: '2026-11' } } as Partial<AuthenticatedRequest>), res);
 
     expect(res.statusCode).toBe(200);
-    expect(res.body.data).toEqual({ month: '2026-11', fss_salary: [line], deductions_1c: null, deductions_1c_info: null });
+    expect(res.body.data).toEqual({
+      month: '2026-11', fss_salary: [line], deductions_1c: null, deductions_1c_info: null, remainder_block: null,
+    });
+  });
+
+  it('«Блокировка премии» (420) месяца — в ответе листка карточки', async () => {
+    payslip.getPayslipInfo.mockResolvedValue({ month: '2026-12' });
+    const block = { month_from: '2026-12', month_to: null, comment: 'до проверки' };
+    blocks.findRemainderBlock.mockResolvedValueOnce(block);
+    const res = makeRes();
+
+    await payrollPaidController.getPayslip(makeReq({ query: { month: '2026-12' } } as Partial<AuthenticatedRequest>), res);
+
+    expect(res.statusCode).toBe(200);
+    expect(blocks.findRemainderBlock).toHaveBeenCalledWith(42, '2026-12');
+    expect(res.body.data).toMatchObject({ remainder_block: block });
   });
 
   it('удержания 1С месяца (413) — учтённое и строки в ответе листка', async () => {

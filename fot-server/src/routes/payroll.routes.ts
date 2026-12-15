@@ -27,6 +27,7 @@ import { payrollPlannedDeductionsController } from '../controllers/payroll-plann
 import { payrollRatesController } from '../controllers/payroll-rates.controller.js';
 import { payrollRegistryController } from '../controllers/payroll-registry.controller.js';
 import { payrollRemainderApprovalsController } from '../controllers/payroll-remainder-approvals.controller.js';
+import { payrollRemainderBlocksController } from '../controllers/payroll-remainder-blocks.controller.js';
 import { dormitoryStaysController } from '../controllers/dormitory-stays.controller.js';
 import { payrollSalaryByDaysController } from '../controllers/payroll-salary-by-days.controller.js';
 import { payrollSettlementsController } from '../controllers/payroll-settlements.controller.js';
@@ -248,6 +249,13 @@ router.post('/deductions-1c/export', paymentsView, payrollDeductions1cController
 router.get('/remainder-approvals', paymentsView, payrollRemainderApprovalsController.list);
 router.post('/remainder-approvals', paymentsEdit, payrollRemainderApprovalsController.approve);
 router.post('/remainder-approvals/revoke', paymentsEdit, payrollRemainderApprovalsController.revoke);
+
+// «Блокировка премии» (420): 1С не получает остаток заблокированных. Права — как у «К выплате» (в контроллере).
+router.get('/remainder-blocks', paymentsView, payrollRemainderBlocksController.list);
+router.post('/remainder-blocks', paymentsEdit, payrollRemainderBlocksController.add);
+router.post('/remainder-blocks/month', paymentsEdit, payrollRemainderBlocksController.blockMonth);
+router.patch('/remainder-blocks/:id', paymentsEdit, payrollRemainderBlocksController.update);
+router.delete('/remainder-blocks/:id', paymentsEdit, payrollRemainderBlocksController.remove);
 
 // Взаиморасчёты (416): закрепление месяца, перерасчёты, зачёт, месяц выплаты, перенос минуса, отмена. Смотреть — журнал
 // ведомостей 1С, карточку — охват «Расчётов»; менять — правка ведомостей и ключ «Взаиморасчёты» (в контроллере).

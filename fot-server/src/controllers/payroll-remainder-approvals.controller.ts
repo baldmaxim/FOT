@@ -17,6 +17,7 @@ import {
   listRemainderApprovals,
   revokeRemainderApprovals,
 } from '../services/payroll/payroll-remainder-approvals.service.js';
+import { listMonthRemainderBlocks } from '../services/payroll/payroll-remainder-blocks.service.js';
 import { parseRemainderMonth } from './public-payroll-remainder.controller.js';
 
 /** Снять за раз: столько, сколько строк на экране отдела. */
@@ -55,14 +56,17 @@ const sendError = (res: Response, err: unknown, label: string): void => {
 
 /**
  * GET /api/payroll/remainder-approvals?month=YYYY-MM — отметки месяца (data) и последние подтверждения 1С по сотрудникам
- * (exports, миграция 394) — пометки «1С взяла» / «выплачено 1С» / «изменился после выгрузки в 1С».
+ * (exports, миграция 394) — пометки «1С взяла» / «выплачено 1С» / «изменился после выгрузки в 1С»; блоки месяца
+ * (blocks, «Блокировка премии», миграция 420) — пометка «заблокировано: причина».
  */
 const list = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     if (!(await canViewPayouts1cJournal(req))) return forbidden(res);
     const month = parseRemainderMonth(typeof req.query.month === 'string' ? req.query.month : null);
-    const [approvals, exports] = await Promise.all([listRemainderApprovals(month), listRemainderExports(month)]);
-    res.json({ success: true, data: approvals, exports });
+    const [approvals, exports, blocks] = await Promise.all([
+      listRemainderApprovals(month), listRemainderExports(month), listMonthRemainderBlocks(month),
+    ]);
+    res.json({ success: true, data: approvals, exports, blocks });
   } catch (err) {
     sendError(res, err, 'list');
   }

@@ -14,6 +14,7 @@ import { getPayslipInfo } from '../services/payroll/payroll-payslip.service.js';
 import { listEmployeeFssSalary } from '../services/payroll/payroll-fss.journal.js';
 import { deductionsRowInfo, loadDeductions1c } from '../services/payroll/payroll-1c-deductions.service.js';
 import { canReadPayrollEmployee } from '../services/payroll/payroll-scope.service.js';
+import { findRemainderBlock } from '../services/payroll/payroll-remainder-blocks.service.js';
 
 const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Ожидается месяц YYYY-MM');
 
@@ -91,12 +92,14 @@ const getPayslip = async (req: AuthenticatedRequest, res: Response): Promise<voi
       return;
     }
     const { month, preliminary } = payslipQuerySchema.parse(req.query);
-    const [info, fssSalary, deductions] = await Promise.all([
+    const [info, fssSalary, deductions, remainderBlock] = await Promise.all([
       getPayslipInfo(employeeId, month, req, { preliminary: preliminary === '1' }),
       // «ФСС в ЗП» (миграция 411) — вычитается из «Остатка» листка, как в «Расчётах».
       listEmployeeFssSalary(employeeId, month),
       // Удержания 1С (миграция 413) — тоже из «Остатка», тем же правилом.
       loadDeductions1c([employeeId], [month]),
+      // «Блокировка премии» (миграция 420) — пометка под «Остатком»; ЛК и PDF её не получают.
+      findRemainderBlock(employeeId, month),
     ]);
     const deduction = deductions.get(employeeId);
     res.json({
@@ -106,6 +109,7 @@ const getPayslip = async (req: AuthenticatedRequest, res: Response): Promise<voi
         fss_salary: fssSalary,
         deductions_1c: deduction?.counted ?? null,
         deductions_1c_info: deduction ? deductionsRowInfo(deduction) : null,
+        remainder_block: remainderBlock,
       },
     });
   } catch (err) {

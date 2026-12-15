@@ -327,6 +327,11 @@ export const AUDIT_ACTIONS = {
   PAYROLL_CARRY_CHANGED: 'PAYROLL_CARRY_CHANGED',
   PAYROLL_SETTLEMENT_REVERSED: 'PAYROLL_SETTLEMENT_REVERSED',
   PAYROLL_REMAINDER_APPROVAL_REVOKED: 'PAYROLL_REMAINDER_APPROVAL_REVOKED',
+  // «Блокировка премии» (миграция 420): блок добавлен («Справочник» — строка, «Расчёты» — месяц и сотрудники), изменён
+  // («было → стало»), удалён.
+  PAYROLL_REMAINDER_BLOCK_ADDED: 'PAYROLL_REMAINDER_BLOCK_ADDED',
+  PAYROLL_REMAINDER_BLOCK_UPDATED: 'PAYROLL_REMAINDER_BLOCK_UPDATED',
+  PAYROLL_REMAINDER_BLOCK_DELETED: 'PAYROLL_REMAINDER_BLOCK_DELETED',
   // Виды удержаний сотрудника (миграция 300): добавленные и снятые.
   PAYROLL_EMPLOYEE_DEDUCTIONS_SAVED: 'PAYROLL_EMPLOYEE_DEDUCTIONS_SAVED',
   // Плановая доплата (миграция 293) изменена — из окна сотрудника и из таблицы «Доплата»; null — снята.

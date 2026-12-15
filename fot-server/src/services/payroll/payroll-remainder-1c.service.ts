@@ -21,6 +21,11 @@
  * Подтверждения 1С (миграция 394) — тоже в снимке порции: по последнему подтверждению сотрудника за месяц и хешу строки
  * — export_state (remainderExportState); ведомость подтверждения «пришла», если её ГУИД среди учтённых ведомостей.
  *
+ * «Блокировка премии» (миграция 420) — тоже только для 1С (requireApproval), в снимке порции: заблокированному готовый
+ * положительный остаток не отдаётся (payment_blocked, blockGate до approvalGate). Исключение — остаток, который 1С уже
+ * взяла: последнее подтверждение есть, его ведомость не пришла и хеш строки без блока тот же — строка отдаётся без блока
+ * (exported), 1С проводит взятое. Строка без блока — в diagnostics (open): по ней решается подтверждение 1С.
+ *
  * «ФСС в ЗП» (миграция 411) — строки реестров прямых выплат ФСС с галочкой «Отражать в ЗП», месяц отражения — этот
  * месяц (тот же фрагмент, что у экрана, payroll-fss.sql.ts): вычитаются из остатка отдельно от ведомостей, в ответе —
  * counted_fss.
@@ -54,6 +59,7 @@ import {
 } from './payroll-registry-scope.service.js';
 import {
   approvalGate,
+  blockGate,
   matchesUnmatchedLine,
   remainderContentHash,
   remainderExportState,
@@ -69,6 +75,7 @@ import {
 import { getTermsForPeriod } from './payroll-terms.service.js';
 import { loadMovements, loadPositions, payablePositions } from './payroll-settlement.store.js';
 import { carryAvailable } from './payroll-settlement.rules.js';
+import { listMonthRemainderBlocks } from './payroll-remainder-blocks.service.js';
 
 /**
  * Организации, по сотрудникам которых 1С может платить остаток (решение пользователя 02.12.2026). СМ пока нет: её база
@@ -205,6 +212,11 @@ export interface IRemainderDiagnostics {
   /** Удержания 1С, учтённые в остатке. */
   deductions_1c: string;
   payouts: IRemainderPayout[];
+  /**
+   * Строка без «Блокировки премии» (миграция 420) — только когда 1С отдана заблокированная: подтверждение 1С решается по
+   * ней (взятое до блока принимается при тех же суммах), отказ показывает заблокированную.
+   */
+  open?: { ready: boolean; remainder: string | null; content_hash: string };
   /** Только с withCalcs: расчёт месяца и ведомости по документам. */
   calc?: PayrollCalc;
   documents?: Array<ICountedPayout & { method: string }>;
@@ -401,7 +413,9 @@ export const listPayrollRemainder = async (
       persons: new Map(roster.map(person => [Number(person.id), { ...person, employee_id: Number(person.id) }] as const)),
     });
     const approvals = new Map<number, IRemainderApproval>();
+    const blocked = new Set<number>();
     if (options.requireApproval && ids.length > 0) {
+      for (const block of await listMonthRemainderBlocks(month, ids)) blocked.add(block.employee_id);
       const approvalRows = await query<IRemainderApproval & { employee_id: number }>(APPROVALS_SQL, [monthStart, ids]);
       for (const row of approvalRows) {
         approvals.set(Number(row.employee_id), { net: row.net, paid: row.paid, fss: row.fss, deductions_1c: row.deductions_1c });
@@ -463,11 +477,25 @@ export const listPayrollRemainder = async (
         deductionIssues: deduction?.issues ?? [],
       });
       const gated = settlementGate(computed, settlements.get(employeeId) ?? null);
-      const result = options.requireApproval ? approvalGate(gated, approvals.get(employeeId) ?? null) : gated;
+      const approval = approvals.get(employeeId) ?? null;
+      const open = options.requireApproval ? approvalGate(gated, approval) : gated;
       // Состояние выплаты 1С — без ворот взаиморасчётов: выплаченный остаток закреплённого месяца — «выплачено».
-      const plain = options.requireApproval ? approvalGate(computed, approvals.get(employeeId) ?? null) : computed;
+      const plain = options.requireApproval ? approvalGate(computed, approval) : computed;
+      const counted = payouts.filter(payout => Number(payout.amount) !== 0);
+      const lastExport = lastExports.get(employeeId) ?? null;
+      const consumed = lastExport !== null && counted.some(payout => payout.doc_guid === lastExport.doc_guid);
+      const hashOf = (row: typeof open): string => remainderContentHash({
+        employeeId, month, ready: row.ready, reasons: row.reasons, remainder: row.remainder, net: row.net, paid: row.paid,
+        fss: row.fss, deductions1c: row.deductions_1c,
+      });
+      const openHash = hashOf(open);
+      // Блок (420): 1С взяла этот же остаток до блока и ведомость ещё не пришла — отдаётся взятое, иначе заблокированная.
+      const taken = lastExport !== null && !consumed && lastExport.content_hash === openHash;
+      const result = blocked.has(employeeId) && !taken ? approvalGate(blockGate(gated, true), approval) : open;
+      const contentHash = result === open ? openHash : hashOf(result);
       diagnostics.set(employeeId, {
         net: result.net, paid: result.paid, fss: result.fss, deductions_1c: result.deductions_1c, payouts: byDocument,
+        ...(result !== open ? { open: { ready: open.ready, remainder: open.remainder, content_hash: openHash } } : {}),
         ...(options.withCalcs === true ? {
           calc,
           documents: payouts.map(payout => ({
@@ -480,13 +508,6 @@ export const listPayrollRemainder = async (
           })),
         } : {}),
       });
-      const counted = payouts.filter(payout => Number(payout.amount) !== 0);
-      const contentHash = remainderContentHash({
-        employeeId, month, ready: result.ready, reasons: result.reasons, remainder: result.remainder, net: result.net, paid: result.paid,
-        fss: result.fss, deductions1c: result.deductions_1c,
-      });
-      const lastExport = lastExports.get(employeeId) ?? null;
-      const consumed = lastExport !== null && counted.some(payout => payout.doc_guid === lastExport.doc_guid);
       return {
         employee_id: employeeId,
         id_all: person.id_all,

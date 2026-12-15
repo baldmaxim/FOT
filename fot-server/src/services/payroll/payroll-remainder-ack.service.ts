@@ -5,6 +5,10 @@
  * выплате»), и принимает строку, только если хеш и остаток те же, что сейчас, и остаток к выплате (больше нуля).
  * Непринятые 1С из ведомости убирает или исправляет и подтверждает заново.
  *
+ * «Блокировка премии» (миграция 420): решение — по строке без блока (diagnostics.open): остаток, взятый до блока, при
+ * тех же суммах принимается — 1С проводит ровно взятое. Отказ показывает строку, которую 1С видит сейчас (заблокированную:
+ * без суммы, payment_blocked), — новый остаток через ответ на подтверждение не уходит.
+ *
  * Повтор того же подтверждения безопасен: строка той же ведомости перезаписывается, дата подтверждения остаётся прежней,
  * пока хеш тот же. Запись — после снимка расчёта: изменение между ними сделает подтверждение устаревшим (changed).
  */
@@ -63,7 +67,10 @@ export interface IRemainderAckDecision {
   content_hash: string;
 }
 
-/** Решение по присланным строкам — по пересчёту с воротами «К выплате» (то, что видит 1С). */
+/**
+ * Решение по присланным строкам — по пересчёту с воротами «К выплате» (то, что видит 1С); у заблокированной (420) —
+ * по строке без блока, а в отказе — заблокированная.
+ */
 export const decideRemainderAcks = (
   requested: readonly IRemainderAckRow[],
   page: IRemainderPage,
@@ -84,22 +91,24 @@ export const decideRemainderAcks = (
     const now = {
       remainder: row.remainder, reasons: row.reasons, content_hash: row.content_hash, export_state: row.export_state,
     };
-    const payable = row.ready && row.remainder !== null && toCents(row.remainder) > 0 && diag.net !== null;
+    const basis = diag.open ?? { ready: row.ready, remainder: row.remainder, content_hash: row.content_hash };
+    const payable = basis.ready && basis.remainder !== null && toCents(basis.remainder) > 0 && diag.net !== null;
     if (row.counted_payouts.some(payout => payout.doc_guid === docGuid)) {
       rejected.push({ employee_id: item.employee_id, code: 'already_counted', ...now });
-    } else if (row.content_hash !== item.content_hash || (row.remainder !== null && toCents(row.remainder) !== toCents(item.remainder))) {
+    } else if (basis.content_hash !== item.content_hash
+      || (basis.remainder !== null && toCents(basis.remainder) !== toCents(item.remainder))) {
       rejected.push({ employee_id: item.employee_id, code: 'changed', ...now });
-    } else if (!payable) {
+    } else if (!payable || basis.remainder === null) {
       rejected.push({ employee_id: item.employee_id, code: 'not_ready', ...now });
     } else {
       accept.push({
         employee_id: item.employee_id,
-        remainder: row.remainder as string,
+        remainder: basis.remainder,
         net: diag.net as string,
         paid: diag.paid,
         fss: diag.fss,
         deductions_1c: diag.deductions_1c,
-        content_hash: row.content_hash,
+        content_hash: basis.content_hash,
       });
     }
   }

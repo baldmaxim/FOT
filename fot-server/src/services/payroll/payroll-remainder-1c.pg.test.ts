@@ -12,7 +12,9 @@ import type { Pool } from 'pg';
 // exported, удержание или снятие → changed, «Премии» той ведомости → paid, удержание после выплаты → changed с минусом;
 // удержания 1С (413) за ноябрь: приём снимка (повтор, конфликт версии, устаревший, dry_run, занято), подключение
 // организации, «нет снимка» против пустого, ненайденная и чужая строка, дубль с удержанием ФОТ, «К выплате» → ACK →
-// «Премия» с удержанием → changed → ведомость → paid.
+// «Премия» с удержанием → changed → ведомость → paid; «Блокировка премии» (420): блок перебивает отметку, «К выплате»
+// заблокированному — отказ, взятое до блока 1С проводит, ACK на A после изменения до B — отказ без суммы, остальные
+// строки и экран без ворот — байт-в-байт.
 // Расчёт ФОТ и режим табелирования замоканы (его правила — свои тесты), postgres.js — настоящий (снимок). Запускается
 // только при FOT_TEST_PG_URL — ПУСТАЯ тестовая БД.
 
@@ -84,6 +86,15 @@ import { copyFssLine, deleteFssCopy, editFssLine } from './payroll-fss.edit.js';
 import type { IFssLineFields } from './payroll-fss.edit.rules.js';
 import { getFssRegistry, listEmployeeFssSalary, listFssRegistries } from './payroll-fss.journal.js';
 import { applyDeductionsSnapshot } from './payroll-1c-deductions.api.service.js';
+import {
+  addRemainderBlock,
+  blockRemainderMonth,
+  deleteRemainderBlock,
+  findRemainderBlock,
+  listMonthRemainderBlocks,
+  listRemainderBlocks,
+  updateRemainderBlock,
+} from './payroll-remainder-blocks.service.js';
 import { parseDeductionSnapshot } from './payroll-1c-deductions.rules.js';
 import { loadDeductions1c } from './payroll-1c-deductions.service.js';
 
@@ -143,7 +154,7 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
   beforeAll(async () => {
     const { Pool: PgPool } = await import('pg');
     raw = new PgPool({ connectionString: PG_URL, max: 3 });
-    await sql(`DROP TABLE IF EXISTS payroll_recalc_checks, payroll_settlement_positions, payroll_settlement_movements,
+    await sql(`DROP TABLE IF EXISTS payroll_remainder_blocks, positions, payroll_recalc_checks, payroll_settlement_positions, payroll_settlement_movements,
                  payroll_calc_versions, payroll_settlement_operations, payroll_settlement_access,
                  payroll_1c_deduction_journal, payroll_1c_deduction_lines, payroll_1c_deduction_snapshots,
                  payroll_deduction_kinds, staff_deductions, payroll_planned_deductions,
@@ -193,6 +204,9 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
     await sql(read('413_payroll_1c_deductions.sql'));
     // Взаиморасчёты (416): регистр пуст — остаток без изменений; ворота этапа 1 — payroll-settlement.pg.test.ts.
     await sql(read('416_payroll_settlements.sql'));
+    // «Блокировка премии» (420); повтор — без ошибок.
+    await sql(read('420_payroll_remainder_blocks.sql'));
+    await sql(read('420_payroll_remainder_blocks.sql'));
 
     await sql(`INSERT INTO user_profiles (id, full_name) VALUES ($1, 'Бухгалтер Ведомостей')`, [USER]);
     await sql(`INSERT INTO org_departments (id, parent_id, name, kind) VALUES
@@ -836,5 +850,113 @@ ${day('Док_Дата', 30)}${day('ПериодРегистрации', 1)}${in
     expect(paid.counted_deductions.map(line => [line.source, line.amount])).toEqual([['salary', '30000.00'], ['bonus', '5000.00']]);
     // Октябрь без изменений: удержания там не учитываются.
     expect((await byId({ employeeIds: [1] })).get(1)!.counted_deductions).toEqual([]);
+  });
+
+  it('«Блокировка премии» (420): блок перебивает «К выплате», отметка — отказ, взятое до блока 1С проводит, ACK на A после B — без суммы', async () => {
+    const G_BLK = 'abababab-abab-4bab-8bab-abababababab';
+    const KEY = 'e1000000-0000-4000-8000-000000000000';
+    await sql('INSERT INTO data_api_keys (id) VALUES ($1)', [KEY]);
+    // Таблица «Справочника» показывает должность.
+    await sql('CREATE TABLE positions (id uuid PRIMARY KEY, name text)');
+    await sql('ALTER TABLE employees ADD COLUMN position_id uuid');
+    await sql(`INSERT INTO employees (id, full_name, last_name, first_name, employment_status, org_department_id, hire_date)
+               VALUES (11, 'Блокова Анна', 'Блокова', 'Анна', 'active', $1, '2025-01-01')`, [D1]);
+    await sql(`INSERT INTO employee_assignments VALUES (11, $1, '2025-01-01', NULL)`, [D1]);
+    calcState.byEmployee.set(11, closedCalc('60000.00'));
+    const audit = async () => undefined;
+    const gated = async () => (await byId({ employeeIds: [11] }, true)).get(11)!;
+    const ack = (rows: Array<{ employee_id: number; remainder: string; content_hash: string }>) => ackRemainders({
+      month: '2026-10', docGuid: G_BLK, documentRef: 'ПР-90', rows, keyId: KEY,
+    });
+    const strip = (page: Awaited<ReturnType<typeof listPayrollRemainder>>) => page.rows;
+    const gatedBefore = strip(await listPayrollRemainder(filters(), { requireApproval: true }));
+    const plainBefore = strip(await listPayrollRemainder(filters(), NO_GATE));
+
+    // Блок из «Расчётов» на месяц: 1С видит payment_blocked (а не not_approved), экран без ворот — 60 000.
+    expect(await blockRemainderMonth('2026-10', [11, 11, 999], 'до проверки', USER, audit)).toEqual({ blocked: [11], skipped: [999] });
+    expect(await blockRemainderMonth('2026-10', [11], 'второй раз', USER, audit)).toEqual({ blocked: [], skipped: [11] });
+    expect(await gated()).toMatchObject({ ready: false, reasons: ['payment_blocked'], remainder: null, export_state: 'not_ready' });
+    expect((await byId({ employeeIds: [11] })).get(11)).toMatchObject({ ready: true, remainder: '60000.00' });
+    // Прочие строки для 1С и весь экран без ворот — те же, что до блока.
+    const gatedAfter = strip(await listPayrollRemainder(filters(), { requireApproval: true }));
+    expect(gatedAfter.filter(item => item.employee_id !== 11)).toEqual(gatedBefore.filter(item => item.employee_id !== 11));
+    expect(strip(await listPayrollRemainder(filters(), NO_GATE))).toEqual(plainBefore);
+    const [monthBlock] = await listMonthRemainderBlocks('2026-10');
+    expect(monthBlock).toMatchObject({ employee_id: 11, month_from: '2026-10', month_to: '2026-10', comment: 'до проверки' });
+    expect(await findRemainderBlock(11, '2026-10')).toEqual({ month_from: '2026-10', month_to: '2026-10', comment: 'до проверки' });
+    expect(await findRemainderBlock(11, '2026-11')).toBeNull();
+    expect((await listRemainderBlocks()).find(item => item.employee_id === 11)).toMatchObject({
+      full_name: 'Блокова Анна', date_from: '2026-10-01', date_to: '2026-10-31', created_by_name: 'Бухгалтер Ведомостей',
+    });
+
+    // «К выплате» заблокированному — отказ blocked, отметки нет; блок снят — отметка ставится, 1С видит остаток.
+    expect(await approveRemainders('2026-10', [{ employee_id: 11, remainder: '60000.00' }], USER)).toEqual({
+      accepted: [], rejected: [{ employee_id: 11, reasons: ['blocked'], remainder: null }],
+    });
+    expect((await listRemainderApprovals('2026-10')).some(item => item.employee_id === 11)).toBe(false);
+    expect(await deleteRemainderBlock(monthBlock.id, audit)).toMatchObject({ employee_id: 11 });
+    expect((await approveRemainders('2026-10', [{ employee_id: 11, remainder: '60000.00' }], USER)).accepted).toHaveLength(1);
+    const sent = await gated();
+    expect(sent).toMatchObject({ ready: true, remainder: '60000.00', export_state: 'ready' });
+
+    // Бессрочный блок с октября: пересечение — overlap, повтор того же — та же строка.
+    const added = await addRemainderBlock(11, { date_from: '2026-10-01', date_to: null, comment: 'до решения' }, USER, audit);
+    expect(added).toMatchObject({ created: true, row: { date_to: null, comment: 'до решения' } });
+    const again = await addRemainderBlock(11, { date_from: '2026-10-01', date_to: null, comment: 'до решения' }, USER, audit);
+    expect(again).toMatchObject({ created: false });
+    expect(await addRemainderBlock(11, { date_from: '2026-12-01', date_to: '2026-12-31', comment: 'другой' }, USER, audit)).toBe('overlap');
+    expect(await addRemainderBlock(999, { date_from: '2026-12-01', date_to: null, comment: 'нет такого' }, USER, audit)).toBe('no_employee');
+    const blockId = typeof added === 'object' ? added.row.id : 0;
+    const shut = await gated();
+    expect(shut).toMatchObject({ ready: false, reasons: ['payment_blocked'], remainder: null, export_state: 'not_ready' });
+    expect(shut.content_hash).not.toBe(sent.content_hash);
+
+    // 1С взяла A до блока (тот же хеш и остаток) — подтверждение принимается по строке без блока; контрольный GET —
+    // exported с той же ведомостью и остатком A.
+    const taken = await ack([{ employee_id: 11, remainder: '60000.00', content_hash: sent.content_hash }]);
+    expect(taken.accepted).toEqual([expect.objectContaining({ employee_id: 11, remainder: '60000.00' })]);
+    expect(await sql(`SELECT remainder::text AS r, content_hash FROM payroll_remainder_exports WHERE doc_guid = $1`, [G_BLK]))
+      .toEqual([{ r: '60000.00', content_hash: sent.content_hash }]);
+    expect(await gated()).toMatchObject({
+      ready: true, remainder: '60000.00', content_hash: sent.content_hash, export_state: 'exported',
+      last_export: expect.objectContaining({ doc_guid: G_BLK, remainder: '60000.00' }),
+    });
+    // Хеш заблокированной строки подтверждением не считается.
+    expect((await ack([{ employee_id: 11, remainder: '60000.00', content_hash: shut.content_hash }])).rejected)
+      .toEqual([expect.objectContaining({ code: 'changed', remainder: '60000.00', export_state: 'exported' })]);
+
+    // Суммы стали B, бухгалтер снял блок, отправил B «К выплате» и снова заблокировал; пришёл ACK на A — отказ без B.
+    calcState.byEmployee.set(11, closedCalc('70000.00'));
+    expect(await gated()).toMatchObject({ reasons: ['payment_blocked'], remainder: null, export_state: 'changed' });
+    await deleteRemainderBlock(blockId, audit);
+    expect((await approveRemainders('2026-10', [{ employee_id: 11, remainder: '70000.00' }], USER)).accepted).toHaveLength(1);
+    expect(await blockRemainderMonth('2026-10', [11], 'снова', USER, audit)).toEqual({ blocked: [11], skipped: [] });
+    const rejected = await ack([{ employee_id: 11, remainder: '60000.00', content_hash: sent.content_hash }]);
+    expect(rejected).toEqual({ accepted: [], rejected: [{
+      employee_id: 11, code: 'changed', remainder: null, reasons: ['payment_blocked'], content_hash: expect.any(String), export_state: 'changed',
+    }] });
+    expect(JSON.stringify(rejected)).not.toContain('70000');
+    expect(await sql(`SELECT remainder::text AS r FROM payroll_remainder_exports WHERE doc_guid = $1`, [G_BLK])).toEqual([{ r: '60000.00' }]);
+
+    // Блок месяца правится: «по» — сентябрь, октябрь свободен — 1С снова видит B (отметка действует), ведомость A надо
+    // исправить (changed).
+    const [current] = await listMonthRemainderBlocks('2026-10', [11]);
+    expect(await updateRemainderBlock(current.id, { date_from: '2026-09-01', date_to: '2026-09-30', comment: 'снова' }, audit))
+      .toMatchObject({ changed: true, after: { date_from: '2026-09-01', date_to: '2026-09-30' } });
+    expect(await gated()).toMatchObject({ ready: true, remainder: '70000.00', export_state: 'changed' });
+
+    // Ведомость «Премии» A пришла, блок на октябрь — доплата 10 000 к выплате 1С не отдаётся; экран — 10 000.
+    await blockRemainderMonth('2026-10', [11], 'после выплаты', USER, audit);
+    await post(xml(xmlDoc({ guid: G_BLK, version: 1, number: 'ПР-90', method: 'Премии', day: 31, lines: [
+      { name: 'Блокова Анна', amount: '60000.00', idFot: 11 },
+    ] })));
+    await approveRemainders('2026-10', [{ employee_id: 11, remainder: '10000.00' }], USER);
+    expect(await gated()).toMatchObject({ ready: false, reasons: ['payment_blocked'], remainder: null, export_state: 'changed' });
+    expect((await byId({ employeeIds: [11] })).get(11)).toMatchObject({ ready: true, remainder: '10000.00' });
+    // Снят — 0,00 и минус блок и так не трогает; доплата отправлена заново — ready.
+    const [last] = await listMonthRemainderBlocks('2026-10', [11]);
+    await deleteRemainderBlock(last.id, audit);
+    expect((await approveRemainders('2026-10', [{ employee_id: 11, remainder: '10000.00' }], USER)).accepted).toHaveLength(1);
+    expect(await gated()).toMatchObject({ ready: true, remainder: '10000.00', export_state: 'ready' });
   });
 });

@@ -40,7 +40,7 @@ export const REMAINDER_REASONS = [
   'unmatched_payout', 'payout_id_conflict', 'organization_changed', 'organization_unknown', 'organization_not_connected',
   'deductions_pending', 'unmatched_deduction', 'deduction_unknown_source', 'deduction_duplicate',
   'period_fixed', 'prior_positions', 'carry_pending',
-  'gph', 'not_approved',
+  'gph', 'payment_blocked', 'not_approved',
 ] as const;
 
 export type RemainderReason = typeof REMAINDER_REASONS[number];
@@ -192,6 +192,16 @@ export const approvalGate = (row: IRemainderRowResult, approval: IRemainderAppro
     return row;
   }
   return { ...row, ready: false, reasons: ['not_approved'], remainder: null };
+};
+
+/**
+ * «Блокировка премии» (миграция 420, решение пользователя 15.12.2026): месяц сотрудника задет блоком — готовый
+ * положительный остаток 1С не получает (payment_blocked), даже с отметкой «К выплате»: ворота стоят до approvalGate, их
+ * причина перебивает not_approved. 0,00, минус и не готовые — как есть: платить нечего, как и без отметки.
+ */
+export const blockGate = (row: IRemainderRowResult, blocked: boolean): IRemainderRowResult => {
+  if (!blocked || !row.ready || row.remainder === null || toCents(row.remainder) <= 0) return row;
+  return { ...row, ready: false, reasons: ['payment_blocked'], remainder: null };
 };
 
 /** Взаиморасчёты строки (миграция 416): что из регистра меняет «Остаток» месяца. */

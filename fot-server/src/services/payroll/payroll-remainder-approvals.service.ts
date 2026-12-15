@@ -9,11 +9,16 @@
  * «ФСС в ЗП» (миграция 411) хранится отдельно от выплат: галочку в реестре ФСС сняли или поставили — отметка не действует,
  * вернули те же суммы — снова действует (она ровно на них). Удержания 1С (миграция 413) — так же: новый снимок 1С
  * с другой суммой — отметка не действует.
+ *
+ * «Блокировка премии» (миграция 420): заблокированному в месяце отметка не ставится (отказ blocked). Пересчёт — вне
+ * транзакции (он долгий), запись — короткой транзакцией под блокировкой сотрудников (по возрастанию id, та же, что у
+ * записи блока): блок, записанный между пересчётом и отметкой, её не пропустит.
  */
-import { execute, query } from '../../config/postgres.js';
+import { query, withTransaction } from '../../config/postgres.js';
 import { centsToAmount, toCents } from './payroll-summary.attribution.js';
 import type { RemainderReason } from './payroll-remainder-1c.rules.js';
 import { listPayrollRemainder, type IRemainderPage } from './payroll-remainder-1c.service.js';
+import { lockPayrollEmployee } from './payroll-terms.service.js';
 
 /** Строк в одной отправке: расчёт порции, как у метода для 1С (≈ 20 с на 200). */
 export const APPROVAL_MAX_ROWS = 200;
@@ -22,9 +27,10 @@ export const APPROVAL_MAX_ROWS = 200;
  * Почему строку не отметили: причины остатка или
  * changed — остаток сейчас другой, чем на экране (обновить и проверить);
  * not_positive — остатка к выплате нет (0,00 или переплата);
- * not_in_list — сотрудника нет в остатке для 1С месяца (подрядчик, «не выгружать в 1С», не работал).
+ * not_in_list — сотрудника нет в остатке для 1С месяца (подрядчик, «не выгружать в 1С», не работал);
+ * blocked — «Блокировка премии» в этом месяце (миграция 420).
  */
-export type ApprovalRejectReason = RemainderReason | 'changed' | 'not_positive' | 'not_in_list';
+export type ApprovalRejectReason = RemainderReason | 'changed' | 'not_positive' | 'not_in_list' | 'blocked';
 
 /** Что видел бухгалтер: сотрудник и «Остаток к выплате» на экране (NUMERIC текстом). */
 export interface IApprovalRequestRow {
@@ -94,15 +100,20 @@ export const decideApprovals = (requested: readonly IApprovalRequestRow[], page:
   return outcome;
 };
 
+// Заблокированные в месяце (420) не отмечаются: их id не вернутся.
 const UPSERT_SQL = `
   INSERT INTO payroll_remainder_approvals (employee_id, month, amount, net, paid, fss, deductions_1c, approved_by, approved_at)
   SELECT u.employee_id, $1::date, u.amount, u.net, u.paid, u.fss, u.deductions_1c, $2::uuid, now()
     FROM unnest($3::int[], $4::numeric[], $5::numeric[], $6::numeric[], $7::numeric[], $8::numeric[])
          AS u(employee_id, amount, net, paid, fss, deductions_1c)
+   WHERE NOT EXISTS (
+     SELECT 1 FROM payroll_remainder_blocks b
+      WHERE b.employee_id = u.employee_id AND b.date_from <= $1::date AND (b.date_to IS NULL OR b.date_to >= $1::date))
   ON CONFLICT (employee_id, month) DO UPDATE
      SET amount = EXCLUDED.amount, net = EXCLUDED.net, paid = EXCLUDED.paid, fss = EXCLUDED.fss,
          deductions_1c = EXCLUDED.deductions_1c,
-         approved_by = EXCLUDED.approved_by, approved_at = EXCLUDED.approved_at`;
+         approved_by = EXCLUDED.approved_by, approved_at = EXCLUDED.approved_at
+  RETURNING employee_id`;
 
 /** «К выплате»: пересчитать присланных и отметить годных (повторная отправка перезаписывает отметку). */
 export const approveRemainders = async (
@@ -116,19 +127,31 @@ export const approveRemainders = async (
     { requireApproval: false },
   );
   const outcome = decideApprovals(requested, page);
-  if (outcome.accepted.length > 0) {
-    await execute(UPSERT_SQL, [
+  if (outcome.accepted.length === 0) return outcome;
+  const accepted = [...outcome.accepted].sort((a, b) => a.employee_id - b.employee_id);
+  const written = await withTransaction(async client => {
+    for (const row of accepted) await lockPayrollEmployee(client, row.employee_id);
+    const result = await client.query<{ employee_id: number }>(UPSERT_SQL, [
       `${month}-01`,
       userId,
-      outcome.accepted.map(row => row.employee_id),
-      outcome.accepted.map(row => row.amount),
-      outcome.accepted.map(row => row.net),
-      outcome.accepted.map(row => row.paid),
-      outcome.accepted.map(row => row.fss),
-      outcome.accepted.map(row => row.deductions_1c),
+      accepted.map(row => row.employee_id),
+      accepted.map(row => row.amount),
+      accepted.map(row => row.net),
+      accepted.map(row => row.paid),
+      accepted.map(row => row.fss),
+      accepted.map(row => row.deductions_1c),
     ]);
-  }
-  return outcome;
+    return new Set(result.rows.map(row => Number(row.employee_id)));
+  });
+  return {
+    accepted: outcome.accepted.filter(row => written.has(row.employee_id)),
+    rejected: [
+      ...outcome.rejected,
+      ...outcome.accepted
+        .filter(row => !written.has(row.employee_id))
+        .map((row): IApprovalRejected => ({ employee_id: row.employee_id, reasons: ['blocked'], remainder: null })),
+    ],
+  };
 };
 
 /** «Снять с выплаты»: id, с которых отметка снята (без отметки — не в списке). */
