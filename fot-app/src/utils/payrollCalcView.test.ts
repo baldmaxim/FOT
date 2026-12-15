@@ -7,6 +7,7 @@ import {
   describePayrollAmountFilters,
   EMPTY_PAYROLL_AMOUNT_VIEW,
   isPayrollAmountViewColumn,
+  isPayrollSubViewKey,
   PAYROLL_AMOUNT_EMPTY_TEXT,
   payrollAmountFilterOptions,
   visiblePayrollAmountView,
@@ -140,6 +141,53 @@ describe('описание и счётчик', () => {
     expect(isPayrollAmountViewColumn('calc_net')).toBe(true);
     expect(isPayrollAmountViewColumn('department')).toBe(false);
     expect(isPayrollAmountViewColumn('calc_supplements:planned')).toBe(false);
+  });
+
+  it('подстолбцы вида — только «Начислено по табелю» и «Доплаты»; в описании — «Родитель · подстолбец»', () => {
+    expect(isPayrollSubViewKey('calc_supplements:calc_housing')).toBe(true);
+    expect(isPayrollSubViewKey('calc_timesheet:calc_overtime')).toBe(true);
+    expect(isPayrollSubViewKey('calc_supplements:severance')).toBe(true);
+    expect(isPayrollSubViewKey('deductions:loan')).toBe(false);
+    expect(isPayrollSubViewKey('calc_deductions:3')).toBe(false);
+    expect(isPayrollSubViewKey('calc_supplements')).toBe(false);
+    const current = view({ filters: { calc_net: ['0,00'], 'calc_supplements:calc_housing': ['—'] } });
+    expect(describePayrollAmountFilters(current)).toBe('Сумма: 0,00; Доплаты · Проживание: —');
+    expect(countPayrollAmountFilters(current)).toBe(2);
+  });
+});
+
+describe('подстолбцы «+» (решение 15.12.2026)', () => {
+  const SUB_ROWS = [
+    row(1, { calc: calc({ housing: '3000.00', overtime: '500.00', supplements_one_time: '87500.00' }) }),
+    row(2, { calc: calc({ housing: null, overtime: '0.00' }) }),
+    row(3, { calc: calc({ housing: '-150.00', overtime: null }) }),
+    row(4, { calc_status: 'pending' }),
+    row(5, { calc_status: 'error', calc: calc({ housing: '100.00' }) }),
+  ];
+
+  it('фильтр по тексту ячейки: «—» — нет суммы или расчёт не удался, «0,00» и минус — свои значения; «…» не предлагается', () => {
+    const housing = 'calc_supplements:calc_housing';
+    expect(ids(applyPayrollAmountView(SUB_ROWS, view({ filters: { [housing]: ['—'] } })))).toEqual([2, 5]);
+    expect(ids(applyPayrollAmountView(SUB_ROWS, view({ filters: { [housing]: [money(-150)] } })))).toEqual([3]);
+    const overtime = 'calc_timesheet:calc_overtime';
+    expect(ids(applyPayrollAmountView(SUB_ROWS, view({ filters: { [overtime]: ['0,00'] } })))).toEqual([2]);
+    expect(payrollAmountFilterOptions(SUB_ROWS, EMPTY_PAYROLL_AMOUNT_VIEW, housing).map(option => option.value))
+      .toEqual([money(-150), money(3000), '—']);
+  });
+
+  it('сортировка по сумме подстолбца, пустые и «…» — в конце', () => {
+    const shown = applyPayrollAmountView(SUB_ROWS, view({ sort: 'calc_supplements:calc_housing', dir: 'desc' }));
+    expect(ids(shown).slice(0, 2)).toEqual([1, 3]);
+    expect(ids(shown).slice(2).sort()).toEqual([2, 4, 5]);
+    expect(ids(applyPayrollAmountView(SUB_ROWS, view({ sort: 'calc_supplements:one_time' })))[0]).toBe(1);
+  });
+
+  it('не показанный подстолбец не отбирает и не сортирует', () => {
+    const current = view({
+      sort: 'calc_supplements:calc_housing', filters: { 'calc_supplements:calc_housing': ['—'], calc_net: ['0,00'] },
+    });
+    expect(visiblePayrollAmountView(current, new Set(['calc_supplements:calc_housing'])))
+      .toEqual({ sort: '', dir: 'asc', filters: { calc_net: ['0,00'] } });
   });
 });
 

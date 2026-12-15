@@ -24,7 +24,7 @@ import { SNAPSHOT_EXPORT_MAX_ROWS } from './useSnapshotExport';
 type CalcListPage = IPayrollTermsListResult & { paidMonths: PayrollPaidMonths | null };
 
 /** Что выбрано на экране в момент нажатия: загруженные порции и условия списка. */
-export interface IPayrollCalcExportRequest extends Omit<IPayrollCalcExportParams, 'rows' | 'months' | 'amountFilters'> {
+export interface IPayrollCalcExportRequest extends Omit<IPayrollCalcExportParams, 'rows' | 'columnRows' | 'months' | 'amountFilters'> {
   pages: readonly CalcListPage[];
   months: PayrollPaidMonths;
   viewParams: IPayrollTermsViewParams;
@@ -83,8 +83,10 @@ export const usePayrollCalcExport = () => {
     if (exporting) return;
     setExporting(true);
     try {
-      // Те же строки и в том же порядке, что на экране: фильтры и сортировка сумм — поверх выборки сервера.
-      const rows = applyPayrollAmountView(await loadCalcRows(queryClient, await loadRemainingPages(request)), request.amountView);
+      // Те же строки и в том же порядке, что на экране: фильтры и сортировка сумм — поверх выборки сервера. Какие столбцы
+      // и подстолбцы есть — по всей выборке, как на экране: фильтр «—» не убирает свой столбец из файла.
+      const allRows = await loadCalcRows(queryClient, await loadRemainingPages(request));
+      const rows = applyPayrollAmountView(allRows, request.amountView);
       if (rows.length > SNAPSHOT_EXPORT_MAX_ROWS) {
         toast.error(`Больше ${SNAPSHOT_EXPORT_MAX_ROWS} строк — сузьте фильтр`);
         return;
@@ -92,6 +94,7 @@ export const usePayrollCalcExport = () => {
       const { blob, filename } = await payrollRegistryService.exportTable('calc')(buildPayrollCalcExport({
         ...request,
         rows,
+        columnRows: allRows,
         amountFilters: describePayrollAmountFilters(request.amountView),
       }));
       triggerBlobDownload(blob, filename);

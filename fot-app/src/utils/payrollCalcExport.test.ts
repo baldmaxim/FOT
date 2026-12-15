@@ -101,6 +101,22 @@ describe('столбцы файла «Расчётов»', () => {
     expect(cell({ rows }, 'Отпускные', 0)).toBe('—');
   });
 
+  it('фильтр сумм «—» не убирает из файла свой столбец и подстолбец: какие есть — по всей выборке (columnRows)', () => {
+    const housed = row({
+      employee_id: 1,
+      calc: calc({ vacation: '99140.26', housing: '3000.00', supplements_planned: null, supplements_one_time: null }),
+    });
+    const shown = row({ employee_id: 2, calc: calc({ supplements_planned: null, supplements_one_time: null }) });
+    const expanded = new Set<PayrollExpandableColumn>(['calc_supplements']);
+    const byShown = labels({ rows: [shown], expanded });
+    expect(byShown).not.toContain('Отпускные');
+    expect(byShown.some(label => label.includes('Проживание'))).toBe(false);
+    const byAll = labels({ rows: [shown], columnRows: [housed, shown], expanded });
+    expect(byAll).toContain('Отпускные');
+    expect(byAll.some(label => label.includes('Проживание'))).toBe(true);
+    expect(cell({ rows: [shown], columnRows: [housed, shown], expanded }, 'Отпускные')).toBe('—');
+  });
+
   it('«+»: раскрытые выгружаются, нераскрытые нет', () => {
     const rows = [row({
       paid_deductions_total: '500.00',

@@ -37,12 +37,12 @@ export type PayrollSubColumn =
 /** Подстолбцы со своей ячейкой (PayrollSubColumnCell); ФОТ — все, кроме статей 1С. */
 export type PayrollAmountSubColumn = Exclude<PayrollSubColumn, { type: 'column' }>;
 
-const TIMESHEET_SUB_COLUMNS: readonly PayrollSubColumn[] = [
+export const TIMESHEET_SUB_COLUMNS: readonly PayrollSubColumn[] = [
   { type: 'column', key: 'calc_timesheet:base', label: 'Основное', column: 'calc_timesheet_base' },
   { type: 'column', key: 'calc_timesheet:calc_overtime', label: 'Переработка', column: 'calc_overtime' },
 ];
 
-const SUPPLEMENTS_SUB_COLUMNS: readonly PayrollSubColumn[] = [
+export const SUPPLEMENTS_SUB_COLUMNS: readonly PayrollSubColumn[] = [
   { type: 'column', key: 'calc_supplements:calc_travel', label: 'Компенсация проезда', column: 'calc_travel' },
   { type: 'column', key: 'calc_supplements:calc_housing', label: 'Проживание', column: 'calc_housing' },
   { type: 'supplement', key: 'calc_supplements:planned', label: 'Плановая', part: 'planned' },
@@ -111,6 +111,16 @@ export const payrollSubColumns = (rows: readonly IPayrollTermsRow[], parent: Pay
     }
   }
 };
+
+/**
+ * Подстолбцы всех раскрываемых столбцов. Считать по всем строкам экрана, а не по отобранным фильтром сумм: фильтр «—»
+ * подстолбца не должен прятать сам подстолбец.
+ */
+export const payrollSubColumnMap = (
+  rows: readonly IPayrollTermsRow[],
+): Map<PayrollExpandableColumn, PayrollSubColumn[]> => new Map(
+  EXPANDABLE_COLUMNS.map(parent => [parent, payrollSubColumns(rows, parent)] as const),
+);
 
 /** Столбец таблицы: обычный или подстолбец раскрытого; key — для React. */
 export type PayrollTableColumnEntry =

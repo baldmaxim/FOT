@@ -171,15 +171,17 @@ const withUniqueLabels = (columns: readonly ExportColumn[]): ExportColumn[] => {
  */
 export const payrollCalcExportColumns = (params: {
   rows: readonly IPayrollTermsRow[];
+  columnRows?: readonly IPayrollTermsRow[];
   columns: PayrollTableColumns;
   hidden: ReadonlySet<PayrollTableColumn>;
   expanded: ReadonlySet<PayrollExpandableColumn>;
 }): ExportColumn[] => {
   const { rows, columns, hidden, expanded } = params;
-  const empty = emptyPayrollColumns(rows, columns);
+  const columnRows = params.columnRows ?? rows;
+  const empty = emptyPayrollColumns(columnRows, columns);
   const subColumns = new Map<PayrollExpandableColumn, PayrollSubColumn[]>();
   for (const { key } of columns) {
-    if (isExpandablePayrollColumn(key)) subColumns.set(key, payrollSubColumns(rows, key));
+    if (isExpandablePayrollColumn(key)) subColumns.set(key, payrollSubColumns(columnRows, key));
   }
   const entries = payrollTableColumnList(
     columns.filter(({ key }) => !hidden.has(key) && !empty.has(key)),
@@ -219,6 +221,11 @@ const clipText = (text: string, maxLength: number): string => (
 
 export interface IPayrollCalcExportParams {
   rows: readonly IPayrollTermsRow[];
+  /**
+   * Все строки выборки до фильтров сумм: по ним — какие столбцы пусты и какие подстолбцы есть, как на экране (фильтр
+   * «—» не убирает свой столбец). Строки файла и «Итого» — rows. Нет — rows.
+   */
+  columnRows?: readonly IPayrollTermsRow[];
   columns: PayrollTableColumns;
   hidden: ReadonlySet<PayrollTableColumn>;
   expanded: ReadonlySet<PayrollExpandableColumn>;

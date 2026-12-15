@@ -15,7 +15,7 @@ import { usePayrollAccrualsColumnWidth } from '../../hooks/usePayrollAccrualsCol
 import { formatAccrualPeriodLong, formatAccrualPeriodShort } from '../../utils/payrollAccruals';
 import { isCalcColumn, PAYROLL_CALC_HEADER_TITLES } from '../../utils/payrollCalcColumns';
 import { payrollTotalState, type IPayrollTotalsStatus } from '../../utils/payrollCalcTotals';
-import { countPayrollAmountFilters, isPayrollAmountViewColumn } from '../../utils/payrollCalcView';
+import { countPayrollAmountFilters, isPayrollAmountViewColumn, isPayrollSubViewKey } from '../../utils/payrollCalcView';
 import { formatDate } from '../../utils/formatMoney';
 import { cx } from '../../utils/motion';
 import { isPayrollColumnFilterActive, isPayrollGphRow } from '../../utils/payrollColumnFilters';
@@ -31,14 +31,13 @@ import {
 import {
   isExpandablePayrollColumn,
   payrollGroupMarks,
-  payrollSubColumns,
   payrollTableColumnList,
   type PayrollExpandableColumn,
   type PayrollSubColumn,
 } from '../../utils/payrollSubColumns';
-import { isColumnFiltered, type ITableView } from '../../utils/tableView';
+import type { ITableView } from '../../utils/tableView';
 import { ColumnResizeHandle } from '../ui/ColumnResizeHandle';
-import { TableSortHeader } from '../ui/TableSortHeader';
+import { PayrollAmountSortHeader } from './PayrollAmountSortHeader';
 import { PayrollAccrualsText } from './PayrollAccrualsText';
 import { PayrollCalcCell } from './PayrollCalcCell';
 import { PayrollNumCell, PayrollNumHeadCell, type IPayrollRemainderApprovalView } from './PayrollSelectCells';
@@ -76,15 +75,18 @@ interface IPayrollTermsTableProps {
   /** «Расчёты»: раскрытые «+» столбцы («Доплаты», «Удержания», «Удержания (ФОТ)»); без onToggleExpand «+» нет. */
   expandedColumns?: ReadonlySet<PayrollExpandableColumn>;
   onToggleExpand?: (column: PayrollExpandableColumn) => void;
+  /** «Расчёты»: подстолбцы «+» по всем строкам экрана (usePayrollAmountViewRows); нет — подстолбцов и «+» нет. */
+  subColumns?: ReadonlyMap<PayrollExpandableColumn, readonly PayrollSubColumn[]>;
   /** «Расчёты»: закреплённая снизу строка «Итого» и что для неё готово; нет — строки нет. */
   totalsStatus?: IPayrollTotalsStatus;
   /**
-   * «Расчёты»: сортировка и фильтр столбцов сумм на клиенте (payrollCalcView.ts), строки уже с ними. Без него у сумм
-   * нет ни стрелки, ни воронки. sort — '' или столбец суммы; тогда серверная сортировка не подсвечивается.
+   * «Расчёты»: сортировка и фильтр столбцов сумм и подстолбцов «+» «Начислено по табелю» и «Доплат» на клиенте
+   * (payrollCalcView.ts), строки уже с ними. Без него у сумм нет ни стрелки, ни воронки. sort — '' или ключ суммы;
+   * тогда серверная сортировка не подсвечивается.
    */
   amountView?: ITableView;
-  onAmountSort?: (key: PayrollTableColumn) => void;
-  onOpenAmountFilter?: (key: PayrollTableColumn, anchor: HTMLElement) => void;
+  onAmountSort?: (key: string) => void;
+  onOpenAmountFilter?: (key: string, anchor: HTMLElement) => void;
   /** Клик по «Не посчитано, N чел.» в «Итого» (фильтр «Сумма: —»); нет — подпись не нажимается. */
   onShowUncounted?: () => void;
   /** В таблице только «не посчитанные»: в «Итого» — «←» назад ко всем (подвал есть и при 0 строк). */
@@ -102,6 +104,7 @@ const FIXED_COLUMN_COUNT = 2;
 /** Ключ столбца «Сотрудник» в ширинах пользователя. */
 const NAME_COLUMN_KEY = 'name';
 const NO_EXPANDED: ReadonlySet<PayrollExpandableColumn> = new Set();
+const NO_SUB_COLUMNS: ReadonlyMap<PayrollExpandableColumn, readonly PayrollSubColumn[]> = new Map();
 
 /**
  * Таблица условий оплаты в стиле «Управления кадрами»: фиксированные колонки с переносом,
@@ -126,6 +129,7 @@ export const PayrollTermsTable: FC<IPayrollTermsTableProps> = memo(({
   onOpenCardPayouts,
   expandedColumns = NO_EXPANDED,
   onToggleExpand,
+  subColumns = NO_SUB_COLUMNS,
   totalsStatus,
   amountView,
   onAmountSort,
@@ -139,15 +143,6 @@ export const PayrollTermsTable: FC<IPayrollTermsTableProps> = memo(({
   const accrualPeriodShort = useMemo(() => formatAccrualPeriodShort(accrualMonths), [accrualMonths]);
   const accrualPeriodLong = useMemo(() => formatAccrualPeriodLong(accrualMonths), [accrualMonths]);
   const accrualsWidth = usePayrollAccrualsColumnWidth(rows, accrualMonths);
-  // Подстолбцы раскрываемых столбцов — по загруженным строкам; без onToggleExpand («Условия оплаты») их нет.
-  const subColumns = useMemo(() => {
-    const result = new Map<PayrollExpandableColumn, PayrollSubColumn[]>();
-    if (!onToggleExpand) return result;
-    for (const { key } of columns) {
-      if (isExpandablePayrollColumn(key)) result.set(key, payrollSubColumns(rows, key));
-    }
-    return result;
-  }, [columns, onToggleExpand, rows]);
 
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -266,25 +261,16 @@ export const PayrollTermsTable: FC<IPayrollTermsTableProps> = memo(({
     const ready = totalsStatus !== undefined && payrollTotalState(totalsStatus, isCalcColumn(column.key)) === 'ready';
     const toggle = isExpandablePayrollColumn(column.key) ? renderExpandToggle(column.key, column.label) : null;
     return (
-      <TableSortHeader
-        key={column.key}
-        sortKey={column.key}
-        label={column.label}
-        className={groupClasses.get(column.key)?.head || undefined}
-        title={PAYROLL_CALC_HEADER_TITLES[column.key]}
-        activeKey={view.sort}
-        dir={view.dir}
-        onSort={key => onAmountSort?.(key)}
-        onOpenFilter={(key, anchor) => onOpenAmountFilter?.(key, anchor)}
-        filterActive={isColumnFiltered(view, column.key)}
-        disabled={!ready}
-        extra={toggle ? <span className={styles.headExtra}>{toggle}</span> : undefined}
+      <PayrollAmountSortHeader
+        key={column.key} sortKey={column.key} label={column.label} className={groupClasses.get(column.key)?.head || undefined}
+        title={PAYROLL_CALC_HEADER_TITLES[column.key]} view={view} ready={ready} onSort={onAmountSort}
+        onOpenFilter={onOpenAmountFilter} extra={toggle ? <span className={styles.headExtra}>{toggle}</span> : undefined}
         resize={columnResize.resizeOf(column.key)}
       >
         {paidPeriod && column.key !== 'calc_rate' && (
           <span className={`${styles.headPeriod} ${styles.headPeriodWrap}`}>{paidPeriod}</span>
         )}
-      </TableSortHeader>
+      </PayrollAmountSortHeader>
     );
   };
 
@@ -333,14 +319,24 @@ export const PayrollTermsTable: FC<IPayrollTermsTableProps> = memo(({
     );
   };
 
-  /** Шапка подстолбца: подпись без капса и период, как у соседей; у прежних столбцов ФОТ — их подсказка. */
-  const renderSubHeader = (key: string, sub: PayrollSubColumn): ReactNode => (
-    <th key={key} className={cx(styles.subHead, groupClasses.get(key)?.head)} title={sub.type === 'column' ? PAYROLL_CALC_HEADER_TITLES[sub.column] : undefined}>
-      {sub.label}
-      {paidPeriod && <span className={`${styles.headPeriod} ${styles.headPeriodWrap}`}>{paidPeriod}</span>}
-      {resizeHandle(key, sub.label)}
-    </th>
-  );
+  /**
+   * Шапка подстолбца: подпись без капса и период, как у соседей; у прежних столбцов ФОТ — их подсказка. Подстолбцы
+   * «Начислено по табелю» и «Доплат» — с сортировкой и воронкой, неактивными, пока суммы ФОТ не готовы (как у итога).
+   */
+  const renderSubHeader = (key: string, sub: PayrollSubColumn): ReactNode => {
+    const className = cx(styles.subHead, groupClasses.get(key)?.head);
+    const title = sub.type === 'column' ? PAYROLL_CALC_HEADER_TITLES[sub.column] : undefined;
+    const period = paidPeriod && <span className={`${styles.headPeriod} ${styles.headPeriodWrap}`}>{paidPeriod}</span>;
+    const ready = totalsStatus !== undefined && payrollTotalState(totalsStatus, true) === 'ready';
+    return amountView && isPayrollSubViewKey(key) ? (
+      <PayrollAmountSortHeader
+        key={key} sortKey={key} label={sub.label} className={className} title={title} view={amountView} ready={ready}
+        onSort={onAmountSort} onOpenFilter={onOpenAmountFilter} resize={columnResize.resizeOf(key)}
+      >
+        {period}
+      </PayrollAmountSortHeader>
+    ) : <th key={key} className={className} title={title}>{sub.label}{period}{resizeHandle(key, sub.label)}</th>;
+  };
 
   /** Ячейка подстолбца: переработка, проезд, проживание — прежней ячейкой ФОТ, прочие — своей. */
   const renderSubCell = (key: string, sub: PayrollSubColumn, row: IPayrollTermsRow): ReactNode => (

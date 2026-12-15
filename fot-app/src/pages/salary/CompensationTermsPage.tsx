@@ -229,7 +229,7 @@ export const CompensationTermsPage: FC<ICompensationTermsPageProps> = ({
   });
   const tableRows = isCalcScreen ? calcMerge.rows : payoutsMerge.rows;
   // «Расчёты»: «+» у «Доплат» и «Удержаний» раскрывает столбцы по видам; что раскрыто — помнит браузер.
-  const { expanded: expandedColumns, toggleExpanded } = usePayrollExpandedColumns();
+  const { expanded: expandedColumns, toggleExpanded } = usePayrollExpandedColumns(amountState.clearSubColumns);
   // «Расчёты»: столбцы сумм без данных скрываются сами, когда загружены все порции; выбор шестерёнки не меняется.
   const emptyColumns = useMemo(
     () => (paidMonths === undefined || hasNextPage
@@ -243,7 +243,7 @@ export const CompensationTermsPage: FC<ICompensationTermsPageProps> = ({
   );
   // «Расчёты»: сортировка и фильтр столбцов сумм — на клиенте по всем строкам (все порции грузятся ради «Итого»).
   // Пустые столбцы считаются по всем строкам, а не по отобранным: фильтр «—» не должен скрыть свой же столбец.
-  const amountView = usePayrollAmountViewRows(amountState, tableRows, tableHiddenColumns);
+  const amountView = usePayrollAmountViewRows(amountState, tableRows, tableHiddenColumns, expandedColumns);
   const amountSortActive = amountView.sortActive;
   // В таблице только «не посчитанные» (клик по «Не посчитано» или «Сумма: —» в воронке): в «Итого» — «←» назад.
   const uncountedFilter = amountView.view.filters.calc_net;
@@ -448,6 +448,7 @@ export const CompensationTermsPage: FC<ICompensationTermsPageProps> = ({
             onOpenCardPayouts={onOpenCardPayouts ? handleOpenCardPayouts : undefined}
             expandedColumns={isCalcScreen ? expandedColumns : undefined}
             onToggleExpand={isCalcScreen ? toggleExpanded : undefined}
+            subColumns={isCalcScreen ? amountView.subColumns : undefined}
             totalsStatus={totalsStatus}
             amountView={isCalcScreen ? amountView.view : undefined}
             onAmountSort={amountState.sortBy}
