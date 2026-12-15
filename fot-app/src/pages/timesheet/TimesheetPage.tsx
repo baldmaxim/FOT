@@ -226,6 +226,10 @@ export const TimesheetPage: FC = () => {
   // Табельщица работает в «назначенном» режиме (начальник участка → бригады → люди),
   // заскоупленном на её объекты ∩ папки; обычные HR/админ — по permission.
   const isTimekeeperRole = profile?.role_code === 'timekeeper';
+  // «Проверено» по бригаде ставит табельщица или кадровый админ (скоуп всей организации +
+  // правка табеля) — зеркало canMarkReview на бэке. Системному админу кнопку не показываем.
+  const canMarkTimesheetReview = isTimekeeperRole
+    || (profile?.all_departments_scope === true && canEditPage('/timesheet'));
   const canUseAssignedMode = isTimekeeperRole
     || (!isTimesheetDepartmentScope && (hasPermission('timesheet.workflow.monitor') || hasPermission('timesheet.workflow.review')));
   // «По сотруднику» доступен всем, кто видит табель: состав поиска и данные уже
@@ -2794,7 +2798,7 @@ export const TimesheetPage: FC = () => {
                   departmentId={approvalBarDeptId}
                   startDate={rangeStart}
                   endDate={rangeEnd}
-                  canToggle={isTimekeeperRole}
+                  canToggle={canMarkTimesheetReview}
                 />
               )}
             </div>
@@ -2835,7 +2839,7 @@ export const TimesheetPage: FC = () => {
                     departmentId={approvalBarDeptId}
                     startDate={rangeStart}
                     endDate={rangeEnd}
-                    canToggle={isTimekeeperRole}
+                    canToggle={canMarkTimesheetReview}
                   />
                 )}
                 {!isEmployeeMode && !isViewOnlyGrid && (

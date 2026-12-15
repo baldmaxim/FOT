@@ -8,7 +8,7 @@ interface IProps {
   departmentId: string | null;
   startDate: string;
   endDate: string;
-  /** Только табельщица видит кнопку-переключатель; остальные — read-only статус. */
+  /** Кнопку-переключатель видят табельщица и кадровый админ; остальные — read-only статус. */
   canToggle: boolean;
 }
 
@@ -17,7 +17,7 @@ const reviewKey = (departmentId: string | null, startDate: string, endDate: stri
 
 /**
  * Отметка «Проверено» табельщицей по табелю бригады за период.
- * Табельщица переключает статус кнопкой (серый → зелёный); другие роли
+ * Табельщица или кадровый админ переключает статус кнопкой (серый → зелёный); другие роли
  * видят зелёный статус «Проверено», когда отметка стоит.
  */
 export const TimesheetReviewControl: FC<IProps> = ({ departmentId, startDate, endDate, canToggle }) => {

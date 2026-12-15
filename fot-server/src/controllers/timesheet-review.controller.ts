@@ -8,11 +8,13 @@ import {
   resolveScopedDepartmentId,
 } from '../services/data-scope.service.js';
 import { isIsoDate } from '../services/timesheet-range.service.js';
+import { canManageAsHrAdmin } from '../services/access-control.service.js';
 
 /**
  * Отметка табельщицы «Проверено» по табелю бригады за период.
  * Хранится в timesheet_timekeeper_review (department_id, start_date, end_date).
- * Ставит/снимает только табельщица (role_code='timekeeper') или админ;
+ * Ставит/снимает табельщица (role_code='timekeeper'), админ или кадровый админ —
+ * роль со скоупом всей организации и правкой табеля (canManageAsHrAdmin);
  * читать статус может любая роль со страницей табеля.
  */
 
@@ -30,8 +32,8 @@ const NOT_CHECKED: IReviewStatus = {
   checked_at: null,
 };
 
-const canMarkReview = (req: AuthenticatedRequest): boolean =>
-  req.user.role_code === 'timekeeper' || req.user.is_admin === true;
+const canMarkReview = async (req: AuthenticatedRequest): Promise<boolean> =>
+  req.user.role_code === 'timekeeper' || canManageAsHrAdmin(req, '/timesheet');
 
 const parseRange = (src: Record<string, unknown>): { start: string; end: string } | null => {
   const start = src.start_date ?? src.from;
@@ -89,8 +91,8 @@ const getReviewStatus = async (req: AuthenticatedRequest, res: Response): Promis
 
 const setReviewStatus = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
-    if (!canMarkReview(req)) {
-      res.status(403).json({ success: false, error: 'Отметку «Проверено» ставит только табельщица' });
+    if (!(await canMarkReview(req))) {
+      res.status(403).json({ success: false, error: 'Отметку «Проверено» ставит табельщица или кадровый админ' });
       return;
     }
     const range = parseRange(req.body as Record<string, unknown>);
