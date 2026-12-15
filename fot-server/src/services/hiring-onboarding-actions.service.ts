@@ -210,6 +210,9 @@ const createOnce = (input: ICreateOnboardingInput): Promise<IOnboardingActionRes
   if (CLOSED_REQUEST_STAGES.includes(candidate.request_stage)) {
     throw new OnboardingError(409, 'Заявка на подбор закрыта — верните её в работу, чтобы согласовать оффер');
   }
+  if (candidate.request_stage === 'paused') {
+    throw new OnboardingError(409, 'Подбор по заявке приостановлен — возобновите заявку, чтобы согласовать оффер');
+  }
 
   const manager = await loadActivePerson(input.managerUserId, client);
   if (!manager) throw new OnboardingError(400, 'Руководитель должен быть работающим сотрудником с доступом в FOT');

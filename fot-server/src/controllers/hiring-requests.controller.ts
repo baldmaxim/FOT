@@ -13,6 +13,8 @@ import {
 } from '../services/hiring-onboarding-candidate-hooks.service.js';
 import { OnboardingError } from '../services/hiring-onboarding-actions.service.js';
 import { dispatchOnboardingNotifications } from '../services/hiring-onboarding-notify.service.js';
+import { daysInWorkSql, loadOpenPauses, type IOpenPause } from '../services/hiring-request-pause.service.js';
+import { moscowTodayIso } from '../utils/date.utils.js';
 import {
   isHiringManagerByEmployee,
   isRecruiter,
@@ -177,7 +179,7 @@ const list = async (req: AuthenticatedRequest, res: Response): Promise<void> => 
   const rows = await query<Record<string, unknown>>(
     `SELECT r.*,
             d.name AS department_name,
-            EXTRACT(DAY FROM (COALESCE(r.closed_at, NOW()) - COALESCE(r.reactivated_at, r.created_at)))::int AS days_in_work,
+            ${daysInWorkSql('r')} AS days_in_work,
             (SELECT COUNT(*) FROM hiring_candidates c WHERE c.request_id = r.id)::int AS candidate_count,
             (SELECT COUNT(*) FROM hiring_candidates c WHERE c.request_id = r.id AND c.applicant_approved)::int AS approved_count
        FROM hiring_requests r
@@ -188,8 +190,14 @@ const list = async (req: AuthenticatedRequest, res: Response): Promise<void> => 
   );
 
   const ids = rows.map(r => Number(r.id));
-  const assignees = await loadAssignees(ids);
-  const data = rows.map(r => ({ ...r, assignees: assignees.get(Number(r.id)) ?? [] }));
+  // Открытая пауза (миграция 417) — только у приостановленных: дата, кто, причина, сдвинутый дедлайн.
+  const pausedIds = rows.filter(r => r.stage === 'paused').map(r => Number(r.id));
+  const [assignees, pauses] = await Promise.all([loadAssignees(ids), loadOpenPauses(pausedIds, moscowTodayIso())]);
+  const data = rows.map(r => ({
+    ...r,
+    assignees: assignees.get(Number(r.id)) ?? [],
+    pause: pauses.get(Number(r.id)) ?? null,
+  }));
 
   // Отделы, от имени которых пользователь может подать заявку: если их больше одного,
   // фронт просит выбрать отдел явно (детерминированность вместо «первого попавшегося»).
@@ -220,7 +228,7 @@ const getById = async (req: AuthenticatedRequest, res: Response): Promise<void> 
   const request = await queryOne<Record<string, unknown>>(
     `SELECT r.*,
             d.name AS department_name,
-            EXTRACT(DAY FROM (COALESCE(r.closed_at, NOW()) - COALESCE(r.reactivated_at, r.created_at)))::int AS days_in_work
+            ${daysInWorkSql('r')} AS days_in_work
        FROM hiring_requests r
        LEFT JOIN org_departments d ON d.id = r.department_id
       WHERE r.id = $1`,
@@ -237,7 +245,7 @@ const getById = async (req: AuthenticatedRequest, res: Response): Promise<void> 
     res.status(403).json({ success: false, error: 'Нет доступа к заявке' }); return;
   }
 
-  const [assignees, candidates, files, events, onboarding] = await Promise.all([
+  const [assignees, candidates, files, events, onboarding, pauses] = await Promise.all([
     loadAssignees([id]),
     query(`SELECT * FROM hiring_candidates WHERE request_id = $1 ORDER BY applicant_approved DESC, created_at ASC`, [id]),
     query(`SELECT id, file_name, file_size, mime_type, candidate_id, created_at FROM hiring_request_files WHERE request_id = $1 ORDER BY created_at DESC`, [id]),
@@ -250,6 +258,7 @@ const getById = async (req: AuthenticatedRequest, res: Response): Promise<void> 
     ),
     // Бланки приёма (миграции 399, 401): флаг, живой бланк кандидата или его последний закрытый результат.
     loadOnboardingCandidateMeta(id),
+    request.stage === 'paused' ? loadOpenPauses([id], moscowTodayIso()) : Promise.resolve(new Map<number, IOpenPause>()),
   ]);
 
   res.json({
@@ -257,6 +266,7 @@ const getById = async (req: AuthenticatedRequest, res: Response): Promise<void> 
     data: {
       ...request,
       assignees: assignees.get(id) ?? [],
+      pause: pauses.get(id) ?? null,
       candidates,
       files,
       events,
@@ -436,11 +446,14 @@ const changeStage = async (req: AuthenticatedRequest, res: Response): Promise<vo
   if (!(await canWorkRequest(req, id))) { res.status(403).json({ success: false, error: 'Нет прав на смену этапа' }); return; }
   const cur = await queryOne<{ stage: string }>(`SELECT stage FROM hiring_requests WHERE id = $1`, [id]);
   if (!cur) { res.status(404).json({ success: false, error: 'Заявка не найдена' }); return; }
+  // Пауза (миграция 417) снимается только «Возобновить»: иначе осталась бы открытая пауза и несдвинутый дедлайн.
+  if (cur.stage === 'paused') { res.status(409).json({ success: false, error: 'Заявка приостановлена — сначала возобновите её' }); return; }
   const closedAt = stage === 'closed' ? 'NOW()' : 'NULL';
-  await execute(
-    `UPDATE hiring_requests SET stage = $1, closed_at = ${closedAt}, updated_at = NOW() WHERE id = $2`,
+  const changed = await execute(
+    `UPDATE hiring_requests SET stage = $1, closed_at = ${closedAt}, updated_at = NOW() WHERE id = $2 AND stage <> 'paused'`,
     [stage, id],
   );
+  if (changed === 0) { res.status(409).json({ success: false, error: 'Заявка приостановлена — сначала возобновите её' }); return; }
   await logEvent(id, req.user.id, 'stage_change', { from_stage: cur.stage, to_stage: stage });
   res.json({ success: true });
 };
@@ -453,7 +466,12 @@ const reject = async (req: AuthenticatedRequest, res: Response): Promise<void> =
   if (!(await canManageHiring(req))) { res.status(403).json({ success: false, error: 'Доступно руководителю отдела кадров' }); return; }
   const cur = await queryOne<{ stage: string }>(`SELECT stage FROM hiring_requests WHERE id = $1`, [id]);
   if (!cur) { res.status(404).json({ success: false, error: 'Заявка не найдена' }); return; }
-  await execute(`UPDATE hiring_requests SET stage = 'rework', rework_reason = $1, updated_at = NOW() WHERE id = $2`, [reason, id]);
+  if (cur.stage === 'paused') { res.status(409).json({ success: false, error: 'Заявка приостановлена — сначала возобновите её' }); return; }
+  const changed = await execute(
+    `UPDATE hiring_requests SET stage = 'rework', rework_reason = $1, updated_at = NOW() WHERE id = $2 AND stage <> 'paused'`,
+    [reason, id],
+  );
+  if (changed === 0) { res.status(409).json({ success: false, error: 'Заявка приостановлена — сначала возобновите её' }); return; }
   await logEvent(id, req.user.id, 'rework', { body: reason, from_stage: cur.stage, to_stage: 'rework' });
   res.json({ success: true });
 };
@@ -949,18 +967,19 @@ const analytics = async (req: AuthenticatedRequest, res: Response): Promise<void
             (SELECT COUNT(*)::int FROM hiring_candidates c
                JOIN hiring_requests cr ON cr.id = c.request_id
               WHERE c.request_id IN (SELECT request_id FROM primary_assignee pa WHERE pa.employee_id = e.id)
-                AND cr.stage NOT IN ('closed','cancelled','rework')
+                AND cr.stage NOT IN ('closed','cancelled','rework','paused')
                 AND c.status = 'interview') AS interviews,
-            ROUND(AVG(EXTRACT(DAY FROM (r.closed_at - COALESCE(r.reactivated_at, r.created_at)))) FILTER (WHERE f.is_closed), 1) AS avg_close_days,
+            -- Дни паузы (миграция 417) в срок закрытия не входят
+            ROUND(AVG(${daysInWorkSql('r')}) FILTER (WHERE f.is_closed), 1) AS avg_close_days,
             COUNT(*) FILTER (WHERE f.is_closed AND r.deadline IS NOT NULL AND r.closed_at::date <= r.deadline)::int AS closed_in_time,
             COUNT(*) FILTER (WHERE f.is_closed AND r.deadline IS NOT NULL)::int AS closed_with_deadline,
-            -- Просрочка включает «Доработку» (в in_work её нет) — осознанно, как было
-            COUNT(*) FILTER (WHERE r.stage NOT IN ('closed','cancelled') AND r.deadline IS NOT NULL AND r.deadline < CURRENT_DATE)::int AS overdue
+            -- Просрочка включает «Доработку» (в in_work её нет) — осознанно, как было; на паузе дедлайн сдвигается — не просрочка
+            COUNT(*) FILTER (WHERE r.stage NOT IN ('closed','cancelled','paused') AND r.deadline IS NOT NULL AND r.deadline < CURRENT_DATE)::int AS overdue
        FROM primary_assignee pa
        JOIN employees e ON e.id = pa.employee_id
        JOIN hiring_requests r ON r.id = pa.request_id
        CROSS JOIN LATERAL (
-         SELECT r.stage NOT IN ('closed','cancelled','rework') AS is_open,
+         SELECT r.stage NOT IN ('closed','cancelled','rework','paused') AS is_open,
                 r.stage = 'closed' AND r.closed_at >= NOW() - $1::interval AS is_closed
        ) f
       GROUP BY e.id, e.full_name

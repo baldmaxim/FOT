@@ -117,18 +117,29 @@ describe.skipIf(!PG_URL)('аналитика подбора на PostgreSQL', ()
         is_active boolean NOT NULL, is_primary boolean NOT NULL
       );
       CREATE TABLE ${SCHEMA}.hiring_candidates (request_id integer NOT NULL, status text NOT NULL);
+      CREATE TABLE ${SCHEMA}.hiring_request_pauses (
+        request_id integer NOT NULL, paused_on date NOT NULL, resumed_on date
+      );
     `);
     await exec(`INSERT INTO ${SCHEMA}.employees (id, full_name) VALUES ($1, 'Рекрутер А'), ($2, 'Рекрутер Б')`, [RECRUITER_A, RECRUITER_B]);
 
     // А: две открытые (просроченная и в срок), закрытые 3 и 20 дн. назад, «Доработка» с прошедшим сроком
     const openOverdue = await addRequest(RECRUITER_A, { stage: 'in_progress', headcount: 2, createdAgo: 30, deadlineIn: -5 });
     await addRequest(RECRUITER_A, { stage: 'new', headcount: 1, createdAgo: 2, deadlineIn: 10 });
-    await addRequest(RECRUITER_A, { stage: 'closed', headcount: 1, createdAgo: 13, closedAgo: 3, deadlineIn: 5 });
+    const closedPaused = await addRequest(RECRUITER_A, { stage: 'closed', headcount: 1, createdAgo: 13, closedAgo: 3, deadlineIn: 5 });
+    // Пауза 4 дня внутри работы — в срок закрытия не входит (миграция 417): 10 − 4 = 6
+    await exec(
+      `INSERT INTO ${SCHEMA}.hiring_request_pauses (request_id, paused_on, resumed_on) VALUES ($1, CURRENT_DATE - 11, CURRENT_DATE - 7)`,
+      [closedPaused],
+    );
     const closedLate = await addRequest(RECRUITER_A, { stage: 'closed', headcount: 4, createdAgo: 50, closedAgo: 20, deadlineIn: -25 });
     await addRequest(RECRUITER_A, { stage: 'rework', headcount: 9, createdAgo: 40, deadlineIn: -1 });
+    // Приостановленная с прошедшим дедлайном: не «в работе», не «просрочена», её собеседования не считаются
+    const paused = await addRequest(RECRUITER_A, { stage: 'paused', headcount: 7, createdAgo: 20, deadlineIn: -3 });
+    await exec(`INSERT INTO ${SCHEMA}.hiring_request_pauses (request_id, paused_on) VALUES ($1, CURRENT_DATE - 5)`, [paused]);
     await exec(
-      `INSERT INTO ${SCHEMA}.hiring_candidates (request_id, status) VALUES ($1, 'interview'), ($1, 'new'), ($2, 'interview')`,
-      [openOverdue, closedLate],
+      `INSERT INTO ${SCHEMA}.hiring_candidates (request_id, status) VALUES ($1, 'interview'), ($1, 'new'), ($2, 'interview'), ($3, 'interview')`,
+      [openOverdue, closedLate, paused],
     );
 
     // Б: только закрытая 60 дн. назад — не попадает ни в неделю, ни в месяц
@@ -149,12 +160,12 @@ describe.skipIf(!PG_URL)('аналитика подбора на PostgreSQL', ()
       total: 4,
       in_work: 2,
       closed: 2,
-      avg_headcount: '2.0', // (2 + 1 + 1 + 4) / 4 — без «Доработки» и старых закрытых
-      avg_close_days: '20.0', // (10 + 30) / 2
+      avg_headcount: '2.0', // (2 + 1 + 1 + 4) / 4 — без «Доработки», паузы и старых закрытых
+      avg_close_days: '18.0', // (10 − 4 дн. паузы + 30) / 2
       closed_in_time: 1,
       closed_with_deadline: 2,
-      interviews: 1, // кандидат закрытой заявки не считается
-      overdue: 2, // «Доработка» в просрочке осознанно, хотя её нет в in_work
+      interviews: 1, // кандидаты закрытой и приостановленной заявок не считаются
+      overdue: 2, // «Доработка» в просрочке осознанно, хотя её нет в in_work; пауза — нет
     });
   });
 
@@ -166,7 +177,7 @@ describe.skipIf(!PG_URL)('аналитика подбора на PostgreSQL', ()
       in_work: 2,
       closed: 1,
       avg_headcount: '1.3', // (2 + 1 + 1) / 3
-      avg_close_days: '10.0',
+      avg_close_days: '6.0', // 10 − 4 дн. паузы
       closed_in_time: 1,
       closed_with_deadline: 1,
       interviews: 1,

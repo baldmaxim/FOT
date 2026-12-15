@@ -99,13 +99,18 @@ const HiringRequestRow: FC<{ r: IHiringRequest; onOpen: (id: number) => void }> 
   const primary = r.assignees.find(a => a.is_primary) ?? r.assignees[0] ?? null;
   const primaryName = primary ? (primary.full_name || `Сотрудник #${primary.employee_id}`) : null;
 
+  // Пауза (миграция 417): дни стоят, дедлайн — уже со сдвигом на дни паузы.
+  const pause = r.stage === 'paused' ? r.pause : null;
+  const deadline = pause?.effective_deadline ?? r.deadline;
   const term = r.stage === 'closed'
-    ? { text: `закрыта за ${r.days_in_work} дн`, warn: false }
+    ? { icon: '⏱', text: `закрыта за ${r.days_in_work} дн`, warn: false }
     : r.stage === 'rework'
-      ? { text: 'ждёт заявителя', warn: true }
+      ? { icon: '⏱', text: 'ждёт заявителя', warn: true }
       : r.stage === 'cancelled'
-        ? { text: 'отменена', warn: false }
-        : { text: `${r.days_in_work} ${pluralDays(r.days_in_work)} в работе`, warn: r.days_in_work > 14 };
+        ? { icon: '⏱', text: 'отменена', warn: false }
+        : pause
+          ? { icon: '⏸', text: `на паузе с ${fmtDate(pause.paused_on)}`, warn: false }
+          : { icon: '⏱', text: `${r.days_in_work} ${pluralDays(r.days_in_work)} в работе`, warn: r.days_in_work > 14 };
 
   return (
     <button
@@ -132,8 +137,8 @@ const HiringRequestRow: FC<{ r: IHiringRequest; onOpen: (id: number) => void }> 
 
         <span className={styles.cell}>
           <span className={styles.caption}>Сроки</span>
-          <span className={`${styles.stat} ${term.warn ? styles.statWarn : ''}`}>⏱ {term.text}</span>
-          {r.deadline && <span className={styles.muted}>до {fmtDate(r.deadline)}</span>}
+          <span className={`${styles.stat} ${term.warn ? styles.statWarn : ''}`}>{term.icon} {term.text}</span>
+          {deadline && <span className={styles.muted}>до {fmtDate(deadline)}</span>}
         </span>
 
         <span className={styles.cell}>

@@ -32,6 +32,7 @@ const TABLE_LABELS: Record<string, string> = {
   hiring_requests: 'заявки на подбор',
   hiring_request_events: 'события заявок на подбор',
   hiring_request_files: 'файлы заявок на подбор',
+  hiring_request_pauses: 'паузы заявок на подбор',
   leave_requests: 'заявления',
   leave_request_history: 'история заявлений',
   official_memos: 'служебные записки',

@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState, type FC } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  hiringRequestService, FUNNEL_KEYS, stageMeta,
+  hiringRequestService, FUNNEL_KEYS, PAUSABLE_STAGES, stageMeta,
   type HiringStage, type IHiringFile,
 } from '../../../services/hiringRequestService';
 import { useAuth } from '../../../contexts/AuthContext';
@@ -12,6 +12,9 @@ import { Avatar, pluralDays, fmtDate } from './hiringUi';
 import { HiringRequestCreateModal } from './HiringRequestCreateModal';
 import { HIRING_QK } from './HiringRequestsBoard';
 import { HiringCandidateRow } from './HiringCandidateRow';
+import { HiringPauseModal } from './HiringPauseModal';
+import { HiringResumeModal } from './HiringResumeModal';
+import { formatFullDate } from './hiringPause';
 import { HIRING_ONBOARDING_PAGE } from '../../../utils/pageAccess';
 import styles from './hiring.module.css';
 
@@ -24,6 +27,8 @@ export const HiringRequestPanel: FC<IProps> = ({ requestId, canManage: canManage
   const myEmp = profile?.employee_id ?? null;
   const [rejectOpen, setRejectOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
+  const [pauseOpen, setPauseOpen] = useState(false);
+  const [resumeOpen, setResumeOpen] = useState(false);
 
   const qk = ['hiring-request', requestId];
   const { data: r, isLoading } = useQuery({ queryKey: qk, queryFn: () => hiringRequestService.getById(requestId) });
@@ -82,6 +87,11 @@ export const HiringRequestPanel: FC<IProps> = ({ requestId, canManage: canManage
   }
 
   const m = stageMeta(r.stage);
+  // Пауза (миграция 417): этапы до неё отмечены пройденными, дедлайн — уже со сдвигом на дни паузы.
+  const pause = r.stage === 'paused' ? r.pause : null;
+  const doneIdx = pause ? stageMeta(pause.from_stage).idx : m.idx;
+  const canPause = canWork && PAUSABLE_STAGES.includes(r.stage);
+  const deadline = pause?.effective_deadline ?? r.deadline;
   const approvedCount = r.candidates.filter(c => c.applicant_approved).length;
   const fpct = r.headcount > 0 ? Math.min(100, Math.round((approvedCount / r.headcount) * 100)) : 0;
   const assigneeEmps = new Set(r.assignees.map(a => a.employee_id));
@@ -105,8 +115,8 @@ export const HiringRequestPanel: FC<IProps> = ({ requestId, canManage: canManage
                 <span className={styles.dotsep}>·</span>
                 <span>👤 {r.headcount} чел.</span>
                 <span className={styles.dotsep}>·</span>
-                <span>{r.stage === 'closed' ? `закрыта за ${r.days_in_work} дн` : r.stage === 'rework' ? 'ждёт заявителя' : `⏱ ${r.days_in_work} ${pluralDays(r.days_in_work)} в работе`}</span>
-                {r.deadline && <><span className={styles.dotsep}>·</span><span>дедлайн {fmtDate(r.deadline)}</span></>}
+                <span>{r.stage === 'closed' ? `закрыта за ${r.days_in_work} дн` : r.stage === 'rework' ? 'ждёт заявителя' : `${pause ? '⏸' : '⏱'} ${r.days_in_work} ${pluralDays(r.days_in_work)} в работе`}</span>
+                {deadline && <><span className={styles.dotsep}>·</span><span>дедлайн {fmtDate(deadline)}{pause && pause.paused_days > 0 ? ` (+${pause.paused_days} дн. паузы)` : ''}</span></>}
                 {r.is_urgent && <><span className={styles.dotsep}>·</span><span style={{ color: 'var(--error)', fontWeight: 700 }}>Срочная</span></>}
               </div>
             </div>
@@ -114,22 +124,37 @@ export const HiringRequestPanel: FC<IProps> = ({ requestId, canManage: canManage
           </div>
 
           {r.stage !== 'rework' && (
-            <div className={styles.stepper}>
-              {FUNNEL_KEYS.map(s => {
-                const sm = stageMeta(s);
-                const isActive = s === r.stage;
-                const isDone = sm.idx < m.idx;
-                return (
+            <div className={styles.stepRow}>
+              <div className={styles.stepper}>
+                {FUNNEL_KEYS.map(s => {
+                  const sm = stageMeta(s);
+                  const isActive = s === r.stage;
+                  const isDone = sm.idx < doneIdx;
+                  return (
+                    <button
+                      key={s}
+                      className={`${styles.step} ${isActive ? styles.active : ''} ${isDone ? styles.done : ''}`}
+                      disabled={!canWork || stageMut.isPending || pause != null}
+                      onClick={() => canWork && stageMut.mutate(s)}
+                    >
+                      <span className={styles.mk} />{sm.label}
+                    </button>
+                  );
+                })}
+              </div>
+              {/* «Приостановлена» (миграция 417) — вне воронки: отдельный сегмент, на телефоне — своей строкой */}
+              {(canWork || pause) && (
+                <div className={styles.pauseStep}>
                   <button
-                    key={s}
-                    className={`${styles.step} ${isActive ? styles.active : ''} ${isDone ? styles.done : ''}`}
-                    disabled={!canWork || stageMut.isPending}
-                    onClick={() => canWork && stageMut.mutate(s)}
+                    type="button"
+                    className={`${styles.step} ${pause ? styles.active : ''}`}
+                    disabled={!canPause || stageMut.isPending}
+                    onClick={() => setPauseOpen(true)}
                   >
-                    <span className={styles.mk} />{sm.label}
+                    <span className={styles.mk} />Приостановлена
                   </button>
-                );
-              })}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -138,6 +163,19 @@ export const HiringRequestPanel: FC<IProps> = ({ requestId, canManage: canManage
         <div className={styles.pBody}>
           {r.stage === 'rework' && r.rework_reason && (
             <div className={styles.reworkBanner}>↩ <b>Возвращена на доработку.</b><br />{r.rework_reason}</div>
+          )}
+          {pause && (
+            <div className={styles.pauseBanner}>
+              <div className={styles.pauseText}>
+                ⏸ <b>Подбор приостановлен с {formatFullDate(pause.paused_on)}</b> · {pause.paused_by_name || `сотрудник #${pause.paused_by_employee_id}`}
+                {pause.reason && <><br />{pause.reason}</>}
+              </div>
+              {canWork && (
+                <button type="button" className={`${styles.btnPrimary} ${styles.pauseResumeBtn}`} onClick={() => setResumeOpen(true)}>
+                  ▶ Возобновить
+                </button>
+              )}
+            </div>
           )}
 
           {/* Ответственные (manage) */}
@@ -294,7 +332,7 @@ export const HiringRequestPanel: FC<IProps> = ({ requestId, canManage: canManage
           <div className={styles.pFoot} style={{ borderTop: 'none', paddingTop: 0 }}>
             <div className={styles.pActions}>
               <button className={styles.btnGhost} onClick={() => urgentMut.mutate(!r.is_urgent)}>{r.is_urgent ? 'Снять срочность' : '● Срочная'}</button>
-              {r.stage !== 'rework' && r.stage !== 'closed' && <button className={styles.btnDanger} onClick={() => setRejectOpen(true)}>↩ Вернуть на доработку</button>}
+              {r.stage !== 'rework' && r.stage !== 'closed' && r.stage !== 'paused' && <button className={styles.btnDanger} onClick={() => setRejectOpen(true)}>↩ Вернуть на доработку</button>}
             </div>
           </div>
         )}
@@ -302,6 +340,17 @@ export const HiringRequestPanel: FC<IProps> = ({ requestId, canManage: canManage
 
       {rejectOpen && <RejectModal requestId={requestId} onClose={() => setRejectOpen(false)} onDone={invalidate} />}
       {editOpen && <HiringRequestCreateModal request={r} onClose={() => { setEditOpen(false); invalidate(); }} />}
+      {pauseOpen && <HiringPauseModal request={r} onClose={() => setPauseOpen(false)} onDone={invalidate} />}
+      {resumeOpen && pause && (
+        <HiringResumeModal
+          requestId={requestId}
+          positionTitle={r.position_title}
+          deadline={r.deadline}
+          pause={pause}
+          onClose={() => setResumeOpen(false)}
+          onDone={invalidate}
+        />
+      )}
       {previewFile && (
         <FilePreviewModal
           fileName={previewFile.file_name}
@@ -365,7 +414,7 @@ const RejectModal: FC<{ requestId: number; onClose: () => void; onDone: () => vo
 };
 
 function eventIcon(kind: string): string {
-  return ({ comment: '💬', stage_change: '↗', assign: '👤', unassign: '–', rework: '↩', resubmit: '↻', urgent: '●', candidate: '+', file: '📎', approve: '✓', finalize: '★', unfinalize: '☆', link: '🔗' } as Record<string, string>)[kind] || '•';
+  return ({ comment: '💬', stage_change: '↗', pause: '⏸', resume: '▶', assign: '👤', unassign: '–', rework: '↩', resubmit: '↻', urgent: '●', candidate: '+', file: '📎', approve: '✓', finalize: '★', unfinalize: '☆', link: '🔗' } as Record<string, string>)[kind] || '•';
 }
 function stageChangeText(from: string | null, to: string | null): string {
   if (!to) return '';

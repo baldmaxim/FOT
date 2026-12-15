@@ -113,9 +113,10 @@ export const HiringRequestsBoard: FC<IHiringRequestsBoardProps> = ({ padded = fa
     </div>
   );
 
-  const open = requests.filter(r => r.stage !== 'closed' && r.stage !== 'rework' && r.stage !== 'cancelled').length;
+  const open = requests.filter(r => r.stage !== 'closed' && r.stage !== 'rework' && r.stage !== 'cancelled' && r.stage !== 'paused').length;
   const closed = requests.filter(r => r.stage === 'closed').length;
   const rework = requests.filter(r => r.stage === 'rework').length;
+  const paused = requests.filter(r => r.stage === 'paused').length;
   const avgDays = closed > 0
     ? Math.round(requests.filter(r => r.stage === 'closed').reduce((a, r) => a + r.days_in_work, 0) / closed)
     : null;
@@ -173,6 +174,10 @@ export const HiringRequestsBoard: FC<IHiringRequestsBoardProps> = ({ padded = fa
         <span className={styles.it}><b>{closed}</b> закрыто</span>
         <span className={styles.sep}>·</span>
         <span className={styles.it}>средний срок <b>{avgDays == null ? '—' : `${avgDays} дн`}</b></span>
+        {paused > 0 && <>
+          <span className={styles.sep}>·</span>
+          <span className={styles.it}><b>{paused}</b> на паузе</span>
+        </>}
         {rework > 0 && <>
           <span className={styles.sep}>·</span>
           <span className={styles.it} style={{ color: 'var(--error)' }}><b>{rework}</b> на доработке</span>
@@ -183,7 +188,7 @@ export const HiringRequestsBoard: FC<IHiringRequestsBoardProps> = ({ padded = fa
         <button className={`${styles.scount} ${stageFilter === 'all' ? styles.on : ''}`} onClick={() => setStageFilter('all')}>
           <span className={styles.d} style={{ background: 'var(--text-secondary)' }} />Все <span className={styles.n}>{activeCount}</span>
         </button>
-        {(['new', 'in_progress', 'interview', 'offer', 'rework'] as HiringStage[]).map(s => {
+        {(['new', 'in_progress', 'interview', 'offer', 'paused', 'rework'] as HiringStage[]).map(s => {
           if (!counts[s]) return null;
           const m = stageMeta(s);
           return (

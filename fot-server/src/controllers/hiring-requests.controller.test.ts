@@ -268,6 +268,30 @@ describe('changeStage', () => {
     await c.changeStage(makeReq({ params: { id: '1' }, body: { stage: 'interview' } }), res);
     expect(res._json).toMatchObject({ success: true });
   });
+  // Пауза (миграция 417) снимается только «Возобновить»: этап руками не сменить, событие не пишется.
+  it('409 на приостановленной заявке', async () => {
+    assignees.mockResolvedValue([10]);
+    pgQueryOne.mockResolvedValueOnce({ stage: 'paused' });
+    const res = makeRes();
+    await c.changeStage(makeReq({ params: { id: '1' }, body: { stage: 'closed' } }), res);
+    expect(res._status).toBe(409);
+    expect(pgExecute).not.toHaveBeenCalled();
+  });
+  it('409, если заявку приостановили между чтением и записью', async () => {
+    assignees.mockResolvedValue([10]);
+    pgQueryOne.mockResolvedValueOnce({ stage: 'in_progress' });
+    pgExecute.mockResolvedValueOnce(0);
+    const res = makeRes();
+    await c.changeStage(makeReq({ params: { id: '1' }, body: { stage: 'interview' } }), res);
+    expect(res._status).toBe(409);
+    expect(pgExecute).toHaveBeenCalledTimes(1); // только UPDATE, без события
+  });
+  it('«Приостановлена» через смену этапа — 400', async () => {
+    mgr.mockResolvedValue(true);
+    const res = makeRes();
+    await c.changeStage(makeReq({ params: { id: '1' }, body: { stage: 'paused' } }), res);
+    expect(res._status).toBe(400);
+  });
 });
 
 describe('reject', () => {
@@ -281,6 +305,14 @@ describe('reject', () => {
     const res = makeRes();
     await c.reject(makeReq({ params: { id: '1' }, body: { reason: 'x' } }), res);
     expect(res._status).toBe(403);
+  });
+  it('409 на приостановленной заявке: на доработку — после возобновления', async () => {
+    mgr.mockResolvedValue(true);
+    pgQueryOne.mockResolvedValueOnce({ stage: 'paused' });
+    const res = makeRes();
+    await c.reject(makeReq({ params: { id: '1' }, body: { reason: 'x' } }), res);
+    expect(res._status).toBe(409);
+    expect(pgExecute).not.toHaveBeenCalled();
   });
 });
 

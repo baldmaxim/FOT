@@ -1,7 +1,10 @@
 import { apiClient } from '../api/client';
 import type { OnboardingStatus } from './hiringOnboardingService';
 
-export type HiringStage = 'new' | 'in_progress' | 'interview' | 'offer' | 'closed' | 'cancelled' | 'rework';
+export type HiringStage = 'new' | 'in_progress' | 'interview' | 'offer' | 'closed' | 'cancelled' | 'rework' | 'paused';
+/** Этапы, с которых заявку можно приостановить (миграция 417). */
+export type PausableStage = 'new' | 'in_progress' | 'interview' | 'offer';
+export const PAUSABLE_STAGES: readonly HiringStage[] = ['new', 'in_progress', 'interview', 'offer'];
 export type CandidateStatus = 'new' | 'screening' | 'interview' | 'offer' | 'accepted' | 'reserve' | 'reject';
 export type CandidateVerdict = 'invite' | 'reject';
 export type Gender = 'any' | 'male' | 'female';
@@ -10,6 +13,36 @@ export interface IHiringAssignee {
   employee_id: number;
   full_name: string | null;
   is_primary: boolean;
+}
+
+/** Открытая пауза заявки (миграция 417). */
+export interface IHiringPause {
+  from_stage: PausableStage;
+  /** YYYY-MM-DD. */
+  paused_on: string;
+  paused_by_employee_id: number;
+  paused_by_name: string | null;
+  reason: string | null;
+  /** Дней паузы на сегодня — на столько уже сдвинут дедлайн. */
+  paused_days: number;
+  /** Дедлайн со сдвигом на паузу по сегодня; null — дедлайна нет. */
+  effective_deadline: string | null;
+}
+
+/** «Кто приостановил»: подсказка по заявке или найденный по ФИО. */
+export interface IHiringPausePerson {
+  id: number;
+  full_name: string | null;
+  position: string | null;
+  department: string | null;
+  reason: 'author' | 'department' | 'me' | 'search';
+}
+
+export interface IHiringResumeResult {
+  to_stage: PausableStage;
+  paused_days: number;
+  deadline_before: string | null;
+  deadline_after: string | null;
 }
 
 export interface IHiringRequest {
@@ -37,7 +70,10 @@ export interface IHiringRequest {
   reactivated_at: string | null;
   applicant_finalized_at: string | null;
   closed_at: string | null;
+  /** Без дней паузы; на паузе стоит. */
   days_in_work: number;
+  /** Открытая пауза — только у «Приостановлена». */
+  pause: IHiringPause | null;
   candidate_count: number;
   approved_count: number;
   assignees: IHiringAssignee[];
@@ -168,6 +204,19 @@ export const hiringRequestService = {
     apiClient.post(`/hiring-requests/${id}/finalize-selection`, { confirm_partial: confirmPartial }),
   unfinalize: async (id: number) => apiClient.post(`/hiring-requests/${id}/unfinalize`, {}),
 
+  // пауза (миграция 417)
+  pause: async (id: number, body: { paused_on: string; paused_by_employee_id: number; reason: string | null }) =>
+    apiClient.post(`/hiring-requests/${id}/pause`, body),
+  resume: async (id: number, resumedOn: string): Promise<IHiringResumeResult> => {
+    const res = await apiClient.post<{ data: IHiringResumeResult }>(`/hiring-requests/${id}/resume`, { resumed_on: resumedOn });
+    return res.data;
+  },
+  pausePeople: async (id: number, q = ''): Promise<IHiringPausePerson[]> => {
+    const params = q ? `?q=${encodeURIComponent(q)}` : '';
+    const res = await apiClient.get<{ data: IHiringPausePerson[] }>(`/hiring-requests/${id}/pause-people${params}`);
+    return res.data ?? [];
+  },
+
   // ответственные
   addAssignee: async (id: number, employeeId: number, isPrimary = false) =>
     apiClient.post(`/hiring-requests/${id}/assignees`, { employee_id: employeeId, is_primary: isPrimary }),
@@ -247,6 +296,7 @@ export const CANDIDATE_STATUS_META: Record<CandidateStatus, { label: string; col
 
 export function stageMeta(stage: HiringStage) {
   if (stage === 'rework') return { label: 'На доработке', color: 'var(--error)', idx: 0 };
+  if (stage === 'paused') return { label: 'Приостановлена', color: 'var(--text-secondary)', idx: 0 };
   if (stage === 'cancelled') return { label: 'Отменена', color: 'var(--text-tertiary)', idx: 0 };
   return HIRING_STAGES.find(s => s.key === stage) ?? HIRING_STAGES[0];
 }

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { hiringRequestsController as c } from '../controllers/hiring-requests.controller.js';
+import { hiringRequestPauseController as pause } from '../controllers/hiring-request-pause.controller.js';
 import { authenticate, requirePageAccess } from '../middleware/auth.js';
 import { noStore } from '../middleware/noStore.js';
 
@@ -33,6 +34,11 @@ router.post('/:id/resubmit', guard, c.resubmit);
 router.patch('/:id/urgent', guard, c.setUrgent);
 router.post('/:id/finalize-selection', guard, c.finalizeSelection);
 router.post('/:id/unfinalize', guard, c.unfinalize);
+
+// --- Пауза (миграция 417): приостановить/возобновить, «кто приостановил» ---
+router.post('/:id/pause', guard, pause.pause);
+router.post('/:id/resume', guard, pause.resume);
+router.get('/:id/pause-people', guard, pause.pausePeople);
 
 // --- Ответственные ---
 router.get('/:id/assignees', guard, c.listAssignees);
