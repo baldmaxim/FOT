@@ -619,7 +619,7 @@ export interface Payment {
 }
 
 export type ScheduleType = 'office' | 'remote' | 'hybrid' | 'shift';
-export type PatternType = '5+0' | '5+2' | '6+0' | 'custom' | 'cycle';
+export type PatternType = '5+0' | '5+2' | '6+0' | 'custom' | 'cycle' | 'dates';
 
 export interface IDayOverride {
   work_start: string;
@@ -634,6 +634,17 @@ export interface IDayOverride {
  */
 export interface ICycleDay {
   work_hours: number;
+  work_start?: string;
+  work_end?: string;
+  lunch_minutes?: number;
+}
+
+/**
+ * Рабочий день графика «По датам» (pattern_type='dates', миграция 418). Пока пустой объект:
+ * часы дня — смены шаблона; поля — на будущее «своё время дня».
+ */
+export interface IDateDay {
+  work_hours?: number;
   work_start?: string;
   work_end?: string;
   lunch_minutes?: number;
@@ -661,6 +672,8 @@ export interface WorkSchedule {
   cycle_length: number | null;
   cycle_days: ICycleDay[] | null;
   anchor_date: string | null;
+  /** Рабочие даты при pattern_type='dates': {"YYYY-MM-DD": {}}; даты нет — выходной. */
+  date_days?: Record<string, IDateDay> | null;
   created_at: string;
   updated_at: string;
 }
@@ -710,6 +723,8 @@ export interface IResolvedSchedule {
   cycle_length: number | null;
   cycle_days: ICycleDay[] | null;
   anchor_date: string | null;
+  /** Рабочие даты при pattern_type='dates' (см. WorkSchedule.date_days). */
+  date_days?: Record<string, IDateDay> | null;
   /** anchor_date конкретного назначения (если задан) перебивает anchor_date паттерна */
   assignment_anchor_date: string | null;
   source: 'object' | 'employee' | 'default';

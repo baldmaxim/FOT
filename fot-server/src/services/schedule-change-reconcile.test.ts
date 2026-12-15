@@ -137,6 +137,10 @@ describe('правка шаблона', () => {
     expect(scheduleHoursChanged(base, { ...base, expected_saturdays_per_month: 0 })).toBe(true);
     expect(scheduleHoursChanged(base, { ...base, work_days: [1, 2, 3, 4] })).toBe(true);
     expect(scheduleHoursChanged(base, { ...base, day_overrides: { 5: { work_hours: 8 } } })).toBe(true);
+    // «По датам» (миграция 418): правка дат пересобирает закрытые подачи, как правка цикла.
+    const dates = { ...base, pattern_type: 'dates', date_days: { '2026-11-02': {} } };
+    expect(scheduleHoursChanged(dates, { ...dates, date_days: { '2026-11-02': {}, '2026-11-03': {} } })).toBe(true);
+    expect(scheduleHoursChanged(dates, { ...dates, date_days: { '2026-11-02': {} } })).toBe(false);
   });
 
   it('оплата часами месяца (08.12.2026): название «в студента» и обратно — смена часов, внутри студенческих — нет', () => {

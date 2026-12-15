@@ -8,6 +8,7 @@ import type {
   IResolvedSchedule,
   IDayOverride,
   ICycleDay,
+  IDateDay,
   ScheduleType,
   PatternType,
   IProductionCalendarMonth,
@@ -70,6 +71,7 @@ export const getCycleSlot = (
   schedule: IResolvedSchedule,
   date: Date,
 ): ICycleDay | null => {
+  if (schedule.pattern_type === 'dates') return getDatesSlot(schedule, date);
   if (schedule.pattern_type !== 'cycle') return null;
   const cycleLength = schedule.cycle_length;
   const cycleDays = schedule.cycle_days;
@@ -98,26 +100,64 @@ export const getCycleSlot = (
   return cycleDays[idx] ?? null;
 };
 
-/** Праздник ли день по календарю (holidays + mandatory_holidays) */
+/**
+ * День графика «По датам» (миграция 418): дата есть в date_days — рабочий день с часами смены шаблона
+ * (или своими, если заданы), даты нет — выходной. Как слот цикла, поэтому нормы, план, рамки и выгрузки
+ * идут тем же путём.
+ */
+const getDatesSlot = (schedule: IResolvedSchedule, date: Date): ICycleDay => {
+  const entry = schedule.date_days?.[toISODate(date)];
+  if (!entry) return { work_hours: 0 };
+  return {
+    work_hours: entry.work_hours ?? schedule.work_hours,
+    work_start: entry.work_start,
+    work_end: entry.work_end,
+    lunch_minutes: entry.lunch_minutes,
+  };
+};
+
+/**
+ * График «По датам» за месяц не заполнен: ни одной рабочей даты в месяце. Тогда нормы нет («график не
+ * заполнен»), а не норма 0 — иначе незаполненный год (2027) молча даст нулевой план.
+ */
+export const isDatesScheduleMonthUnfilled = (
+  schedule: Pick<IResolvedSchedule, 'pattern_type' | 'date_days'>,
+  year: number,
+  month: number,
+): boolean => {
+  if (schedule.pattern_type !== 'dates') return false;
+  const prefix = `${year}-${String(month).padStart(2, '0')}-`;
+  return !Object.keys(schedule.date_days ?? {}).some(iso => iso.startsWith(prefix));
+};
+
+/**
+ * Праздник ли день по календарю (holidays + mandatory_holidays). У графика «По датам» праздников нет:
+ * сетка 1С их уже учла.
+ */
 export const isHoliday = (
   date: Date,
   schedule: IResolvedSchedule,
   calendar: IProductionCalendarMonth | null,
 ): boolean => {
   if (!calendar) return false;
+  if (schedule.pattern_type === 'dates') return false;
   const iso = toISODate(date);
   if (calendar.mandatory_holidays?.includes(iso)) return true;
   if (schedule.respects_holidays && calendar.holidays?.includes(iso)) return true;
   return false;
 };
 
-/** Предпраздничный ли день для конкретного графика (рабочий, но -1ч). Уважает respects_holidays. */
+/**
+ * Предпраздничный ли день для конкретного графика (рабочий, но -1ч). Уважает respects_holidays.
+ * У графика «По датам» сокращения нет: в 1С «Студенты 3/4ч» 03.11.2026 — 4 ч, как обычный день.
+ */
 export const isPreHoliday = (
   date: Date,
   schedule: IResolvedSchedule,
   calendar: IProductionCalendarMonth | null,
 ): boolean => {
   if (!calendar?.pre_holidays?.length) return false;
+  if (schedule.pattern_type === 'dates') return false;
   if (!schedule.respects_holidays) return false;
   return calendar.pre_holidays.includes(toISODate(date));
 };
@@ -828,12 +868,36 @@ function parseCycleDays(value: unknown): ICycleDay[] | null {
   return result;
 }
 
+/** date_days из БД (JSONB-объект) → {ISO: IDateDay}; лишние ключи и не-объекты отбрасываются. */
+export function parseDateDays(value: unknown): Record<string, IDateDay> | null {
+  let raw: unknown = value;
+  if (typeof raw === 'string') {
+    try { raw = JSON.parse(raw); } catch { return null; }
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const result: Record<string, IDateDay> = {};
+  for (const [iso, day] of Object.entries(raw as Record<string, unknown>)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) continue;
+    if (!day || typeof day !== 'object' || Array.isArray(day)) continue;
+    const d = day as Record<string, unknown>;
+    const entry: IDateDay = {};
+    if (typeof d.work_hours === 'number' && Number.isFinite(d.work_hours)) entry.work_hours = d.work_hours;
+    if (typeof d.work_start === 'string') entry.work_start = d.work_start;
+    if (typeof d.work_end === 'string') entry.work_end = d.work_end;
+    if (typeof d.lunch_minutes === 'number' && Number.isFinite(d.lunch_minutes)) entry.lunch_minutes = d.lunch_minutes;
+    result[iso] = entry;
+  }
+  return result;
+}
+
 function mapToResolved(
   ws: Record<string, unknown>,
   source: 'object' | 'employee' | 'default',
   assignmentAnchorDate: string | null = null,
 ): IResolvedSchedule {
   const cycleLength = ws.cycle_length == null ? null : Number(ws.cycle_length);
+  const patternType = (ws.pattern_type as PatternType) || 'custom';
+  const isDates = patternType === 'dates';
   return {
     schedule_id: ws.id as string,
     name: (ws.name as string | null) ?? null,
@@ -846,8 +910,10 @@ function mapToResolved(
     late_threshold_minutes: Number(ws.late_threshold_minutes) || 0,
     day_overrides: (ws.day_overrides as Record<string, IDayOverride> | null) || null,
     lunch_minutes: Number(ws.lunch_minutes) || 0,
-    respects_holidays: ws.respects_holidays !== false,
-    pattern_type: (ws.pattern_type as PatternType) || 'custom',
+    // «По датам» праздники не применяет (сетка 1С их учла) — и для читателей respects_holidays в обход
+    // isHoliday (обед в праздник, квота обязательных выходных).
+    respects_holidays: isDates ? false : ws.respects_holidays !== false,
+    pattern_type: patternType,
     expected_saturdays_per_month: Number(ws.expected_saturdays_per_month) || 0,
     expected_sundays_per_month: Number(ws.expected_sundays_per_month) || 0,
     full_day_threshold_minutes:
@@ -857,6 +923,7 @@ function mapToResolved(
     cycle_length: Number.isFinite(cycleLength) ? (cycleLength as number) : null,
     cycle_days: parseCycleDays(ws.cycle_days),
     anchor_date: (ws.anchor_date as string | null) ?? null,
+    date_days: isDates ? (parseDateDays(ws.date_days) ?? {}) : null,
     assignment_anchor_date: assignmentAnchorDate,
     source,
   };

@@ -4,10 +4,11 @@
  * этой даты (getDayNormHours: выходной и праздник графика — 0, предпраздничный — минус час). Квота обязательных Сб/Вс
  * и её часы берутся из графика последнего дня месяца. Квота к датам не привязана: в норму идут первые отработанные
  * выходы. Приём и увольнение норму не режут; дни месяца приёма до приёма — по графику дня приёма (withHireDaySchedule).
+ * График «По датам» (миграция 418) без единой даты в месяце — «не заполнен»: такой день считается днём без графика.
  * Чистый модуль, без БД.
  */
 import type { IProductionCalendarMonth, IResolvedSchedule } from '../../types/index.js';
-import { getDayNormHours } from '../schedule.service.js';
+import { getDayNormHours, isDatesScheduleMonthUnfilled } from '../schedule.service.js';
 
 export interface IScheduleMonthNormDay {
   /** YYYY-MM-DD. */
@@ -81,7 +82,8 @@ export const scheduleMonthNorm = (
   for (let day = 1; day <= total; day++) {
     const date = `${month}-${pad2(day)}`;
     const schedule = schedules?.get(date);
-    if (!schedule) {
+    // График «По датам» без единой даты в месяце — не заполнен: как дня без графика, нормы нет (не 0).
+    if (!schedule || isDatesScheduleMonthUnfilled(schedule, year, mon)) {
       complete = false;
       continue;
     }

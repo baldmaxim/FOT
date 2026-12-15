@@ -47,6 +47,7 @@ import { canonicalJson } from '../../utils/canonical-json.js';
 import {
   getCorrectionCapHours,
   getDayNormHours,
+  isDatesScheduleMonthUnfilled,
   isWorkingDay,
   loadCalendarMonth,
   resolveSchedulesForPeriod,
@@ -243,7 +244,7 @@ export const classifyBasisDays = (input: IClassifyBasisInput, quota = allocateMo
  * Норма дней месяца: дни, рабочие по графику своего дня (праздники учтены), + плановые Сб/Вс графика последнего
  * дня — как countNormHoursForSchedule. За весь месяц: приём и увольнение норму не режут (дни до приёма — графиком дня
  * приёма: withHireDaySchedule у вызывающего). Нет графика хоть на один день — норма производственного календаря (по
- * найденным дням она бы занизилась); нет и её — null.
+ * найденным дням она бы занизилась); нет и её — null. График «По датам», не заполненный на месяц, — null.
  */
 export const countMonthNormDays = (
   schedules: ReadonlyMap<string, IResolvedSchedule> | undefined,
@@ -255,6 +256,8 @@ export const countMonthNormDays = (
   for (let day = 1; day <= daysInMonth(month); day++) {
     const schedule = schedules?.get(`${month}-${pad2(day)}`);
     if (!schedule) return calendar?.norm_days ?? null;
+    // График «По датам» без единой даты в месяце — не заполнен: нормы нет, а не норма календаря или 0.
+    if (isDatesScheduleMonthUnfilled(schedule, year, mon)) return null;
     daily.push(schedule);
   }
   const workdays = daily.filter((schedule, index) => (

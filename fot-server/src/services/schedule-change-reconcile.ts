@@ -181,6 +181,7 @@ export const SCHEDULE_HOURS_FIELDS = [
   'cycle_length',
   'cycle_days',
   'anchor_date',
+  'date_days',
   'is_default',
 ] as const;
 

@@ -73,6 +73,14 @@ vi.mock('./schedule-audit.helpers.js', () => ({
   runWithScheduleAudit: runWithScheduleAuditMock,
 }));
 
+// След правок шаблона проверяется отдельно (schedule-template-audit.helpers.test.ts): здесь — вызван ли.
+const templateAuditMock = vi.hoisted(() => ({
+  logScheduleTemplateCreated: vi.fn(async () => undefined),
+  logScheduleTemplateUpdated: vi.fn(async () => true),
+  logScheduleTemplateArchived: vi.fn(async () => undefined),
+}));
+vi.mock('./schedule-template-audit.helpers.js', () => templateAuditMock);
+
 import { scheduleController, EMPLOYEE_ASSIGNMENTS_MAX_IDS } from './schedule.controller.js';
 
 const BRIGADE_1 = '11111111-1111-4111-8111-111111111111';
@@ -1463,6 +1471,108 @@ describe('scheduleController.archive', () => {
     expect(res.statusCode).toBe(409);
     expect(templateArchives()).toHaveLength(1);
     expect(templateEmits()).toHaveLength(0);
+  });
+
+  it('журнал: архив — одна запись с именем; уже в архиве и отказ — без записи', async () => {
+    templateAuditMock.logScheduleTemplateArchived.mockClear();
+    mockSelects({ template: { is_default: false, archived_at: null, name: 'Студент' } as never });
+    pgExecute.mockResolvedValue(1);
+    await archive();
+    expect(templateAuditMock.logScheduleTemplateArchived).toHaveBeenCalledTimes(1);
+    expect(templateAuditMock.logScheduleTemplateArchived.mock.calls[0]).toEqual([
+      expect.anything(), expect.anything(), { id: SCHEDULE_ID, name: 'Студент' },
+    ]);
+
+    mockSelects({ template: { is_default: false, archived_at: ARCHIVED_AT } });
+    await archive();
+    mockSelects({ blockerNames: ['Иванов И И'] });
+    await archive();
+    expect(templateAuditMock.logScheduleTemplateArchived).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('шаблон «По датам» (миграция 418) и журнал правок', () => {
+  const BASE = {
+    name: 'Студент',
+    schedule_type: 'office',
+    work_start: '09:00',
+    work_end: '13:00',
+    lunch_minutes: 0,
+    work_days: [1, 2, 3, 4, 5],
+  };
+  const before = {
+    id: SCHEDULE_ID, archived_at: null, work_start: '09:00:00', work_end: '13:00:00', lunch_minutes: 0,
+    day_overrides: null, pattern_type: 'cycle', date_days: null, name: 'Студент',
+  };
+
+  beforeEach(() => {
+    pgQuery.mockReset();
+    pgQueryOne.mockReset();
+    pgExecute.mockReset();
+    pgTx.mockReset();
+    installDefaultTx();
+    templateAuditMock.logScheduleTemplateCreated.mockClear();
+    templateAuditMock.logScheduleTemplateUpdated.mockClear();
+    pgQuery.mockResolvedValue([]);
+  });
+
+  const inserts = () => pgQueryOne.mock.calls.filter(([sql]) =>
+    typeof sql === 'string' && sql.trimStart().toLowerCase().startsWith('insert into work_schedules'));
+
+  it('создание: несуществующая дата → 400 без записи', async () => {
+    const res = makeRes();
+    await scheduleController.create(makeReq({
+      body: { ...BASE, pattern_type: 'dates', date_days: { '2026-02-30': {} } },
+    }), res);
+    expect(res.statusCode).toBe(400);
+    expect(inserts()).toHaveLength(0);
+  });
+
+  it('создание «По датам» без дат → 400', async () => {
+    const res = makeRes();
+    await scheduleController.create(makeReq({ body: { ...BASE, pattern_type: 'dates' } }), res);
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('создание: даты по порядку, значения пустые, запись в журнал в той же транзакции', async () => {
+    pgQueryOne.mockImplementation(async (sql: string) =>
+      (sql.trimStart().toLowerCase().startsWith('insert') ? { id: SCHEDULE_ID, name: 'Студент' } : null));
+    const res = makeRes();
+    await scheduleController.create(makeReq({
+      body: { ...BASE, pattern_type: 'dates', date_days: { '2026-11-03': { work_hours: 9 }, '2026-11-02': {} } },
+    }), res);
+
+    expect(res.statusCode).toBe(201);
+    const [sql, params] = inserts()[0];
+    const cols = String(sql).match(/\(([^)]*)\) VALUES/)?.[1].split(', ') ?? [];
+    expect(JSON.parse(String((params as unknown[])[cols.indexOf('date_days')])))
+      .toEqual({ '2026-11-02': {}, '2026-11-03': {} });
+    expect(Object.keys(JSON.parse(String((params as unknown[])[cols.indexOf('date_days')])))).toEqual(['2026-11-02', '2026-11-03']);
+    expect(pgTx).toHaveBeenCalledTimes(1);
+    expect(templateAuditMock.logScheduleTemplateCreated).toHaveBeenCalledTimes(1);
+  });
+
+  it('правка: перевод в «По датам» без дат — пустой набор, не NULL; журнал получает до и после', async () => {
+    pgQueryOne.mockImplementation(async (sql: string) => (sql.includes('FOR UPDATE') ? before : null));
+    const updated = { ...before, pattern_type: 'dates', date_days: {} };
+    pgExecute.mockResolvedValue(1);
+    const tx = {
+      query: vi.fn(async (sql: string, params?: unknown[]) => {
+        if (/FOR UPDATE/.test(sql)) return { rows: [before], rowCount: 1 };
+        if (/^\s*UPDATE work_schedules/i.test(sql)) return { rows: [updated], rowCount: 1, params };
+        return { rows: [], rowCount: 0 };
+      }),
+    };
+    pgTx.mockImplementation(async (fn: (client: unknown) => unknown) => fn(tx));
+
+    const res = makeRes();
+    await scheduleController.update(makeReq({ params: { id: SCHEDULE_ID }, body: { pattern_type: 'dates' } }), res);
+
+    expect(res.statusCode).toBe(200);
+    const updateCall = tx.query.mock.calls.find(([sql]) => /^\s*UPDATE work_schedules/i.test(String(sql)));
+    const setCols = String(updateCall?.[0]).match(/SET (.*) WHERE/)?.[1].split(', ').map(part => part.split(' = ')[0]) ?? [];
+    expect((updateCall?.[1] as unknown[])[setCols.indexOf('date_days')]).toBe('{}');
+    expect(templateAuditMock.logScheduleTemplateUpdated).toHaveBeenCalledWith(tx, expect.anything(), before, updated);
   });
 });
 

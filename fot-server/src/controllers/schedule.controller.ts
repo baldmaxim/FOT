@@ -20,6 +20,11 @@ import { getEmployeeOwnerAndSupervisor, getUserIdsByEmployeeIds } from '../servi
 import { filterEmployeeIdsByReadScope } from '../services/employee-scope-filter.service.js';
 import { runWithScheduleAudit } from './schedule-audit.helpers.js';
 import {
+  logScheduleTemplateArchived,
+  logScheduleTemplateCreated,
+  logScheduleTemplateUpdated,
+} from './schedule-template-audit.helpers.js';
+import {
   changedAssignmentRange,
   employeesUsingScheduleTemplate,
   markClosedApprovalsForScheduleChange,
@@ -76,7 +81,7 @@ function emitScheduleTemplateChanged(action: string): void {
 }
 
 const scheduleTypeEnum = z.enum(['office', 'remote', 'hybrid', 'shift']);
-const patternTypeEnum = z.enum(['5+0', '5+2', '6+0', 'custom', 'cycle']);
+const patternTypeEnum = z.enum(['5+0', '5+2', '6+0', 'custom', 'cycle', 'dates']);
 const weekDayArray = z.array(z.number().int().min(1).max(7)).min(1).max(7);
 
 // work_hours принимается опционально и игнорируется — бэк сам пересчитывает из shift − lunch.
@@ -95,6 +100,38 @@ const cycleDaySchema = z.object({
 });
 
 const isoDateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+/** Дата YYYY-MM-DD существует в календаре (не 2026-02-30) и в разумных годах. */
+const isRealIsoDate = (iso: string): boolean => {
+  const [y, m, d] = iso.split('-').map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d));
+  return y >= 2000 && y <= 2100
+    && date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
+};
+
+/** Предел рабочих дат графика «По датам»: четыре года по 366 дней. */
+export const SCHEDULE_DATE_DAYS_MAX = 1500;
+
+/**
+ * Рабочие даты графика «По датам» (миграция 418): {"YYYY-MM-DD": {}}. Значение пока пустое — часы дня берутся из
+ * смены шаблона (часы отдельного дня — позже, решение 15.12.2026); лишние ключи значения zod отбрасывает.
+ */
+const dateDaysSchema = z
+  .record(isoDateString.refine(isRealIsoDate, 'Нет такой даты'), z.object({}))
+  .refine(value => Object.keys(value).length <= SCHEDULE_DATE_DAYS_MAX, {
+    message: `Не больше ${SCHEDULE_DATE_DAYS_MAX} рабочих дат`,
+  });
+
+/** Даты по порядку: одинаковый набор дат — одинаковый JSON (сравнение «было → стало», пересборка). */
+const normalizeDateDays = (
+  value: Record<string, object> | null | undefined,
+): Record<string, object> | null | undefined => {
+  if (value == null) return value;
+  return Object.fromEntries(Object.keys(value).sort().map(iso => [iso, {}]));
+};
+
+/** jsonb-колонки шаблона: в pg уходят строкой JSON. */
+const SCHEDULE_JSONB_COLUMNS = new Set(['day_overrides', 'cycle_days', 'date_days']);
 
 const baseScheduleSchema = z.object({
   name: z.string().min(1).max(100),
@@ -117,6 +154,7 @@ const baseScheduleSchema = z.object({
   cycle_length: z.number().int().min(2).max(28).nullable().optional(),
   cycle_days: z.array(cycleDaySchema).max(28).nullable().optional(),
   anchor_date: isoDateString.nullable().optional(),
+  date_days: dateDaysSchema.nullable().optional(),
 });
 
 const validateScheduleConsistency = (
@@ -147,6 +185,10 @@ const validateScheduleConsistency = (
     }
     if (!data.anchor_date) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'anchor_date обязателен для cycle', path: ['anchor_date'] });
+    }
+  } else if (data.pattern_type === 'dates') {
+    if (data.date_days == null) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'date_days обязателен для графика «По датам»', path: ['date_days'] });
     }
   } else {
     if (!data.work_days || data.work_days.length === 0) {
@@ -879,7 +921,10 @@ const ACTIVE_OBJECT_ASSIGNMENTS_FROM = `
  WHERE o.schedule_id = $1
    AND (o.effective_to IS NULL OR o.effective_to >= $2)`;
 
-type TemplateArchiveResult = { ok: true } | { ok: false; status: 404 | 409; error: string };
+/** archived — шаблон отправлен в архив этим вызовом (уже архивный — нет: в журнал не пишется). */
+type TemplateArchiveResult =
+  | { ok: true; archived?: { name: string | null } }
+  | { ok: false; status: 404 | 409; error: string };
 
 const formatTemplateArchiveBlockers = (rows: { full_name: string | null }[]): string => {
   const names = rows
@@ -898,8 +943,8 @@ const formatTemplateArchiveBlockers = (rows: { full_name: string | null }[]): st
 const archiveScheduleTemplate = async (db: Db, id: string, today: string): Promise<TemplateArchiveResult> => {
   // FOR UPDATE конфликтует с KEY SHARE: параллельное назначение (FK, assertScheduleAssignable)
   // ждёт конца транзакции и видит архив, а не проскакивает мимо проверки.
-  const template = await db.queryOne<{ is_default: boolean; archived_at: string | null }>(
-    'SELECT is_default, archived_at FROM work_schedules WHERE id = $1 FOR UPDATE',
+  const template = await db.queryOne<{ is_default: boolean; archived_at: string | null; name?: string | null }>(
+    'SELECT is_default, archived_at, name FROM work_schedules WHERE id = $1 FOR UPDATE',
     [id],
   );
   if (!template) return { ok: false, status: 404, error: 'График не найден' };
@@ -931,7 +976,7 @@ const archiveScheduleTemplate = async (db: Db, id: string, today: string): Promi
     [id, today],
   );
   if (archived === 0) return { ok: false, status: 409, error: 'В архив нельзя: график изменился, обновите страницу' };
-  return { ok: true };
+  return { ok: true, archived: { name: template.name ?? null } };
 };
 
 export const scheduleController = {
@@ -969,6 +1014,7 @@ export const scheduleController = {
         work_end: workEnd,
         work_hours: computeNetWorkHours(workStart, workEnd, lunchMinutes),
         day_overrides: normalizeDayOverrides(parsed.data.day_overrides, lunchMinutes),
+        ...(parsed.data.date_days !== undefined ? { date_days: normalizeDateDays(parsed.data.date_days) } : {}),
       };
 
       const cols = Object.keys(body);
@@ -976,16 +1022,20 @@ export const scheduleController = {
       const values = cols.map(c => {
         const v = (body as Record<string, unknown>)[c];
         // jsonb-поля упаковываем как JSON; arrays оставляем как есть.
-        if (c === 'day_overrides' || c === 'cycle_days') {
+        if (SCHEDULE_JSONB_COLUMNS.has(c)) {
           return v == null ? null : JSON.stringify(v);
         }
         return v;
       });
-      const data = await queryOne<Record<string, unknown>>(
-        `INSERT INTO work_schedules (${cols.join(', ')}) VALUES (${placeholders}) RETURNING *`,
-        values,
-      );
-      if (!data) throw new Error('Insert work_schedules вернул пустой результат');
+      const data = await withTransaction(async client => {
+        const created = (await client.query<Record<string, unknown>>(
+          `INSERT INTO work_schedules (${cols.join(', ')}) VALUES (${placeholders}) RETURNING *`,
+          values,
+        )).rows[0];
+        if (!created) throw new Error('Insert work_schedules вернул пустой результат');
+        await logScheduleTemplateCreated(client, req, created);
+        return created;
+      });
       emitScheduleTemplateChanged('template_create');
       res.status(201).json({ success: true, data });
     } catch (err) {
@@ -1007,6 +1057,7 @@ export const scheduleController = {
         const before = (await client.query<{
           archived_at: string | null; work_start: string; work_end: string;
           lunch_minutes: number | null; day_overrides: Parameters<typeof normalizeDayOverrides>[0];
+          pattern_type: string | null; date_days: unknown;
         }>(
           'SELECT * FROM work_schedules WHERE id = $1 FOR UPDATE',
           [id],
@@ -1015,6 +1066,11 @@ export const scheduleController = {
         if (before.archived_at) return null;
 
         const body: Record<string, unknown> = { ...patch, updated_at: new Date().toISOString() };
+        if (patch.date_days !== undefined) body.date_days = normalizeDateDays(patch.date_days);
+        // «По датам» без дат — пустой набор, а не NULL (CHECK миграции 418): все дни выходные, месяц «не заполнен».
+        const nextPattern = patch.pattern_type ?? before.pattern_type;
+        const nextDateDays = patch.date_days !== undefined ? patch.date_days : before.date_days;
+        if (nextPattern === 'dates' && nextDateDays == null) body.date_days = {};
         // Остальные параметры смены берём под тем же замком: две частичные правки не затрут друг друга.
         if (patch.work_start !== undefined || patch.work_end !== undefined || patch.lunch_minutes !== undefined || patch.day_overrides !== undefined) {
           const start = normalizeTime(patch.work_start ?? before.work_start);
@@ -1030,12 +1086,13 @@ export const scheduleController = {
         const cols = Object.keys(body);
         const setExpr = cols.map((col, idx) => `${col} = $${idx + 1}`).join(', ');
         const values = cols.map(col =>
-          (col === 'day_overrides' || col === 'cycle_days') && body[col] != null ? JSON.stringify(body[col]) : body[col]);
+          SCHEDULE_JSONB_COLUMNS.has(col) && body[col] != null ? JSON.stringify(body[col]) : body[col]);
         const updated = (await client.query<Record<string, unknown>>(
           `UPDATE work_schedules SET ${setExpr} WHERE id = $${cols.length + 1} RETURNING *`,
           [...values, id],
         )).rows[0];
         if (!updated) throw new Error('График не найден');
+        await logScheduleTemplateUpdated(client, req, before, updated);
         if (scheduleHoursChanged(before, updated)) {
           await markClosedApprovalsForScheduleChange(client, {
             employeeIds: await employeesUsingScheduleTemplate(client, String(id)),
@@ -1059,7 +1116,13 @@ export const scheduleController = {
       const { id } = req.params;
 
       const today = moscowTodayIso();
-      const result = await withTransaction(client => archiveScheduleTemplate(clientDb(client), id, today));
+      const result = await withTransaction(async client => {
+        const archived = await archiveScheduleTemplate(clientDb(client), id, today);
+        if (archived.ok && archived.archived) {
+          await logScheduleTemplateArchived(client, req, { id: String(id), name: archived.archived.name });
+        }
+        return archived;
+      });
       if (!result.ok) {
         return res.status(result.status).json({ success: false, error: result.error });
       }
