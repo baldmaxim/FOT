@@ -1,5 +1,5 @@
 export type ScheduleType = 'office' | 'remote' | 'hybrid' | 'shift';
-export type PatternType = '5+0' | '5+2' | '6+0' | 'custom' | 'cycle';
+export type PatternType = '5+0' | '5+2' | '6+0' | 'custom' | 'cycle' | 'dates';
 
 export interface IDayOverride {
   work_start: string;
@@ -14,6 +14,17 @@ export interface IDayOverride {
  */
 export interface ICycleDay {
   work_hours: number;
+  work_start?: string;
+  work_end?: string;
+  lunch_minutes?: number;
+}
+
+/**
+ * Рабочий день графика «По датам» (pattern_type='dates', миграция 418). Пока пустой объект: часы дня — смены
+ * шаблона; поля — на будущее «своё время дня».
+ */
+export interface IDateDay {
+  work_hours?: number;
   work_start?: string;
   work_end?: string;
   lunch_minutes?: number;
@@ -41,6 +52,8 @@ export interface IWorkSchedule {
   cycle_length: number | null;
   cycle_days: ICycleDay[] | null;
   anchor_date: string | null;
+  /** Рабочие даты при pattern_type='dates': {"YYYY-MM-DD": {}}; даты нет — выходной. */
+  date_days?: Record<string, IDateDay> | null;
   /** Шаблон в архиве: скрыт из таблицы и списков выбора, но резолвится в истории назначений. */
   archived_at: string | null;
   /** Число прикреплённых файлов (только в списке шаблонов, миграция 376). */
@@ -104,6 +117,8 @@ export interface IResolvedSchedule {
   cycle_length: number | null;
   cycle_days: ICycleDay[] | null;
   anchor_date: string | null;
+  /** Рабочие даты при pattern_type='dates' (см. IWorkSchedule.date_days). */
+  date_days?: Record<string, IDateDay> | null;
   assignment_anchor_date: string | null;
   source: 'object' | 'employee' | 'default';
 }
@@ -121,6 +136,7 @@ export const PATTERN_TYPE_LABELS: Record<PatternType, string> = {
   '6+0': '6 раб. дней',
   'custom': 'Произвольный',
   'cycle': 'Циклический (2/2, сутки/трое)',
+  'dates': 'По датам',
 };
 
 export const WEEKDAY_LABELS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'] as const;

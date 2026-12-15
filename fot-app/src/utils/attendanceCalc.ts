@@ -23,10 +23,13 @@ const getISODow = (date: Date): number => {
   return d === 0 ? 7 : d;
 };
 
-/** Проверка выходного дня с учётом графика */
+/**
+ * Проверка выходного дня с учётом графика (month — с нуля). Через общий isScheduleDayOff без календаря (праздники
+ * здесь и раньше не учитывались): цикл и «По датам» — по слоту дня, а не по work_days.
+ */
 const isScheduleWeekend = (year: number, month: number, day: number, schedule?: IResolvedSchedule): boolean => {
   if (!schedule) return isWeekend(year, month, day);
-  return !schedule.work_days.includes(getISODow(new Date(year, month, day)));
+  return isScheduleDayOff(schedule, null, year, month + 1, day);
 };
 
 export interface IDayAttendance {

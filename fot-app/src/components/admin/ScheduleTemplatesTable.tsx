@@ -93,7 +93,7 @@ export const ScheduleTemplatesTable: FC<IScheduleTemplatesTableProps> = ({
                     <span className={styles.nameCell}>
                       <span className={styles.clamp2}>{column.text(template)}</span>
                       {template.is_default && <span className={`${styles.badge} ${styles.badgeDefault}`}>дефолт</span>}
-                      {template.pattern_type !== 'cycle' && (
+                      {template.pattern_type !== 'cycle' && template.pattern_type !== 'dates' && (
                         <span className={styles.badge} title="Старый формат — будет переписан в N/M при сохранении">legacy</span>
                       )}
                     </span>

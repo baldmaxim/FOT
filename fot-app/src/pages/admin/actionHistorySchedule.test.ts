@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatScheduleChangeDetails } from './actionHistorySchedule';
+import { formatScheduleChangeDetails, formatScheduleTemplateDetails } from './actionHistorySchedule';
 
 const OFFICE = 'ОФИС пятидневка + рос.праздники + пт 7 час';
 const WARRANTY = 'Гарантийный отдел график 5дн+2 суб с 01.04.22г';
@@ -53,5 +53,45 @@ describe('formatScheduleChangeDetails', () => {
       to_is_default: true,
       brigade_names: [' Бр. Монолит '],
     })).toBe(`сотрудник #101: «6+0 (11 ч)» → «${OFFICE}» (по умолчанию) с 01.11.2026 (бригада «Бр. Монолит»)`);
+  });
+});
+
+describe('formatScheduleTemplateDetails', () => {
+  const NAME = 'Студент (Бузаров) Временный';
+
+  it('правка: было → стало по полям, рабочие слоты цикла номерами, число сотрудников', () => {
+    expect(formatScheduleTemplateDetails('WORK_SCHEDULE_UPDATED', {
+      schedule_name: NAME,
+      employees_count: 1,
+      changes: {
+        anchor_date: { from: '2026-05-12', to: '2026-11-01' },
+        cycle_days: {
+          from: [{ work_hours: 4 }, { work_hours: 0 }, { work_hours: 4 }],
+          to: [{ work_hours: 4 }, { work_hours: 4 }, { work_hours: 0 }],
+        },
+        work_start: { from: '09:00:00', to: '10:00:00' },
+      },
+    })).toBe(`«${NAME}» (сотрудников: 1): первый день цикла: 12.05.2026 → 01.11.2026; `
+      + 'рабочие дни цикла: 1, 3 из 3 → 1, 2 из 3; начало: 09:00 → 10:00');
+  });
+
+  it('даты «По датам»: добавленные и убранные, длинный список свёрнут', () => {
+    const added = Array.from({ length: 12 }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')}`);
+    expect(formatScheduleTemplateDetails('WORK_SCHEDULE_UPDATED', {
+      schedule_name: NAME,
+      employees_count: 1,
+      changes: { pattern_type: { from: 'cycle', to: 'dates' } },
+      date_days: { added, removed: ['2026-12-29'] },
+    })).toBe(`«${NAME}» (сотрудников: 1): вид: цикл → по датам; рабочие даты + 01.11.2026, 02.11.2026, 03.11.2026, `
+      + '04.11.2026, 05.11.2026, 06.11.2026, 07.11.2026, 08.11.2026, 09.11.2026, 10.11.2026 и ещё 2; '
+      + 'рабочие даты − 29.12.2026');
+  });
+
+  it('создание и архив', () => {
+    expect(formatScheduleTemplateDetails('WORK_SCHEDULE_CREATED', {
+      schedule_name: NAME, values: { pattern_type: 'cycle' },
+    })).toBe(`«${NAME}» создан (цикл)`);
+    expect(formatScheduleTemplateDetails('WORK_SCHEDULE_ARCHIVED', { schedule_name: NAME }))
+      .toBe(`«${NAME}» — в архив`);
   });
 });

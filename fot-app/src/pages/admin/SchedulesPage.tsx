@@ -6,6 +6,7 @@ import { scheduleService } from '../../services/scheduleService';
 import { travelTimeService } from '../../services/travelTimeService';
 import type {
   ICycleDay,
+  IDateDay,
   IWorkSchedule,
   IObjectScheduleAssignment,
   ScheduleType,
@@ -21,6 +22,7 @@ import { NumberInput } from '../../components/ui/NumberInput';
 import { ScheduleTemplatesTable } from '../../components/admin/ScheduleTemplatesTable';
 import { ScheduleTemplateFiles } from '../../components/admin/ScheduleTemplateFiles';
 import { ScheduleFilesModal } from '../../components/admin/ScheduleFilesModal';
+import { ScheduleDatesEditor } from '../../components/admin/ScheduleDatesEditor';
 import { scheduleFilesQueryKey, uploadQueue } from '../../utils/scheduleFileQueue';
 import styles from './SchedulesPage.module.css';
 
@@ -68,6 +70,13 @@ interface IFormState {
   is_custom_cycle: boolean;
   /** Массив дней произвольного цикла. Длина = эффективная cycle_length при is_custom_cycle=true. */
   custom_cycle_days: ICustomDay[];
+  /**
+   * «По датам (как в 1С)», миграция 418: рабочие дни расставлены по датам (date_days), цикла и якоря нет.
+   * Поля цикла при этом не сбрасываются — снятая галочка возвращает прежний цикл.
+   */
+  is_dates: boolean;
+  /** Рабочие даты при is_dates: {"YYYY-MM-DD": {}}. */
+  date_days: Record<string, IDateDay>;
   /** N: количество рабочих дней в цикле (используется при is_custom_cycle=false). */
   work_days_count: number;
   /** M: количество выходных дней в цикле (используется при is_custom_cycle=false). */
@@ -164,6 +173,8 @@ const EMPTY_FORM: IFormState = {
   is_remote: false,
   is_custom_cycle: false,
   custom_cycle_days: [],
+  is_dates: false,
+  date_days: {},
   work_days_count: 5,
   off_days_count: 2,
   anchor_date: '',
@@ -185,6 +196,7 @@ const createEmptyForm = (): IFormState => ({
   slot_overrides: {},
   off_slot_overrides: {},
   custom_cycle_days: [],
+  date_days: {},
   anchor_date: nearestMondayOnOrBefore(getLocalISODate()),
 });
 
@@ -237,6 +249,31 @@ const tplToFormState = (tpl: IWorkSchedule, today: string): IFormState => {
     mandatory_sundays_count: tpl.expected_sundays_per_month ?? 0,
   };
 
+  // 0) «По датам»: цикл — по умолчанию (5/2 с ближайшего понедельника), если галочку снимут.
+  if (tpl.pattern_type === 'dates') {
+    return {
+      ...EMPTY_FORM,
+      id: tpl.id,
+      name: tpl.name,
+      loaded_pattern_type: tpl.pattern_type,
+      loaded_schedule_type: tpl.schedule_type,
+      is_remote: tpl.schedule_type === 'remote',
+      is_dates: true,
+      date_days: { ...(tpl.date_days ?? {}) },
+      custom_cycle_days: [],
+      anchor_date: nearestMondayOnOrBefore(today),
+      work_start: baseStart,
+      work_end: baseEnd,
+      lunch_minutes: lunch,
+      slot_overrides: {},
+      off_slot_overrides: {},
+      late_threshold_minutes: tpl.late_threshold_minutes,
+      full_day_threshold: minutesToHM(tpl.full_day_threshold_minutes),
+      weekend_full_day_threshold: minutesToHM(tpl.weekend_full_day_threshold_minutes),
+      ...mandatoryWeekends,
+    };
+  }
+
   // 1) cycle
   if (tpl.pattern_type === 'cycle' && tpl.cycle_length && tpl.cycle_days) {
     const days = tpl.cycle_days;
@@ -283,6 +320,8 @@ const tplToFormState = (tpl: IWorkSchedule, today: string): IFormState => {
         is_remote: tpl.schedule_type === 'remote',
         is_custom_cycle: false,
         custom_cycle_days: [],
+        is_dates: false,
+        date_days: {},
         work_days_count: Math.max(1, n),
         off_days_count: Math.max(0, m),
         anchor_date: tpl.anchor_date ?? nearestMondayOnOrBefore(today),
@@ -322,6 +361,8 @@ const tplToFormState = (tpl: IWorkSchedule, today: string): IFormState => {
       is_remote: tpl.schedule_type === 'remote',
       is_custom_cycle: true,
       custom_cycle_days: customDays,
+      is_dates: false,
+      date_days: {},
       work_days_count: customDays.filter(d => d.is_work).length,
       off_days_count: customDays.filter(d => !d.is_work).length,
       anchor_date: tpl.anchor_date ?? nearestMondayOnOrBefore(today),
@@ -368,6 +409,8 @@ const tplToFormState = (tpl: IWorkSchedule, today: string): IFormState => {
     is_remote: tpl.schedule_type === 'remote',
     is_custom_cycle: false,
     custom_cycle_days: [],
+    is_dates: false,
+    date_days: {},
     work_days_count: n,
     off_days_count: m,
     anchor_date: anchor,
@@ -655,6 +698,15 @@ export const SchedulesPage: FC = () => {
     setCycleLengthDraft(String(clamped));
   };
 
+  const toggleDateDay = (iso: string) => {
+    setForm(f => {
+      const next = { ...f.date_days };
+      if (next[iso]) delete next[iso];
+      else next[iso] = {};
+      return { ...f, date_days: next };
+    });
+  };
+
   const updateCustomDay = (index: number, patch: Partial<ICustomDay>) => {
     setForm(f => ({
       ...f,
@@ -683,7 +735,7 @@ export const SchedulesPage: FC = () => {
         return;
       }
 
-      if (!form.anchor_date || !/^\d{4}-\d{2}-\d{2}$/.test(form.anchor_date)) {
+      if (!form.is_dates && (!form.anchor_date || !/^\d{4}-\d{2}-\d{2}$/.test(form.anchor_date))) {
         setError('Укажите корректную дату первого рабочего дня (YYYY-MM-DD)');
         return;
       }
@@ -698,7 +750,12 @@ export const SchedulesPage: FC = () => {
       // Собираем cycle_days в зависимости от режима.
       const cycleDays: ICycleDay[] = [];
 
-      if (form.is_custom_cycle) {
+      if (form.is_dates) {
+        if (Object.keys(form.date_days).length === 0) {
+          setError('Отметьте рабочие дни в сетке');
+          return;
+        }
+      } else if (form.is_custom_cycle) {
         const customDays = form.custom_cycle_days;
         if (customDays.length < 2 || customDays.length > 28) {
           setError('Длина произвольного цикла — от 2 до 28 дней');
@@ -786,7 +843,7 @@ export const SchedulesPage: FC = () => {
       const payload = {
         name: form.name.trim(),
         schedule_type: computedScheduleType,
-        pattern_type: 'cycle' as PatternType,
+        pattern_type: (form.is_dates ? 'dates' : 'cycle') as PatternType,
         work_start: form.work_start,
         work_end: form.work_end,
         work_hours: Number(baseNet.toFixed(4)),
@@ -796,16 +853,18 @@ export const SchedulesPage: FC = () => {
         // day_overrides не используется для cycle — все «особые дни» в cycle_days.
         day_overrides: null,
         lunch_minutes: form.lunch_minutes,
-        respects_holidays: form.respects_holidays,
+        // «По датам» праздники не применяет: сетка 1С их уже учла.
+        respects_holidays: form.is_dates ? false : form.respects_holidays,
         // Обязательные выходные: N произвольных Сб + M произвольных Вс в месяц.
         expected_saturdays_per_month: form.mandatory_saturdays_count,
         expected_sundays_per_month: form.mandatory_sundays_count,
         late_threshold_minutes: form.late_threshold_minutes,
         full_day_threshold_minutes: fullDayMin,
         weekend_full_day_threshold_minutes: weekendFullDayMin,
-        cycle_length: cycleDays.length,
-        cycle_days: cycleDays,
-        anchor_date: form.anchor_date,
+        cycle_length: form.is_dates ? null : cycleDays.length,
+        cycle_days: form.is_dates ? null : cycleDays,
+        anchor_date: form.is_dates ? null : form.anchor_date,
+        date_days: form.is_dates ? form.date_days : null,
       };
       if (!payload.name) {
         setError('Название обязательно');
@@ -965,7 +1024,7 @@ export const SchedulesPage: FC = () => {
               className={styles.modalOverlay}
               onMouseDown={e => { if (e.target === e.currentTarget) closeForm(); }}
             >
-              <div className={styles.modal}>
+              <div className={`${styles.modal} ${form.is_dates ? styles.modalWide : ''}`}>
                 <div className={styles.modalHeader}>
                   <h3 className={styles.modalTitle}>
                     {form.id ? 'Редактирование графика' : 'Новый график'}
@@ -991,13 +1050,33 @@ export const SchedulesPage: FC = () => {
                     <label className={styles.checkboxRow} style={{ gridColumn: '1 / -1' }} title="Включи, если в цикле выходные расположены нерегулярно (например, 6/1 → 5/2 двухнедельный) или нужно тонкое управление каждым днём.">
                       <input
                         type="checkbox"
-                        checked={form.is_custom_cycle}
-                        onChange={e => toggleCustomCycle(e.target.checked)}
+                        checked={form.is_custom_cycle && !form.is_dates}
+                        onChange={e => {
+                          const on = e.target.checked;
+                          if (form.is_dates) {
+                            setForm(f => ({ ...f, is_dates: false }));
+                            if (on && !form.is_custom_cycle) toggleCustomCycle(true);
+                            return;
+                          }
+                          toggleCustomCycle(on);
+                        }}
                       />
                       Произвольный цикл (расширенный режим — каждый день настраивается вручную)
                     </label>
 
-                    {!form.is_custom_cycle && (
+                    <label className={styles.checkboxRow} title="Рабочие дни расставляются по датам года, как в графике 1С. Праздники календаря не применяются.">
+                      <input
+                        type="checkbox"
+                        checked={form.is_dates}
+                        onChange={e => {
+                          const on = e.target.checked;
+                          setForm(f => ({ ...f, is_dates: on }));
+                        }}
+                      />
+                      По датам (как в 1С)
+                    </label>
+
+                    {!form.is_dates && !form.is_custom_cycle && (
                       <>
                         <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                           <span style={{ fontSize: 12, color: 'var(--text-secondary)', alignSelf: 'center', marginRight: 4 }}>Ритм:</span>
@@ -1053,7 +1132,7 @@ export const SchedulesPage: FC = () => {
                       </>
                     )}
 
-                    {form.is_custom_cycle && (
+                    {!form.is_dates && form.is_custom_cycle && (
                       <label style={{ gridColumn: '1 / -1' }} title="Длина повторяющегося цикла. Применяется при потере фокуса (Tab/клик вне поля). При увеличении новые дни добавляются как рабочие; при уменьшении — обрезаются с конца.">
                         Длина цикла (дней)
                         <input
@@ -1069,14 +1148,16 @@ export const SchedulesPage: FC = () => {
                       </label>
                     )}
 
-                    <label style={{ gridColumn: '1 / -1' }} title="Дата первого дня цикла (день 1 — для произвольного цикла).">
-                      {form.is_custom_cycle ? 'Дата первого дня цикла' : 'Дата первого рабочего дня'}
-                      <input
-                        type="date"
-                        value={form.anchor_date}
-                        onChange={e => setForm({ ...form, anchor_date: e.target.value })}
-                      />
-                    </label>
+                    {!form.is_dates && (
+                      <label style={{ gridColumn: '1 / -1' }} title="Дата первого дня цикла (день 1 — для произвольного цикла).">
+                        {form.is_custom_cycle ? 'Дата первого дня цикла' : 'Дата первого рабочего дня'}
+                        <input
+                          type="date"
+                          value={form.anchor_date}
+                          onChange={e => setForm({ ...form, anchor_date: e.target.value })}
+                        />
+                      </label>
+                    )}
 
                     {/* Время смены — 4 поля, при нехватке места переносятся */}
                     <div className={styles.timeRow}>
@@ -1124,14 +1205,16 @@ export const SchedulesPage: FC = () => {
                       />
                       Удалённая работа (без СКУД-контроля)
                     </label>
-                    <label className={styles.checkboxRow} style={{ gridColumn: '1 / -1' }} title="Если включено — мандаторные праздники (1-8 января, 23 февраля и т.д.) не считаются рабочими, даже если по циклу выпадают на рабочий слот.">
-                      <input
-                        type="checkbox"
-                        checked={form.respects_holidays}
-                        onChange={e => setForm({ ...form, respects_holidays: e.target.checked })}
-                      />
-                      Учитывать праздники РФ
-                    </label>
+                    {!form.is_dates && (
+                      <label className={styles.checkboxRow} style={{ gridColumn: '1 / -1' }} title="Если включено — мандаторные праздники (1-8 января, 23 февраля и т.д.) не считаются рабочими, даже если по циклу выпадают на рабочий слот.">
+                        <input
+                          type="checkbox"
+                          checked={form.respects_holidays}
+                          onChange={e => setForm({ ...form, respects_holidays: e.target.checked })}
+                        />
+                        Учитывать праздники РФ
+                      </label>
+                    )}
                     <div className={styles.sectionTitle}>Обязательные выходные</div>
                     <label title="Сколько произвольных непраздничных суббот в месяц сотрудник обязан отработать. Слот закрывает и праздник, выпавший на будний рабочий день графика (например 12 июня). 0 — нет требования. Недобор по итогам месяца считается прогулами.">
                       Субботы в месяц, 0–5
@@ -1153,8 +1236,24 @@ export const SchedulesPage: FC = () => {
                     </label>
                   </section>
 
+              {/* ─── «По датам»: сетка года вместо цикла ─────────────────── */}
+              {form.is_dates && (
+                <section className={styles.formSection}>
+                  <div className={styles.sectionTitle}>Рабочие дни по датам</div>
+                  <div className={styles.patternHint}>
+                    Клик по дню — рабочий ↔ выходной. Часы рабочего дня — чистое время смены выше.
+                  </div>
+                  <ScheduleDatesEditor
+                    dateDays={form.date_days}
+                    dayHours={Math.max(0, shiftHours - form.lunch_minutes / 60)}
+                    onToggle={toggleDateDay}
+                    initialYear={Number(today.slice(0, 4))}
+                  />
+                </section>
+              )}
+
               {/* ─── Особые рабочие дни (N/M-режим) ─────────────────────── */}
-              {!form.is_custom_cycle && form.work_days_count > 0 && (
+              {!form.is_dates && !form.is_custom_cycle && form.work_days_count > 0 && (
                 <section className={styles.formSection}>
                   <div className={styles.sectionTitle}>
                     Особые рабочие дни цикла {Object.keys(form.slot_overrides).length > 0 ? `(${Object.keys(form.slot_overrides).length})` : ''}
@@ -1221,7 +1320,7 @@ export const SchedulesPage: FC = () => {
               )}
 
               {/* ─── Обед в выходные дни цикла (N/M-режим) ─────────────── */}
-              {!form.is_custom_cycle && form.off_days_count > 0 && (
+              {!form.is_dates && !form.is_custom_cycle && form.off_days_count > 0 && (
                 <section className={styles.formSection}>
                   <div className={styles.sectionTitle}>
                     Обед в выходные дни цикла {Object.keys(form.off_slot_overrides).length > 0 ? `(${Object.keys(form.off_slot_overrides).length})` : ''}
@@ -1292,7 +1391,7 @@ export const SchedulesPage: FC = () => {
               )}
 
               {/* ─── Произвольный цикл: компактный редактор каждого дня ─ */}
-              {form.is_custom_cycle && (
+              {!form.is_dates && form.is_custom_cycle && (
                 <section className={styles.formSection}>
                   <div className={styles.sectionTitle}>
                     Дни цикла ({form.custom_cycle_days.length})
@@ -1399,7 +1498,7 @@ export const SchedulesPage: FC = () => {
               )}
 
               {/* ─── Превью на 14 дней ────────────────────────────────── */}
-              {form.anchor_date && /^\d{4}-\d{2}-\d{2}$/.test(form.anchor_date) && (
+              {!form.is_dates && form.anchor_date && /^\d{4}-\d{2}-\d{2}$/.test(form.anchor_date) && (
                 form.is_custom_cycle ? form.custom_cycle_days.length > 0 : form.work_days_count > 0
               ) && (
                 <section className={styles.formSection}>
@@ -1499,7 +1598,7 @@ export const SchedulesPage: FC = () => {
                 onBusyChange={setFilesBusy}
               />
 
-              {form.loaded_pattern_type && form.loaded_pattern_type !== 'cycle' && (
+              {!form.is_dates && form.loaded_pattern_type && form.loaded_pattern_type !== 'cycle' && form.loaded_pattern_type !== 'dates' && (
                 <div className={styles.legacyBanner}>
                   ℹ Шаблон был в legacy-формате <code>{form.loaded_pattern_type}</code>. После сохранения он будет переписан как «{form.work_days_count}/{form.off_days_count}» — все назначенные сотрудники продолжат работать без изменений.
                 </div>

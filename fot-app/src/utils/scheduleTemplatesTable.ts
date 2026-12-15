@@ -40,7 +40,7 @@ const shiftText = (t: IWorkSchedule): string =>
 /** Пометки, что на экране — бейджами рядом с названием. */
 const nameMarks = (t: IWorkSchedule): string[] => [
   ...(t.is_default ? ['дефолт'] : []),
-  ...(t.pattern_type !== 'cycle' ? ['legacy'] : []),
+  ...(t.pattern_type !== 'cycle' && t.pattern_type !== 'dates' ? ['legacy'] : []),
 ];
 
 export const SCHEDULE_TEMPLATE_COLUMNS: ReadonlyArray<IScheduleColumn> = [

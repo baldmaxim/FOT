@@ -18,6 +18,7 @@ export const formatRhythmSummary = (tpl: IRhythmSource): string => {
     const isPrefix = tpl.cycle_days.slice(prefixWork).every(d => d.work_hours <= 0);
     return isPrefix ? `${work}/${off}` : `${work}/${off} (произв., ${tpl.cycle_length}д)`;
   }
+  if (tpl.pattern_type === 'dates') return 'По датам';
   if (tpl.pattern_type === '5+0') return '5/2';
   if (tpl.pattern_type === '5+2') return '5/2 + субботы';
   if (tpl.pattern_type === '6+0') return '6/1';

@@ -25,6 +25,17 @@ const getCycleSlotForDay = (
   month: number,
   day: number,
 ): ICycleDay | null => {
+  if (sched.pattern_type === 'dates') {
+    // «По датам» (миграция 418): дата в date_days — рабочий день, нет — выходной; как getDatesSlot на бэке.
+    const entry = sched.date_days?.[toISODate(year, month, day)];
+    if (!entry) return { work_hours: 0 };
+    return {
+      work_hours: entry.work_hours ?? sched.work_hours,
+      work_start: entry.work_start,
+      work_end: entry.work_end,
+      lunch_minutes: entry.lunch_minutes,
+    };
+  }
   if (sched.pattern_type !== 'cycle') return null;
   const cycleLength = sched.cycle_length;
   const cycleDays = sched.cycle_days;
@@ -111,6 +122,8 @@ export const isHolidayForSchedule = (
   day: number,
 ): boolean => {
   if (!calendar) return false;
+  // «По датам»: праздников нет — сетка 1С их уже учла (isHoliday на бэке).
+  if (sched?.pattern_type === 'dates') return false;
   const iso = toISODate(year, month, day);
   if (calendar.mandatory_holidays?.includes(iso)) return true;
   const respects = sched ? sched.respects_holidays !== false : true;
@@ -127,6 +140,7 @@ export const isPreHolidayForSchedule = (
   day: number,
 ): boolean => {
   if (!calendar?.pre_holidays?.length) return false;
+  if (sched?.pattern_type === 'dates') return false;
   const respects = sched ? sched.respects_holidays !== false : true;
   if (!respects) return false;
   if (isScheduleDayOff(sched, calendar, year, month, day)) return false;

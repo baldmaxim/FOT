@@ -1,0 +1,173 @@
+/* Сетка года графика «По датам»: mobile-first, горизонтальный скролл внутри окна, месяц прилипает слева. */
+
+.root {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.year {
+  min-width: 56px;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.yearBtn {
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 150ms ease-out;
+}
+
+.yearBtn:hover {
+  background: var(--surface-hover);
+}
+
+.scroll {
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.grid {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.grid th,
+.grid td {
+  padding: 0;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  text-align: center;
+}
+
+.grid tr:last-child > th,
+.grid tr:last-child > td {
+  border-bottom: none;
+}
+
+.monthHead,
+.dayHead,
+.totalHead {
+  padding: 6px 2px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-secondary);
+}
+
+.grid .monthHead,
+.grid .monthCell {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 84px;
+  padding: 0 8px;
+  text-align: left;
+  background: var(--surface);
+}
+
+.grid .monthHead {
+  background: var(--bg-secondary);
+}
+
+.monthCell {
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.grid .totalHead,
+.grid .total {
+  min-width: 48px;
+  padding: 0 6px;
+}
+
+.total {
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.dayCell {
+  width: 44px;
+  height: 44px;
+}
+
+.noDay {
+  background: var(--bg-secondary);
+}
+
+.day {
+  display: block;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 150ms ease-out;
+}
+
+.day:hover {
+  background: var(--surface-hover);
+}
+
+.day:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.dayOff {
+  background: var(--error-muted);
+}
+
+.dayWork,
+.dayWork:hover {
+  background: var(--primary-light);
+  box-shadow: inset 0 0 0 1px var(--primary);
+}
+
+/* Мышь: плотная сетка, весь год без скролла в широком окне. */
+@media (pointer: fine) {
+  .dayCell,
+  .day {
+    width: 28px;
+    height: 30px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yearBtn,
+  .day {
+    transition: none;
+  }
+}
