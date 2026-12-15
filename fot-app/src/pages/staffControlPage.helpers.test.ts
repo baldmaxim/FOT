@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   addIsoDays,
+  buildStaffListFilters,
   parseStaffCategoryParam,
   parseStaffStatusFilter,
   resolveStaffCategoryDisplay,
@@ -182,5 +183,32 @@ describe('чипы «Устроены / Уволены»: отжатие воз�
     expect(toggleStaffPeriod(state('fired', 'fired_month'), 'fired_month')).toEqual({ status: 'active', period: null, returnStatus: null });
     // Переход на другой чип из такой ссылки тоже ничего не запоминает.
     expect(toggleStaffPeriod(state('fired', 'fired_month'), 'hired_month').returnStatus).toBeNull();
+  });
+});
+
+describe('«Назначить график по фильтру…» = строки таблицы (15.12.2026)', () => {
+  const base = {
+    search: '', deptId: '', scheduleFilter: '', section: 'su10', statusFilter: 'active' as const,
+    period: null, columnFiltersKey: '', category: null,
+  };
+
+  it('верхний фильтр «График» попадает в отбор: в таблице 9 — график получают 9, а не весь отдел', () => {
+    const filters = buildStaffListFilters({ ...base, deptId: 'liniya', scheduleFilter: 'tpl-5-2-10h' });
+    expect(filters.scheduleId).toBe('tpl-5-2-10h');
+    expect(filters.departmentId).toBe('liniya');
+  });
+
+  it('все фильтры экрана — одним набором; пустые не передаются', () => {
+    expect(buildStaffListFilters({
+      search: 'Гладкая', deptId: 'd1', scheduleFilter: 's1', section: 'sm', statusFilter: 'active',
+      period: 'hired_month', columnFiltersKey: 'position:x', category: 'itr',
+    })).toEqual({
+      search: 'Гладкая', departmentId: 'd1', scheduleId: 's1', section: 'sm', status: 'working',
+      period: 'hired_month', cf: 'position:x', category: 'itr',
+    });
+    expect(buildStaffListFilters(base)).toEqual({
+      search: undefined, departmentId: undefined, scheduleId: undefined, section: 'su10', status: 'working',
+      period: undefined, cf: undefined, category: undefined,
+    });
   });
 });

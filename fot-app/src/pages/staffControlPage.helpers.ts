@@ -28,6 +28,46 @@ export const parseStaffStatusFilter = (value: string | null): StaffStatusFilter 
 export const toApiStaffStatus = (filter: StaffStatusFilter): StaffApiStatus =>
   filter === 'active' ? 'working' : filter;
 
+/** Отбор строк «Текущих сотрудников» (без сортировки): таблица, «Экспорт», варианты фильтров столбцов, назначение по фильтру. */
+export interface IStaffListFilters {
+  search?: string;
+  departmentId?: string;
+  scheduleId?: string;
+  section?: string;
+  status: StaffApiStatus;
+  period?: StaffPeriod;
+  cf?: string;
+  category?: StaffCategory;
+}
+
+export interface IStaffListFilterState {
+  /** Применённый (после задержки) поиск по ФИО. */
+  search: string;
+  deptId: string;
+  /** Верхний выпадающий список «Все графики». */
+  scheduleFilter: string;
+  section: string;
+  statusFilter: StaffStatusFilter;
+  period: StaffPeriod | null;
+  columnFiltersKey: string;
+  category: StaffCategory | null;
+}
+
+/**
+ * Один набор параметров отбора на всё, что работает со строками таблицы. «Назначить график по фильтру…» собирал свой
+ * и терял верхний фильтр «График»: в таблице 9, график получали 75 (15.12.2026).
+ */
+export const buildStaffListFilters = (state: IStaffListFilterState): IStaffListFilters => ({
+  search: state.search || undefined,
+  departmentId: state.deptId || undefined,
+  scheduleId: state.scheduleFilter || undefined,
+  section: state.section || undefined,
+  status: toApiStaffStatus(state.statusFilter),
+  period: state.period ?? undefined,
+  cf: state.columnFiltersKey || undefined,
+  category: state.category ?? undefined,
+});
+
 /** Вкладка, чип «с начала месяца» и вкладка, на которую вернуть при отжатии чипа. */
 export interface IStaffPeriodState {
   status: StaffStatusFilter;

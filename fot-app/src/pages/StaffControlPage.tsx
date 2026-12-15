@@ -114,6 +114,7 @@ import {
   staffTabHiddenColumns,
   staffFixedColumnsNote,
   toApiStaffStatus,
+  buildStaffListFilters,
   toggleStaffPeriod,
   type IAddEmployeeForm,
   type IEmployeeScheduleView,
@@ -1645,6 +1646,19 @@ export const StaffControlPage: FC = () => {
   const scopeKnown = profile != null;
   const section: StaffSection = sectionChoice ?? defaultSection;
 
+  // Отбор строк — один на таблицу, «Экспорт», варианты фильтров столбцов и «Назначить график по фильтру…»: назначение не может
+  // собрать фильтры иначе, чем показана таблица.
+  const staffListFilters = useMemo(() => buildStaffListFilters({
+    search: debouncedSearch,
+    deptId,
+    scheduleFilter,
+    section,
+    statusFilter,
+    period,
+    columnFiltersKey,
+    category,
+  }), [debouncedSearch, deptId, scheduleFilter, section, statusFilter, period, columnFiltersKey, category]);
+
   const {
     employees,
     pageIdChunks,
@@ -1665,16 +1679,9 @@ export const StaffControlPage: FC = () => {
     reloadFromStart,
     patchEmployee,
   } = useStaffData({
-    search: debouncedSearch || undefined,
-    departmentId: deptId || undefined,
-    scheduleId: scheduleFilter || undefined,
-    section,
-    status: toApiStaffStatus(statusFilter),
+    ...staffListFilters,
     sort: sortKey,
     dir: sortDir,
-    period: period ?? undefined,
-    cf: columnFiltersKey,
-    category: category ?? undefined,
     enabled: sectionChoice !== null || scopeKnown,
     allEmployees: hasAllEmployees,
   });
@@ -2512,18 +2519,18 @@ export const StaffControlPage: FC = () => {
   }, [refreshAfterEmployeeChange, toast]);
 
   const handleFilteredBulkSaveSchedule = useCallback(async (scheduleId: string | null, effectiveFrom: string) => {
-    const employeeIds = await employeeService.getFilteredIds({
-      search: debouncedSearch || undefined,
-      departmentId: deptId || undefined,
-      section,
-      // Как в таблице «Активные» (без неактивных, миграция 381): при чипе «Устроены» — только принятые с начала месяца.
-      status: 'working',
-      period: period === 'hired_month' ? period : undefined,
-      cf: columnFiltersKey || undefined,
-      // Выбранная группа плашки: график получают ровно строки таблицы.
-      category: category ?? undefined,
-      view: 'list',
-    });
+    // Пункт меню есть только на «Активных».
+    if (statusFilter !== 'active') return;
+    // Ровно строки таблицы: те же фильтры, что у неё, включая верхний «График» и группу плашки.
+    const employeeIds = await employeeService.getFilteredIds({ ...staffListFilters, view: 'list' });
+    // Окно показало «Сотрудников по фильтру: total». Набор разошёлся (приняли/уволили, таблица догружалась) — не пишем
+    // никому: график получают только те, кого показали.
+    if (employeeIds.length !== total) {
+      setBulkFilterScheduleOpen(false);
+      refresh();
+      toast.error(`Список изменился: в таблице ${total}, по фильтру ${employeeIds.length}. График не назначен — проверьте таблицу и повторите.`);
+      return;
+    }
     const { ok, failed, sampleError } = await applyScheduleToEmployees(employeeIds, scheduleId, effectiveFrom);
     void refreshAfterEmployeeChange(employeeIds, { listChanged: scheduleChangeAffectsList });
     invalidateTimesheetQueries();
@@ -2534,7 +2541,7 @@ export const StaffControlPage: FC = () => {
     } else {
       toast.success(`Сотрудников обновлено: ${ok}.`);
     }
-  }, [applyScheduleToEmployees, debouncedSearch, deptId, section, period, columnFiltersKey, category, refreshAfterEmployeeChange, scheduleChangeAffectsList, toast, invalidateTimesheetQueries]);
+  }, [statusFilter, staffListFilters, total, refresh, applyScheduleToEmployees, refreshAfterEmployeeChange, scheduleChangeAffectsList, toast, invalidateTimesheetQueries]);
 
   const handleBrigadeBulkSaveSchedule = useCallback(async (
     departmentIds: string[],
@@ -2703,16 +2710,9 @@ export const StaffControlPage: FC = () => {
     setIsExportingView(true);
     try {
       const { blob, filename } = await employeeService.exportStaffView({
-        search: debouncedSearch || undefined,
-        departmentId: deptId || undefined,
-        scheduleId: scheduleFilter || undefined,
-        section,
-        status: toApiStaffStatus(statusFilter),
-        period: period ?? undefined,
+        ...staffListFilters,
         sort: sortKey,
         dir: sortDir,
-        cf: columnFiltersKey || undefined,
-        category: category ?? undefined,
         columns: visibleStaffColumns(hiddenColumns),
       });
       triggerBlobDownload(blob, filename);
@@ -2721,19 +2721,10 @@ export const StaffControlPage: FC = () => {
     } finally {
       setIsExportingView(false);
     }
-  }, [isExportingView, debouncedSearch, deptId, scheduleFilter, section, statusFilter, period, sortKey, sortDir, columnFiltersKey, category, hiddenColumns, toast]);
+  }, [isExportingView, staffListFilters, sortKey, sortDir, hiddenColumns, toast]);
 
   // Параметры экрана для вариантов значений в фильтре столбца (сервер не применяет фильтр самого столбца).
-  const filterViewParams = useMemo(() => ({
-    search: debouncedSearch || undefined,
-    departmentId: deptId || undefined,
-    scheduleId: scheduleFilter || undefined,
-    section,
-    status: toApiStaffStatus(statusFilter),
-    period: period ?? undefined,
-    cf: columnFiltersKey || undefined,
-    category: category ?? undefined,
-  }), [debouncedSearch, deptId, scheduleFilter, section, statusFilter, period, columnFiltersKey, category]);
+  const filterViewParams = staffListFilters;
 
   const overflowItems = useMemo<IOverflowMenuItem[]>(() => {
     const items: IOverflowMenuItem[] = [];
