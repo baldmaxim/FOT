@@ -33,7 +33,7 @@ export const useTimesheetSalary = ({ departmentId, month, enabled }: IUseTimeshe
     mutationFn: ({ employeeId, ktu }: { employeeId: number; ktu: number }) => (
       timesheetSalaryService.setKtu(departmentId as string, month, employeeId, ktu)
     ),
-    // Новый КТУ — во всех объектах, «Расчётах», «Своде» и сводке «Объекты» (выбор КТУ снимает вписанные доли).
+    // Новый КТУ — во всех объектах, «Расчётах», «Своде» и сводке «Объекты» (новый КТУ снимает вписанные доли).
     onSuccess: () => invalidateBrigadeOutputs(queryClient),
     onError: error => toast.error(errorMessage(error, 'Не удалось сохранить КТУ')),
   });
@@ -59,10 +59,13 @@ export const useTimesheetSalary = ({ departmentId, month, enabled }: IUseTimeshe
     onError: error => toast.error(errorMessage(error, 'Не удалось сохранить долю')),
   });
 
-  const { mutate: mutateKtu } = ktuMutation;
+  const { mutateAsync: mutateKtu } = ktuMutation;
   const { mutateAsync: mutateOutput } = outputMutation;
   const { mutateAsync: mutateShare } = shareMutation;
-  const setKtu = useCallback((employeeId: number, ktu: number) => mutateKtu({ employeeId, ktu }), [mutateKtu]);
+  // Промис — до ответа и перечитки: поле КТУ держит набранное, пока не придёт новое значение (414).
+  const setKtu = useCallback(async (employeeId: number, ktu: number) => {
+    await mutateKtu({ employeeId, ktu });
+  }, [mutateKtu]);
   const setObjectOutput = useCallback(async (objectKey: string, amount: number | null) => {
     await mutateOutput({ objectKey, amount });
   }, [mutateOutput]);

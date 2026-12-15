@@ -71,8 +71,8 @@ describe('расчётный лист в ЛК: подписи и формат', 
     expect(payslipLineFormula({
       key: 'brigade', code: 'brigade', name: null, amount: '50000.00',
       parts: [{
-        kind: 'brigade', object_name: 'Дом 56', output: '1000000.00', ktu_tenths: 10, counted_minutes: 10560,
-        total_weight: 2112000, amount: '50000.00',
+        kind: 'brigade', object_name: 'Дом 56', output: '1000000.00', ktu: '1.0', counted_minutes: 10560,
+        total_weight: 21120000, amount: '50000.00',
       }],
     }).map(nbsp)).toEqual(['Дом 56: выработка 1 000 000,00 × КТУ 1 × 176 ч / 3520 (Σ КТУ × ч объекта) = 50 000,00']);
   });

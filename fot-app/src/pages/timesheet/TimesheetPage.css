@@ -6133,14 +6133,14 @@
 }
 
 /* ===== Вкладка «Зарплата»: КТУ, «Сумма», «Выработка» бригады (миграция 330) ===== */
-/* КТУ закреплён справа от «Сотрудник» (ширина колонки сотрудника — 184px). */
+/* КТУ закреплён справа от «Сотрудник» (ширина колонки сотрудника — 184px); 88px — поле «1,56» с крестиком (414). */
 .ts-table th.ts-col-ktu-sticky,
 .ts-table td.ts-col-ktu-sticky {
   position: sticky;
   left: 184px;
   z-index: 19;
-  width: 64px;
-  min-width: 64px;
+  width: 88px;
+  min-width: 88px;
   padding: 2px 4px;
   background: var(--surface);
 }
@@ -6203,28 +6203,28 @@
   font-style: italic;
 }
 
-.ts-salary-ktu-select {
+/* КТУ полем (414): до сотых, число у крестика по правому краю. Вписанная доля — расчётный КТУ жирным акцентом. */
+.ts-salary-ktu-input {
   width: 100%;
-  height: 28px;
-  padding: 0 2px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: 13px;
-  text-align: center;
-  cursor: pointer;
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
 }
-.ts-salary-ktu-select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+.ts-salary-ktu-input input {
+  padding-left: 6px;
+  text-align: right;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
-.ts-salary-ktu-select:disabled {
-  opacity: 0.6;
-  cursor: default;
+.ts-salary-ktu-input--fixed input {
+  font-weight: 700;
+  color: var(--accent);
+}
+/* Тёмная тема: --border сливается с фоном — рамка светлее, как у «Выработки» и «Доли». */
+:root:not([data-theme="light"]) .ts-salary-ktu-input input:not(:focus-visible) {
+  border-color: var(--text-muted);
+}
+@media (min-width: 769px) {
+  .ts-table td.ts-col-ktu-sticky .ts-salary-ktu-input input {
+    height: 30px;
+  }
 }
 .ts-salary-ktu-text {
   font-weight: 600;
@@ -6283,10 +6283,6 @@
 :root:not([data-theme="light"]) .ts-salary-share-input input:not(:focus-visible) {
   border-color: var(--text-muted);
 }
-.ts-salary-ktu-select--fixed {
-  font-weight: 700;
-  color: var(--accent);
-}
 @media (min-width: 769px) {
   .ts-table td.ts-col-salary .ts-salary-share-input input {
     height: 30px;
@@ -6340,10 +6336,9 @@
   color: var(--text-secondary);
   font-size: 13px;
 }
-.ts-salary-mobile-field .ts-salary-ktu-select {
-  width: 72px;
-  height: 44px;
-  font-size: 16px;
+.ts-salary-mobile-field .ts-salary-ktu-input {
+  flex: none;
+  width: 112px;
 }
 /* «Доля» на телефоне: поле на остаток строки, на 360px переносится под КТУ, а не вылезает за карточку. */
 .ts-salary-mobile-share {
@@ -6384,11 +6379,6 @@
   .ts-table th.ts-col-ktu-sticky,
   .ts-table td.ts-col-ktu-sticky {
     left: 108px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .ts-salary-ktu-select {
-    transition: none;
   }
 }
 
@@ -6442,6 +6432,27 @@
 }
 .ts-salary-total-row .ts-object-group-cell {
   background: var(--bg-secondary);
+}
+/* «Всего» под «Итого по бригаде» (414): Σ «Доли», «Суммы», средняя и часы — жирным, отчерчено сверху. */
+.ts-table tbody tr.ts-salary-total-sum-row td {
+  border-top: 2px solid var(--border);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.ts-table tbody tr.ts-salary-total-sum-row td.ts-salary-total-sum-days {
+  background: var(--surface);
+}
+/* Итог бригады на телефоне — под заголовком карточки «Итого по бригаде», переносится на 360px. */
+.ts-salary-object-card-totals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.ts-salary-object-card-totals .ts-salary-output {
+  flex-wrap: wrap;
 }
 
 /* Телефон: карточка на объект, рабочие строкой «ФИО · КТУ · ч · доля». */

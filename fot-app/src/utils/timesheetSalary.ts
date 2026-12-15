@@ -31,18 +31,32 @@ export const formatSalaryAmount = (amount: string | null): string => (
 /** '1.5' → '1,5'. */
 export const formatKtu = (value: string): string => value.replace('.', ',');
 
-/** КТУ 0,0…2,2 с шагом 0,1 (миграция 355). */
-export const KTU_OPTIONS: readonly string[] = Array.from({ length: 23 }, (_, index) => (index / 10).toFixed(1));
+/** КТУ строкой ('1.56') → сотые (156), как на сервере. */
+export const ktuHundredths = (value: string): number => Math.round(Number(value) * 100);
 
-const ktuTenths = (value: string): number => Math.round(Number(value) * 10);
+/** Пределы КТУ в сотых (414): из access ответа (370: начальник участка — 0,80…1,60); нет access — 0,00…2,20. */
+export const ktuRangeOf = (data: ITimesheetSalaryResponse | undefined): { min: number; max: number } => ({
+  min: ktuHundredths(data?.access?.ktu_min ?? '0'),
+  max: ktuHundredths(data?.access?.ktu_max ?? '2.2'),
+});
 
-/** Пункты КТУ в пределах ответа (370: начальник участка — 0,8…1,6); нет access (старый бэкенд) — все 0,0…2,2. */
-export const ktuOptionsOf = (data: ITimesheetSalaryResponse | undefined): readonly string[] => {
-  const access = data?.access;
-  if (!access) return KTU_OPTIONS;
-  const min = ktuTenths(access.ktu_min);
-  const max = ktuTenths(access.ktu_max);
-  return KTU_OPTIONS.filter(option => ktuTenths(option) >= min && ktuTenths(option) <= max);
+/** «0,80» — граница КТУ в подсказках и ошибках. */
+export const formatKtuBound = (hundredths: number): string => (hundredths / 100).toFixed(2).replace('.', ',');
+
+/** «КТУ — от 0,80 до 1,60, не больше двух знаков после запятой». */
+export const ktuRangeMessage = (range: { min: number; max: number }): string => (
+  `КТУ — от ${formatKtuBound(range.min)} до ${formatKtuBound(range.max)}, не больше двух знаков после запятой`
+);
+
+/**
+ * Ввод КТУ (414): «1,56», «1.56», «1», «,5» → сотые; больше двух знаков, не число или вне пределов — null. Пустое — null
+ * (не сохраняется).
+ */
+export const parseKtuInput = (raw: string, range: { min: number; max: number }): number | null => {
+  const text = raw.trim().replace(',', '.');
+  if (!/^\d*(\.\d{0,2})?$/.test(text) || !/\d/.test(text)) return null;
+  const hundredths = Math.round(Number(text) * 100);
+  return hundredths >= range.min && hundredths <= range.max ? hundredths : null;
 };
 
 /**
@@ -235,8 +249,8 @@ export const salaryObjectStateNote = (
 const decimalText = (value: number): string => String(Math.round(value * 100) / 100).replace('.', ',');
 
 /**
- * Подсказка доли на объекте — из тех же целых весов, что расчёт: «228 000,00 × КТУ 1,0 × 10 ч / 38 (Σ КТУ × ч
- * объекта) = 60 000,00». Выработки нет — «выработка не внесена»; часов нет — без подсказки.
+ * Подсказка доли на объекте — из тех же целых весов, что расчёт (КТУ в сотых × минуты, 414): «228 000,00 × КТУ 1,56 ×
+ * 10 ч / 38 (Σ КТУ × ч объекта) = 60 000,00». Выработки нет — «выработка не внесена»; часов нет — без подсказки.
  */
 export const objectShareTitle = (
   object: ITimesheetSalaryObject,
@@ -250,16 +264,16 @@ export const objectShareTitle = (
   if (member.counted_minutes <= 0) return undefined;
   if (object.output_amount === null) return 'выработка не внесена';
   if (member.share === null || object.total_weight <= 0) return undefined;
-  const ktu = decimalText(member.weight / member.counted_minutes / 10);
+  const ktu = decimalText(member.weight / member.counted_minutes / 100);
   const tail = ` × КТУ ${ktu} × ${decimalText(member.counted_minutes / 60)} ч`;
   const fixedTotal = objectFixedTotal(object);
   if (fixedTotal !== null) {
     // Есть вписанные доли: остальным делится выработка минус они, знаменатель — без вписанных.
     return `(${formatSalaryAmount(object.output_amount)} − вписанные ${formatSalaryAmount(fixedTotal)})${tail}`
-      + ` / ${decimalText(object.total_weight / 600)} (Σ КТУ × ч без вписанных) = ${formatSalaryAmount(member.share)}`;
+      + ` / ${decimalText(object.total_weight / 6000)} (Σ КТУ × ч без вписанных) = ${formatSalaryAmount(member.share)}`;
   }
   return `${formatSalaryAmount(object.output_amount)}${tail}`
-    + ` / ${decimalText(object.total_weight / 600)} (Σ КТУ × ч объекта) = ${formatSalaryAmount(member.share)}`;
+    + ` / ${decimalText(object.total_weight / 6000)} (Σ КТУ × ч объекта) = ${formatSalaryAmount(member.share)}`;
 };
 
 /** Доля вписана рублями (355). */
@@ -402,6 +416,54 @@ export const displayedHours = (days: Record<string, number>): number => (
 export const isOutputClearOnly = (object: ITimesheetSalaryObject): boolean => (
   object.members.length === 0 && object.output_amount !== null
 );
+
+/** «Итого по бригаде» (414) для показа: суммы — с сервера (копейки, только участники расчёта), здесь — подписи. */
+export interface ISalaryTotalsView {
+  share: string | null;
+  amount: string | null;
+  minutes: number;
+  average: string | null;
+  /** Почему Σ долей «—»: «выработка не внесена: ЖК Stories». */
+  shareNote: string | null;
+  /** Почему Σ «Сумм» «—». */
+  amountNote: string | null;
+  /** Выработка, не попавшая в доли (объект без учтённых часов): «1 000,00»; всё распределено — null. */
+  undistributed: string | null;
+}
+
+const totalsShareNote = (data: ITimesheetSalaryResponse, missingObjects: readonly string[], minutes: number): string => {
+  const conflicts = (data.share_conflicts ?? []).length > 0;
+  if (data.distribution === 'error') return 'ошибка расчёта бригады';
+  if (data.output_mode === 'brigade' && (data.brigade_output ?? null) === null) return 'выработка бригады не внесена';
+  if (missingObjects.length > 0) return `выработка не внесена: ${missingObjects.join(', ')}`;
+  if (conflicts) return 'вписанные доли не сходятся с выработкой';
+  if (minutes <= 0) return 'нет учтённых часов бригады';
+  return 'доля известна не у всех участников';
+};
+
+/** Итог бригады; у отдела и у старого бэкенда (нет totals) — null. Частичных сумм нет: неизвестна хоть одна — «—». */
+export const salaryTotalsView = (data: ITimesheetSalaryResponse): ISalaryTotalsView | null => {
+  const totals = data.totals;
+  if (!totals) return null;
+  const shareNote = totals.share === null
+    ? totalsShareNote(data, totals.missing_objects, totals.counted_minutes)
+    : null;
+  const amountNote = totals.amount !== null
+    ? null
+    : (shareNote ?? 'к выплате известна не у всех участников');
+  const left = totals.share !== null && data.output_amount !== null
+    ? Math.round(Number(data.output_amount) * 100) - Math.round(Number(totals.share) * 100)
+    : 0;
+  return {
+    share: totals.share,
+    amount: totals.amount,
+    minutes: totals.counted_minutes,
+    average: averagePerHour(totals.share, totals.counted_minutes),
+    shareNote,
+    amountNote,
+    undistributed: left !== 0 ? formatSalaryAmount((left / 100).toFixed(2)) : null,
+  };
+};
 
 /** Строки бригады по ФИО: для «Итого» и порядка рабочих в группах. */
 export const sortSalaryRows = (rows: readonly ITimesheetSalaryRow[]): ITimesheetSalaryRow[] => (

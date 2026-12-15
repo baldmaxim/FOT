@@ -591,9 +591,23 @@ export interface ITimesheetSalaryResponse {
   share_conflicts?: ITimesheetSalaryShareConflict[];
   /** Что открыто пользователю (370): начальнику участка — только КТУ 0,8…1,6. Нет поля — старый бэкенд, всё по странице. */
   access?: ITimesheetSalaryAccess;
+  /** «Итого по бригаде» (414); у отдела null, у старого бэкенда — нет поля. */
+  totals?: ITimesheetSalaryTotals | null;
 }
 
-/** Права правки «Зарплаты по объектам» от сервера (370); КТУ — строкой '0.8'. */
+/**
+ * «Итого по бригаде» (414): Σ по участникам расчёта, в копейках на сервере. Неизвестна хоть одна доля или сумма — null.
+ */
+export interface ITimesheetSalaryTotals {
+  share: string | null;
+  amount: string | null;
+  /** Σ учтённых минут участников — для средней в час. */
+  counted_minutes: number;
+  /** Объекты, где у участников есть учтённые часы, а выработка не внесена. */
+  missing_objects: string[];
+}
+
+/** Права правки «Зарплаты по объектам» от сервера (370); пределы КТУ — строкой '0.8', '2.2' (сотые — 414). */
 export interface ITimesheetSalaryAccess {
   can_edit_output: boolean;
   can_edit_share: boolean;

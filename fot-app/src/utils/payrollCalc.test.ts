@@ -239,8 +239,8 @@ describe('«К выплате (ФОТ)»: расшифровка строк', ()
 
   it('доля бригады: выработка × КТУ × часы / Σ весов; не внесена, нет часов, ошибка', () => {
     const part = {
-      kind: 'brigade' as const, department_id: 'b1', output: '100000.00', ktu_tenths: 15, counted_minutes: 10_595,
-      weight: 158_925, total_weight: 259_455, amount: '61234.57',
+      kind: 'brigade' as const, department_id: 'b1', output: '100000.00', ktu: '1.5', counted_minutes: 10_595,
+      weight: 1_589_250, total_weight: 2_594_550, amount: '61234.57',
     };
     expect(calcLineFormula({ code: 'brigade', amount: '61234.57', parts: [part] }))
       .toEqual([`выработка 100${NBSP}000,00 × КТУ 1,5 × 176,58 ч / 432,43 (Σ КТУ × ч бригады) = 61${NBSP}234,57`]);
@@ -255,9 +255,9 @@ describe('«К выплате (ФОТ)»: расшифровка строк', ()
   it('доля бригады по объектам (336): строка на объект с его именем и Σ весов объекта; без часов — одна строка', () => {
     const wave = {
       kind: 'brigade' as const, department_id: 'b1', object_key: 'w', object_name: 'ЖК Wave', output: '228000.00',
-      ktu_tenths: 10, counted_minutes: 600, weight: 6000, total_weight: 22_800, amount: '60000.00',
+      ktu: '1.0', counted_minutes: 600, weight: 60_000, total_weight: 228_000, amount: '60000.00',
     };
-    const stories = { ...wave, object_key: 's', object_name: 'ЖК Stories', output: null, total_weight: 8_400, amount: null };
+    const stories = { ...wave, object_key: 's', object_name: 'ЖК Stories', output: null, total_weight: 84_000, amount: null };
     expect(calcLineFormula({ code: 'brigade', amount: null, parts: [stories, wave] })).toEqual([
       'ЖК Stories: выработка не внесена',
       `ЖК Wave: выработка 228${NBSP}000,00 × КТУ 1 × 10 ч / 38 (Σ КТУ × ч объекта) = 60${NBSP}000,00`,
@@ -265,6 +265,16 @@ describe('«К выплате (ФОТ)»: расшифровка строк', ()
     const idle = { ...wave, object_key: null, object_name: null, counted_minutes: 0, weight: 0, total_weight: 0, amount: '0.00' };
     expect(calcLineFormula({ code: 'brigade', amount: '0.00', parts: [idle] }))
       .toEqual(['нет учтённых часов на объектах = 0,00']);
+  });
+
+  it('КТУ с сотыми (414): вес — сотые × минуты, Σ — / 6000', () => {
+    const part = {
+      kind: 'brigade' as const, department_id: 'b1', object_key: 'w', object_name: 'ЖК Wave', output: '228000.00',
+      ktu: '1.56', counted_minutes: 600, weight: 93_600, total_weight: 201_600, amount: '105857.14',
+    };
+    expect(calcLineFormula({ code: 'brigade', amount: '105857.14', parts: [part] })).toEqual([
+      `ЖК Wave: выработка 228${NBSP}000,00 × КТУ 1,56 × 10 ч / 33,6 (Σ КТУ × ч объекта) = 105${NBSP}857,14`,
+    ]);
   });
 
   it('старый бэкенд без частей — прежняя подпись дней', () => {
@@ -472,7 +482,7 @@ describe('листок: «Остаток»', () => {
 describe('доля бригады, вписанная рублями (355)', () => {
   const wave = {
     kind: 'brigade' as const, department_id: 'b1', object_key: 'w', object_name: 'ЖК Wave', output: '1000000.00',
-    ktu_tenths: 10, counted_minutes: 600, weight: 6000, total_weight: 54_000, amount: '94444.44',
+    ktu: '1.0', counted_minutes: 600, weight: 60_000, total_weight: 540_000, amount: '94444.44',
   };
 
   it('вписанная — «доля вписана = сумма (КТУ расчётный)», остальные — от остатка, конфликт — «не сходятся»', () => {

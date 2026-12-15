@@ -1618,7 +1618,7 @@ export const TimesheetGrid: FC<ITimesheetGridProps> = ({
               <tr>
                 <th className="ts-col-sticky">Объект / сотрудник</th>
                 {objectsSalary && (
-                  <th className="ts-col-ktu-sticky" title="Коэффициент трудового участия, 0,5–2,0; один на месяц на всех объектах">
+                  <th className="ts-col-ktu-sticky" title="Коэффициент трудового участия, 0,00–2,20, до сотых (1,56); один на месяц на всех объектах">
                     КТУ
                   </th>
                 )}
@@ -1788,7 +1788,12 @@ export const TimesheetGrid: FC<ITimesheetGridProps> = ({
                 </tr>
               )}
               {objectsSalary && (
-                <TimesheetSalaryTotalRows salary={objectsSalary} colSpan={objectsColSpan} renderDays={renderSalaryDays} />
+                <TimesheetSalaryTotalRows
+                  salary={objectsSalary}
+                  colSpan={objectsColSpan}
+                  dayColumns={days.length}
+                  renderDays={renderSalaryDays}
+                />
               )}
             </tbody>
           </table>

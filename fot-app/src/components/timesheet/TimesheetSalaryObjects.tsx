@@ -28,7 +28,7 @@ export interface ITimesheetSalaryObjectsProps {
   pendingKtuEmployeeId: number | null;
   savingObjectKey: string | null;
   savingShareKey: string | null;
-  onKtuChange: (employeeId: number, ktu: number) => void;
+  onKtuChange: (employeeId: number, ktu: number) => Promise<void>;
   onObjectOutputSave: (objectKey: string, amount: number | null) => Promise<void>;
   onShareSave: (objectKey: string, employeeId: number, amount: number | null) => Promise<void>;
 }

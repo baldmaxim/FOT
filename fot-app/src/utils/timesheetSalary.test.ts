@@ -6,8 +6,8 @@ import {
   averagePerHour, averageTitle, countedHoursLabel, describeSalaryState, displayedHours, employeeCountedMinutes, findSalaryRow, formatDayHours,
   formatKtu, formatSalaryAmount, getSalaryLetterHours, isOutputClearOnly, isSalaryRowMuted, memberAverage, missingObjectsNote, objectAverage,
   objectCountedMinutes, objectShareTitle, rowAverage, salaryAmountTitle, salaryLineTitle, salaryObjectStateNote, salaryOvertimeNote, salaryColumnTitle,
-  sortSalaryRows, totalDaysOfEmployee, KTU_OPTIONS, shareConflictText, objectShareMode, totalShareMode, objectFixedTotal,
-  ktuOptionsOf, canEditSalaryOutput, canEditSalaryShare,
+  sortSalaryRows, totalDaysOfEmployee, shareConflictText, objectShareMode, totalShareMode, objectFixedTotal,
+  ktuRangeOf, ktuRangeMessage, parseKtuInput, salaryTotalsView, canEditSalaryOutput, canEditSalaryShare,
   shareFieldValue,
 } from './timesheetSalary';
 
@@ -166,17 +166,17 @@ describe('часы под «УУ» / «РБ» / «УД»', () => {
 describe('«Зарплата по объектам» (336)', () => {
   const wave: ITimesheetSalaryObject = {
     object_key: 'wave', object_name: 'ЖК Wave', output_amount: '228000.00', state: 'ok',
-    total_hours: 22, total_weight: 22_800,
+    total_hours: 22, total_weight: 228_000,
     members: [
-      { employee_id: 1, days: { '2026-09-01': 12 }, hours: 12, counted_minutes: 600, weight: 6000, share: '60000.00' },
-      { employee_id: 2, days: { '2026-09-01': 6, '2026-09-16': 12 }, hours: 18, counted_minutes: 1080, weight: 10_800, share: '108000.00' },
+      { employee_id: 1, days: { '2026-09-01': 12 }, hours: 12, counted_minutes: 600, weight: 60_000, share: '60000.00' },
+      { employee_id: 2, days: { '2026-09-01': 6, '2026-09-16': 12 }, hours: 18, counted_minutes: 1080, weight: 108_000, share: '108000.00' },
     ],
   };
   const stories: ITimesheetSalaryObject = {
     object_key: 'stories', object_name: 'ЖК Stories', output_amount: null, state: 'no_output',
-    total_hours: 14, total_weight: 8400,
+    total_hours: 14, total_weight: 84_000,
     members: [
-      { employee_id: 2, days: { '2026-09-01': 4 }, hours: 4, counted_minutes: 240, weight: 2400, share: null },
+      { employee_id: 2, days: { '2026-09-01': 4 }, hours: 4, counted_minutes: 240, weight: 24_000, share: null },
     ],
   };
   const alia: ITimesheetSalaryObject = {
@@ -200,6 +200,10 @@ describe('«Зарплата по объектам» (336)', () => {
       .toBe(`228${NBSP}000,00 × КТУ 1 × 10 ч / 38 (Σ КТУ × ч объекта) = 60${NBSP}000,00`);
     expect(objectShareTitle(stories, stories.members[0])).toBe('выработка не внесена');
     expect(objectShareTitle(wave, { ...wave.members[0], counted_minutes: 0 })).toBeUndefined();
+    // КТУ с сотыми (414): вес 156 × 600 мин; Σ объекта 1,56 × 10 ч + 1,0 × 18 ч = 33,6.
+    const ktu156 = { ...wave, total_weight: 93_600 + 108_000 };
+    expect(objectShareTitle(ktu156, { ...wave.members[0], weight: 93_600, share: '105857.14' }))
+      .toBe(`228${NBSP}000,00 × КТУ 1,56 × 10 ч / 33,6 (Σ КТУ × ч объекта) = 105${NBSP}857,14`);
   });
 
   it('пометка объекта, выработку без часов — только стереть', () => {
@@ -273,18 +277,18 @@ describe('средняя в час — по учтённым минутам', ()
   // Числа настоящего расчёта: бр.Менгбоев, октябрь 2026. У Асадбоева два объекта, на Метрополии часы другие.
   const dom: ITimesheetSalaryObject = {
     object_key: 'dom56', object_name: 'ЖК Дом 56', output_amount: '6000000.00', state: 'ok',
-    total_hours: 12550, total_weight: 7_076_230,
+    total_hours: 12550, total_weight: 70_762_300,
     members: [
-      { employee_id: 1, days: { '2026-10-01': 358 }, hours: 358, counted_minutes: 18_480, weight: 184_800, share: '156693.61' },
-      { employee_id: 2, days: { '2026-10-01': 23 }, hours: 23, counted_minutes: 1320, weight: 13_200, share: '11192.40' },
-      { employee_id: 3, days: { '2026-10-01': 12169 }, hours: 12169, counted_minutes: 687_823, weight: 6_878_230, share: '5832113.99' },
+      { employee_id: 1, days: { '2026-10-01': 358 }, hours: 358, counted_minutes: 18_480, weight: 1_848_000, share: '156693.61' },
+      { employee_id: 2, days: { '2026-10-01': 23 }, hours: 23, counted_minutes: 1320, weight: 132_000, share: '11192.40' },
+      { employee_id: 3, days: { '2026-10-01': 12169 }, hours: 12169, counted_minutes: 687_823, weight: 68_782_300, share: '5832113.99' },
     ],
   };
   const metropolia: ITimesheetSalaryObject = {
     object_key: 'metropolia', object_name: 'ЖК Метрополия', output_amount: '500000.00', state: 'ok',
-    total_hours: 197, total_weight: 118_000,
+    total_hours: 197, total_weight: 1_180_000,
     members: [
-      { employee_id: 2, days: { '2026-10-02': 197 }, hours: 197, counted_minutes: 11_800, weight: 118_000, share: '111287.16' },
+      { employee_id: 2, days: { '2026-10-02': 197 }, hours: 197, counted_minutes: 11_800, weight: 1_180_000, share: '111287.16' },
     ],
   };
   const unknown: ITimesheetSalaryObject = {
@@ -391,11 +395,11 @@ describe('средняя в час — по учтённым минутам', ()
 describe('КТУ 0,0…2,2 и «Доля», вписанная рублями (355)', () => {
   const object: ITimesheetSalaryObject = {
     object_key: 'wave', object_name: 'ЖК Wave', output_amount: '1000000.00', state: 'ok', total_hours: 30,
-    total_weight: 12_000,
+    total_weight: 120_000,
     members: [
-      { employee_id: 1, days: {}, hours: 10, counted_minutes: 600, weight: 6000, share: '150000.00', fixed_share: '150000.00', effective_ktu: '1.59' },
-      { employee_id: 2, days: {}, hours: 10, counted_minutes: 600, weight: 6000, share: '425000.00', fixed_share: null, effective_ktu: null },
-      { employee_id: 3, days: {}, hours: 10, counted_minutes: 600, weight: 6000, share: '425000.00', fixed_share: null, effective_ktu: null },
+      { employee_id: 1, days: {}, hours: 10, counted_minutes: 600, weight: 60_000, share: '150000.00', fixed_share: '150000.00', effective_ktu: '1.59' },
+      { employee_id: 2, days: {}, hours: 10, counted_minutes: 600, weight: 60_000, share: '425000.00', fixed_share: null, effective_ktu: null },
+      { employee_id: 3, days: {}, hours: 10, counted_minutes: 600, weight: 60_000, share: '425000.00', fixed_share: null, effective_ktu: null },
       // Вписана, а часов на объекте нет (ушёл из бригады) — только стереть.
       { employee_id: 4, days: {}, hours: 0, counted_minutes: 0, weight: 0, share: null, fixed_share: '1000.00', effective_ktu: null },
     ],
@@ -408,11 +412,16 @@ describe('КТУ 0,0…2,2 и «Доля», вписанная рублями (3
     ...data, output_mode: 'objects', objects: [object], rows: [row(1), row(2), row(3), row(4)],
   };
 
-  it('список КТУ — 23 значения 0,0…2,2', () => {
-    expect(KTU_OPTIONS).toHaveLength(23);
-    expect(KTU_OPTIONS[0]).toBe('0.0');
-    expect(KTU_OPTIONS[22]).toBe('2.2');
-    expect(KTU_OPTIONS).toContain('0.5');
+  it('ввод КТУ (414): запятая и точка, до сотых, в пределах; иначе null', () => {
+    const range = ktuRangeOf(brigade);
+    expect(range).toEqual({ min: 0, max: 220 });
+    expect(['1,56', '1.56', '1', '1,5', '1,50', ',5', '0', '2,2', '2,20', ' 0,05 ', '1.'].map(raw => parseKtuInput(raw, range)))
+      .toEqual([156, 156, 100, 150, 150, 50, 0, 220, 220, 5, 100]);
+    expect(['', ' ', ',', '1,555', '2,21', '-0,1', '1,5,6', 'abc', '1e1', '—'].map(raw => parseKtuInput(raw, range)))
+      .toEqual([null, null, null, null, null, null, null, null, null, null]);
+    // 0,29 и 1,15 — без ошибки двоичной дроби.
+    expect([parseKtuInput('0,29', range), parseKtuInput('1,15', range), parseKtuInput('2,19', range)]).toEqual([29, 115, 219]);
+    expect(ktuRangeMessage(range)).toBe('КТУ — от 0,00 до 2,20, не больше двух знаков после запятой');
   });
 
   it('поле «Доли»: вписанная — её сумма, иначе по формуле; Σ вписанных объекта', () => {
@@ -444,10 +453,12 @@ describe('КТУ 0,0…2,2 и «Доля», вписанная рублями (3
     const supervisor = {
       ...brigade, access: { can_edit_output: false, can_edit_share: false, ktu_min: '0.8', ktu_max: '1.6' },
     };
-    expect(ktuOptionsOf(supervisor)).toEqual(['0.8', '0.9', '1.0', '1.1', '1.2', '1.3', '1.4', '1.5', '1.6']);
-    expect(ktuOptionsOf(brigade)).toBe(KTU_OPTIONS);
-    expect(ktuOptionsOf({ ...brigade, access: { can_edit_output: true, can_edit_share: true, ktu_min: '0.0', ktu_max: '2.2' } }))
-      .toHaveLength(23);
+    expect(ktuRangeOf(supervisor)).toEqual({ min: 80, max: 160 });
+    expect([parseKtuInput('0,8', ktuRangeOf(supervisor)), parseKtuInput('0,85', ktuRangeOf(supervisor)),
+      parseKtuInput('1,6', ktuRangeOf(supervisor))]).toEqual([80, 85, 160]);
+    expect([parseKtuInput('0,79', ktuRangeOf(supervisor)), parseKtuInput('1,61', ktuRangeOf(supervisor))]).toEqual([null, null]);
+    expect(ktuRangeMessage(ktuRangeOf(supervisor))).toBe('КТУ — от 0,80 до 1,60, не больше двух знаков после запятой');
+    expect(ktuRangeOf({ ...brigade, access: undefined })).toEqual({ min: 0, max: 220 });
     expect([canEditSalaryOutput(supervisor, true), canEditSalaryShare(supervisor, true)]).toEqual([false, false]);
     expect([canEditSalaryOutput(brigade, true), canEditSalaryShare(brigade, true)]).toEqual([true, true]);
     expect(canEditSalaryOutput(brigade, false)).toBe(false);
@@ -468,5 +479,54 @@ describe('КТУ 0,0…2,2 и «Доля», вписанная рублями (3
     expect(shareConflictText(conflicts[2])).toBe('доля вписана без часов на объекте — Сивых К. Н.');
     expect(salaryObjectStateNote({ ...object, state: 'share_conflict' }, conflicts.slice(0, 1))?.replace(/\s/g, ' '))
       .toBe('долей нет: вписанные доли больше выработки на 30 000,00');
+  });
+});
+
+describe('«Итого по бригаде» (414): итог с сервера, «—» с причиной, нераспределённое', () => {
+  const object: ITimesheetSalaryObject = {
+    object_key: 'wave', object_name: 'ЖК Wave', output_amount: '228000.00', state: 'ok', total_hours: 22,
+    total_weight: 228_000, members: [],
+  };
+  const base: ITimesheetSalaryResponse = {
+    ...data, state: 'fixed', distribution: 'ok', output_mode: 'objects', output_amount: '228000.00', objects: [object],
+    totals: { share: '228000.00', amount: '220000.50', counted_minutes: 1680, missing_objects: [] },
+  };
+
+  it('всё известно — суммы как есть, средняя по учтённым минутам, без пометок', () => {
+    expect(salaryTotalsView(base)).toEqual({
+      share: '228000.00', amount: '220000.50', minutes: 1680, average: '8142.86',
+      shareNote: null, amountNote: null, undistributed: null,
+    });
+  });
+
+  it('у отдела и у старого бэкенда итога нет', () => {
+    expect(salaryTotalsView({ ...base, totals: null })).toBeNull();
+    expect(salaryTotalsView({ ...base, totals: undefined })).toBeNull();
+  });
+
+  it('доли неизвестны — «—» с причиной: объекты без выработки, сумма бригаде, ошибка, конфликт', () => {
+    const unknown = { share: null, amount: null, counted_minutes: 1680, missing_objects: ['ЖК Stories', 'ЖК Alia'] };
+    expect(salaryTotalsView({ ...base, totals: unknown })).toMatchObject({
+      share: null, amount: null, average: null,
+      shareNote: 'выработка не внесена: ЖК Stories, ЖК Alia', amountNote: 'выработка не внесена: ЖК Stories, ЖК Alia',
+      undistributed: null,
+    });
+    const none = { ...unknown, missing_objects: [] };
+    expect(salaryTotalsView({ ...base, output_mode: 'brigade', brigade_output: null, totals: none })?.shareNote)
+      .toBe('выработка бригады не внесена');
+    expect(salaryTotalsView({ ...base, distribution: 'error', totals: none })?.shareNote).toBe('ошибка расчёта бригады');
+    expect(salaryTotalsView({
+      ...base, totals: none, share_conflicts: [{ object_key: 'wave', code: 'fixed_exceeds_output', amount: '1.00', full_name: null }],
+    })?.shareNote).toBe('вписанные доли не сходятся с выработкой');
+  });
+
+  it('доли известны, «Сумма» — не у всех: доли есть, к выплате «—»', () => {
+    expect(salaryTotalsView({ ...base, totals: { ...base.totals!, amount: null } })).toMatchObject({
+      share: '228000.00', amount: null, shareNote: null, amountNote: 'к выплате известна не у всех участников',
+    });
+  });
+
+  it('Σ долей меньше выработки (объект без учтённых часов) — «не распределено» в копейках', () => {
+    expect(salaryTotalsView({ ...base, output_amount: '233000.01' })?.undistributed).toBe(`5${NBSP}000,01`);
   });
 });

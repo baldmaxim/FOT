@@ -596,9 +596,10 @@ export type PayrollCalcLinePart =
     object_key?: string | null;
     object_name?: string | null;
     output: string | null;
-    ktu_tenths: number;
+    /** КТУ строкой: '1.5', '1.56' (414). */
+    ktu: string;
     counted_minutes: number;
-    /** Вес — КТУ в десятых × минуты; total_weight — сумма весов объекта (до 336 — бригады; при вписанных — невписанных). */
+    /** Вес — КТУ в сотых × минуты (414); total_weight — сумма весов объекта (до 336 — бригады; при вписанных — невписанных). */
     weight: number;
     total_weight: number;
     amount: string | null;

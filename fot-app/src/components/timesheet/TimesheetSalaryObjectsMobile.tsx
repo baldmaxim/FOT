@@ -22,8 +22,9 @@ import {
   totalDaysOfEmployee,
   totalShareMode,
 } from '../../utils/timesheetSalary';
-import { TimesheetSalaryKtuSelect, type ITimesheetSalaryGridProps } from './TimesheetSalaryCells';
+import { TimesheetSalaryKtuInput, type ITimesheetSalaryGridProps } from './TimesheetSalaryCells';
 import { TimesheetSalaryShareField, type ITimesheetObjectsSalary } from './TimesheetSalaryObjectsParts';
+import { TimesheetSalaryTotalsSummary } from './TimesheetSalaryTotals';
 
 interface ITimesheetSalaryObjectsMobileProps {
   data: ITimesheetSalaryResponse;
@@ -99,7 +100,7 @@ export const TimesheetSalaryObjectsMobile: FC<ITimesheetSalaryObjectsMobileProps
                     {row && (
                       <label className="ts-salary-mobile-field">
                         <span>КТУ</span>
-                        <TimesheetSalaryKtuSelect
+                        <TimesheetSalaryKtuInput
                           salary={salary}
                           row={row}
                           employeeName={nameOf(member.employee_id)}
@@ -139,6 +140,7 @@ export const TimesheetSalaryObjectsMobile: FC<ITimesheetSalaryObjectsMobileProps
             <span className="ts-object-group-name">Итого по бригаде</span>
             <span className="ts-object-group-meta">{totalRows.length} чел.</span>
           </header>
+          <TimesheetSalaryTotalsSummary data={data} muted={muted} className="ts-salary-object-card-totals" inlineNotes />
           <ul className="ts-salary-object-card-list">
             {totalRows.map(row => {
               const hours = displayedHours(totalDaysOfEmployee(data, row.employee_id));
@@ -149,7 +151,7 @@ export const TimesheetSalaryObjectsMobile: FC<ITimesheetSalaryObjectsMobileProps
                   <span className="ts-salary-object-card-name">{formatTimesheetEmployeeName(nameOf(row.employee_id))}</span>
                   <label className="ts-salary-mobile-field">
                     <span>КТУ</span>
-                    <TimesheetSalaryKtuSelect salary={salary} row={row} employeeName={nameOf(row.employee_id)} fixedKtu={fixedKtu} />
+                    <TimesheetSalaryKtuInput salary={salary} row={row} employeeName={nameOf(row.employee_id)} fixedKtu={fixedKtu} />
                   </label>
                   <span className="ts-salary-object-card-hours">{hours > 0 ? formatHoursLabel(hours) : '—'}</span>
                   {shareMode ? (

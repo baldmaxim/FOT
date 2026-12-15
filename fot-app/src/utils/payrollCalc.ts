@@ -251,16 +251,16 @@ const partFormula = (part: PayrollFormulaPart, equals: boolean): string => {
         return `${prefix}доля вписана = ${money(part.amount)}${ktuNote}`;
       }
       if (!objectName && part.total_weight === 0) return `нет учтённых часов на объектах = ${money(part.amount)}`;
-      // Вес — КТУ × часы; в БД — КТУ в десятых × минуты, отсюда / 600.
-      const ktu = decimal(part.ktu_tenths / 10);
+      // Вес — КТУ × часы; в БД — КТУ в сотых × минуты (414), отсюда / 6000.
+      const ktu = decimal(Number(part.ktu));
       const hours = decimal(part.counted_minutes / 60);
       const scope = objectName ? 'объекта' : 'бригады';
       // Есть вписанные — остальным делится выработка минус они, знаменатель — без вписанных.
       if (part.fixed_total !== undefined) {
         return `${prefix}(выработка ${money(part.output)} − вписанные ${money(part.fixed_total)}) × КТУ ${ktu} × ${hours} ч`
-          + ` / ${decimal(part.total_weight / 600)} (Σ КТУ × ч ${scope} без вписанных) = ${money(part.amount)}`;
+          + ` / ${decimal(part.total_weight / 6000)} (Σ КТУ × ч ${scope} без вписанных) = ${money(part.amount)}`;
       }
-      return `${prefix}выработка ${money(part.output)} × КТУ ${ktu} × ${hours} ч / ${decimal(part.total_weight / 600)} `
+      return `${prefix}выработка ${money(part.output)} × КТУ ${ktu} × ${hours} ч / ${decimal(part.total_weight / 6000)} `
         + `(Σ КТУ × ч ${scope}) = ${money(part.amount)}`;
     }
   }

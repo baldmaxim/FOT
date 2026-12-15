@@ -36,8 +36,9 @@ import {
   totalDaysOfEmployee,
   totalShareMode,
 } from '../../utils/timesheetSalary';
-import { TimesheetSalaryKtuSelect } from './TimesheetSalaryCells';
+import { TimesheetSalaryKtuInput } from './TimesheetSalaryCells';
 import { TimesheetSalaryOutputInput } from './TimesheetSalaryOutputInput';
+import { TimesheetSalaryTotalsRow, TimesheetSalaryTotalsSummary } from './TimesheetSalaryTotals';
 
 /** «Зарплата по объектам» поверх сетки «По объектам»: расчёт бригады и его правка (КТУ, «Выработка, ₽», «Доля»). */
 export interface ITimesheetObjectsSalary {
@@ -47,7 +48,7 @@ export interface ITimesheetObjectsSalary {
   savingObjectKey: string | null;
   /** Сохраняемая «Доля»: `${object_key}:${employee_id}`. */
   savingShareKey: string | null;
-  onKtuChange: (employeeId: number, ktu: number) => void;
+  onKtuChange: (employeeId: number, ktu: number) => Promise<void>;
   onObjectOutputSave: (objectKey: string, amount: number | null) => Promise<void>;
   /** «Доля», вписанная рублями (355): object_key ('__brigade__' — сумма бригаде); null — стереть. */
   onShareSave: (objectKey: string, employeeId: number, amount: number | null) => Promise<void>;
@@ -166,7 +167,7 @@ export const TimesheetSalaryKtuCell: FC<ISalaryProps & { employeeId: number; obj
   return (
     <td className="ts-col-ktu-sticky">
       {row
-        ? <TimesheetSalaryKtuSelect salary={salary} row={row} employeeName={nameOf(salary.data, employeeId)} fixedKtu={fixedKtu} title={title} />
+        ? <TimesheetSalaryKtuInput salary={salary} row={row} employeeName={nameOf(salary.data, employeeId)} fixedKtu={fixedKtu} title={title} />
         : '—'}
     </td>
   );
@@ -278,6 +279,11 @@ interface ISectionProps extends ISalaryProps {
   renderDays: SalaryDaysRenderer;
 }
 
+interface ITotalRowsProps extends ISectionProps {
+  /** Столбцов дней в сетке — для строки «Всего». */
+  dayColumns: number;
+}
+
 /** Объекты расчёта без группы в табеле («Текущая деятельность», закреплённый объект) — свои группы под табелем. */
 export const TimesheetSalaryCalcGroups: FC<ISectionProps & { objects: readonly ITimesheetSalaryObject[] }> = ({
   salary, objects, colSpan, renderDays,
@@ -320,8 +326,11 @@ const TotalShareCell: FC<ISalaryProps & { row: ITimesheetSalaryRow; muted: boole
   );
 };
 
-/** «Итого по бригаде»: каждый участник расчёта один раз — клетки как «По сотрудникам», доля по всем объектам и «Сумма». */
-export const TimesheetSalaryTotalRows: FC<ISectionProps> = ({ salary, colSpan, renderDays }) => {
+/**
+ * «Итого по бригаде»: каждый участник расчёта один раз — клетки как «По сотрудникам», доля по всем объектам и «Сумма»;
+ * итог бригады (414) — в заголовке и строкой «Всего» внизу.
+ */
+export const TimesheetSalaryTotalRows: FC<ITotalRowsProps> = ({ salary, colSpan, renderDays, dayColumns }) => {
   const { data } = salary;
   const rows = sortSalaryRows(data.rows);
   if (rows.length === 0) return null;
@@ -339,6 +348,7 @@ export const TimesheetSalaryTotalRows: FC<ISectionProps> = ({ salary, colSpan, r
           <span className="ts-object-group-meta">
             {rows.length} чел.{totalHours > 0 ? ` (${totalHours} ч.)` : ''}
           </span>
+          <TimesheetSalaryTotalsSummary data={data} muted={muted} />
         </td>
       </tr>
       {rendered.map(({ row, days }) => {
@@ -362,6 +372,7 @@ export const TimesheetSalaryTotalRows: FC<ISectionProps> = ({ salary, colSpan, r
           </tr>
         );
       })}
+      <TimesheetSalaryTotalsRow data={data} muted={muted} dayColumns={dayColumns} hours={totalHours} />
     </>
   );
 };
