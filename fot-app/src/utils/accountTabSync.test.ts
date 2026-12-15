@@ -43,7 +43,7 @@ describe('отметка учётки браузера', () => {
     markAccountSignedIn('user-A', storage);
     expect(isRestoreBlockedByLogout(storage)).toBe(false);
 
-    await sendLogout(storage);
+    await sendLogout({ storage });
     expect(readAccountMarker(storage)).toEqual({ userId: null, logoutPending: false });
     expect(isRestoreBlockedByLogout(storage)).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -52,7 +52,7 @@ describe('отметка учётки браузера', () => {
   it('запрос выхода не дошёл — отметка остаётся, при открытии вкладки выход повторяется', async () => {
     const storage = memoryStorage();
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
-    await sendLogout(storage);
+    await sendLogout({ storage });
     expect(readAccountMarker(storage)).toEqual({ userId: null, logoutPending: true });
 
     const retry = vi.fn(async () => okResponse());
@@ -66,7 +66,7 @@ describe('отметка учётки браузера', () => {
     const storage = memoryStorage();
     let answer!: (response: Response) => void;
     vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { answer = resolve; })));
-    const logout = sendLogout(storage);
+    const logout = sendLogout({ storage });
     await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
     markAccountSignedIn('user-B', storage);
     answer(okResponse());

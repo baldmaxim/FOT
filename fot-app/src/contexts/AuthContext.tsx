@@ -19,6 +19,7 @@ import { profileCanEditPage, profileCanViewPage } from '../utils/pageAccess';
 import { browserSessionStorage, clearSessionStates } from '../utils/sessionState';
 import { createAccountClient, endApiSession, runLogin, switchAccountClient } from '../utils/accountSession';
 import { isRestoreBlockedByLogout, markAccountSignedIn, sendLogout, subscribeAccountMarker } from '../utils/accountTabSync';
+import { rebindPushSubscription, unbindPushSubscription } from '../hooks/usePushNotifications';
 import type { User, UserProfile, AuthState, LoginCredentials, RegisterData } from '../types';
 import type { AuthContextType, AuthResponse, RegisterResponse } from './authContextTypes';
 
@@ -154,6 +155,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     sessionStorage.setItem('2fa_verified', 'true');
     void loadRoles();
+    // Уведомления ОС этого браузера — вошедшей учётке (сервер пускает к push только подтверждённых).
+    if (response.profile.is_approved) void rebindPushSubscription();
     setState({
       user: response.user,
       profile: response.profile,
@@ -178,6 +181,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     sessionStorage.setItem('2fa_verified', 'true');
     void loadRoles();
+    if (stateRef.current.isApproved) void rebindPushSubscription();
     setState(prev => ({ ...prev, isTwoFactorVerified: true, loading: false }));
   }, [loadRoles]);
 
@@ -188,9 +192,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = useCallback(() => {
     // Выход без вошедшей учётки (после регистрации) кэш не сбрасывает — тост страницы остаётся.
-    const hadAccount = getSessionToken() !== null || stateRef.current.user !== null;
+    const previousToken = getSessionToken();
+    const hadAccount = previousToken !== null || stateRef.current.user !== null;
     endApiSession();
-    void sendLogout();
+    // Уведомления ОС вышедшей учётке на этом браузере больше не приходят.
+    void sendLogout({ beforeLogout: hadAccount ? () => unbindPushSubscription(previousToken) : undefined });
     setSessionToken(null);
     setToken(null);
     sessionStorage.removeItem('2fa_verified');

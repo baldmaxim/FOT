@@ -62,13 +62,20 @@ export const markAccountSignedIn = (userId: string, storage: Storage | null = br
   if (marker?.userId !== userId || marker.logoutPending) writeAccountMarker({ userId }, storage);
 };
 
+interface ISendLogoutOptions {
+  /** Запрос вышедшей учётки перед выходом (отвязка push), пока cookie не стёрты; его ошибка выход не останавливает. */
+  beforeLogout?: () => Promise<unknown>;
+  storage?: Storage | null;
+}
+
 /**
  * Явный выход: отметка ставится сразу (соседние вкладки выходят, F5 ведёт на форму входа), запрос выхода — в очереди
  * cookie. Подтверждение снимает «не подтверждён», только если за это время никто не вошёл.
  */
-export const sendLogout = (storage: Storage | null = browserLocalStorage()): Promise<void> => {
+export const sendLogout = ({ beforeLogout, storage = browserLocalStorage() }: ISendLogoutOptions = {}): Promise<void> => {
   writeAccountMarker({ userId: null, logoutPending: true }, storage);
   return runLogoutRequests(async () => {
+    await beforeLogout?.().catch(() => undefined);
     await apiClient.post('/auth/logout', undefined, {
       skipAuth: true,
       __sessionFree: true,
@@ -82,7 +89,7 @@ export const sendLogout = (storage: Storage | null = browserLocalStorage()): Pro
 export const isRestoreBlockedByLogout = (storage: Storage | null = browserLocalStorage()): boolean => {
   const marker = readAccountMarker(storage);
   if (!isLoggedOut(marker)) return false;
-  if (marker?.logoutPending) void sendLogout(storage);
+  if (marker?.logoutPending) void sendLogout({ storage });
   return true;
 };
 

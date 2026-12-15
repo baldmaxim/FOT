@@ -74,6 +74,50 @@ const saveSubscriptionToServer = async (sub: PushSubscription): Promise<boolean>
   }
 };
 
+const PUSH_UNBIND_TIMEOUT_MS = 5_000;
+
+const isPushSupported = (): boolean => (
+  typeof window !== 'undefined'
+  && 'serviceWorker' in navigator
+  && 'PushManager' in window
+  && 'Notification' in window
+);
+
+const getExistingSubscription = async (): Promise<PushSubscription | null> => {
+  if (!isPushSupported()) return null;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    return reg ? await reg.pushManager.getSubscription() : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Выход: уведомления ОС этого браузера больше не приходят вышедшей учётке (превью чата и др.). Сама подписка браузера
+ * остаётся — при входе её получит вошедшая учётка (rebindPushSubscription). Токен — вышедшей учётки: запрос идёт уже
+ * после смены сессии, в очереди перед запросом выхода (cookie ещё не стёрты).
+ */
+export const unbindPushSubscription = async (accessToken: string | null): Promise<void> => {
+  const sub = await getExistingSubscription();
+  if (!sub) return;
+  await apiClient.delete('/push/subscribe', {
+    body: JSON.stringify({ endpoint: sub.endpoint }),
+    skipAuth: true,
+    __sessionFree: true,
+    timeoutMs: PUSH_UNBIND_TIMEOUT_MS,
+    headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
+  });
+};
+
+/** Вход: подписку браузера получает вошедшая учётка — без запроса разрешения и только если push не отключали вручную. */
+export const rebindPushSubscription = async (): Promise<void> => {
+  if (!isPushSupported() || Notification.permission !== 'granted') return;
+  if (localStorage.getItem(OPT_OUT_KEY) === '1') return;
+  const sub = await getExistingSubscription();
+  if (sub) await saveSubscriptionToServer(sub);
+};
+
 // Создаёт подписку через готовую регистрацию SW. Не запрашивает разрешение —
 // вызывается только когда Notification.permission уже 'granted'.
 const createSubscription = async (reg: ServiceWorkerRegistration): Promise<boolean> => {

@@ -113,16 +113,19 @@ export const pushService = {
   async saveSubscription(userId: string, subscription: IPushSubscription): Promise<void> {
     const { endpoint, p256dh, auth, device_id } = subscription;
 
-    // С device_id: одна строка на (пользователь, браузер). При ротации endpoint
-    // удаляем прежнюю строку этого устройства (по device_id) и любую строку с
-    // тем же endpoint (legacy без device_id), затем вставляем актуальную — так
-    // подписки не накапливаются и push не дублируется.
+    // С device_id: одна строка на браузер. При ротации endpoint удаляем прежнюю
+    // строку этого устройства (по device_id) и любую строку с тем же endpoint
+    // (legacy без device_id), затем вставляем актуальную — так подписки не
+    // накапливаются и push не дублируется. Браузер принадлежит последней
+    // привязавшей его учётке: строки других учёток с этим устройством/endpoint
+    // тоже удаляются, иначе после смены учётки на общем компьютере превью чата
+    // прежней продолжали бы приходить в уведомления ОС.
     if (device_id) {
       await withTransaction(async (client) => {
         await client.query(
           `DELETE FROM push_subscriptions
-            WHERE user_id = $1::uuid AND (device_id = $2 OR endpoint = $3)`,
-          [userId, device_id, endpoint],
+            WHERE device_id = $1 OR endpoint = $2`,
+          [device_id, endpoint],
         );
         await client.query(
           `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, device_id)
@@ -133,7 +136,12 @@ export const pushService = {
       return;
     }
 
-    // Клиент старой версии без device_id — прежнее поведение: upsert по endpoint.
+    // Клиент старой версии без device_id — прежнее поведение: upsert по endpoint;
+    // endpoint у других учёток снимается (браузер — последней привязавшей).
+    await execute(
+      'DELETE FROM push_subscriptions WHERE endpoint = $1 AND user_id <> $2::uuid',
+      [endpoint, userId],
+    );
     await execute(
       `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
        VALUES ($1::uuid, $2, $3, $4)
