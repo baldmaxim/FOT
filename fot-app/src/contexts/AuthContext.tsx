@@ -17,13 +17,8 @@ import { useRealtimeQueryInvalidation } from '../hooks/useRealtimeQueryInvalidat
 import type { RoleLabel } from '../services/rolesService';
 import { profileCanEditPage, profileCanViewPage } from '../utils/pageAccess';
 import { browserSessionStorage, clearSessionStates } from '../utils/sessionState';
-import {
-  createAccountClient,
-  endApiSession,
-  runLogin,
-  runLogoutRequests,
-  switchAccountClient,
-} from '../utils/accountSession';
+import { createAccountClient, endApiSession, runLogin, switchAccountClient } from '../utils/accountSession';
+import { isRestoreBlockedByLogout, markAccountSignedIn, sendLogout, subscribeAccountMarker } from '../utils/accountTabSync';
 import type { User, UserProfile, AuthState, LoginCredentials, RegisterData } from '../types';
 import type { AuthContextType, AuthResponse, RegisterResponse } from './authContextTypes';
 
@@ -36,9 +31,6 @@ const dropPresenceQueries = (queryClient: QueryClient): void => {
     queryClient.removeQueries({ queryKey });
   }
 };
-
-/** Выход ждёт сеть не дольше: вход следующей учётки стоит за ним в очереди cookie. */
-const LOGOUT_TIMEOUT_MS = 5_000;
 
 const initialState: AuthState = {
   user: null,
@@ -91,6 +83,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Пока шла проверка, учётка могла смениться (вход, выход) — тогда ответ проверки не применяется.
       const generation = getSessionGeneration();
       const twoFactorVerified = sessionStorage.getItem('2fa_verified') === 'true';
+      // Явный выход в этом браузере (и если запрос выхода не дошёл): учётку по cookie не восстанавливаем.
+      if (isRestoreBlockedByLogout()) {
+        setSessionToken(null);
+        setToken(null);
+        setState({ ...initialState, loading: false });
+        return;
+      }
 
       try {
         const response = await apiClient.get<{ user: User; profile: UserProfile; access_token?: string }>('/auth/me');
@@ -102,6 +101,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setToken(response.access_token);
         }
         setSessionUserId(user.id);
+        markAccountSignedIn(user.id);
 
         setState({
           user,
@@ -136,6 +136,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setSessionToken(response.access_token);
     setToken(response.access_token);
     setSessionUserId(response.user.id);
+    markAccountSignedIn(response.user.id);
 
     if (response.requires_2fa) {
       setState({
@@ -189,11 +190,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Выход без вошедшей учётки (после регистрации) кэш не сбрасывает — тост страницы остаётся.
     const hadAccount = getSessionToken() !== null || stateRef.current.user !== null;
     endApiSession();
-    void runLogoutRequests(() => apiClient.post('/auth/logout', undefined, {
-      skipAuth: true,
-      __sessionFree: true,
-      timeoutMs: LOGOUT_TIMEOUT_MS,
-    }));
+    void sendLogout();
     setSessionToken(null);
     setToken(null);
     sessionStorage.removeItem('2fa_verified');
@@ -230,6 +227,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Продление по общей cookie вернуло другую учётку (вошла в соседней вкладке) — эта вкладка выходит.
   useEffect(() => subscribeAccountMismatch(() => signOutLocally(null)), [signOutLocally]);
+  // Вход другой учётки или выход в соседней вкладке — эта вкладка выходит; та же учётка работает дальше.
+  useEffect(() => subscribeAccountMarker((marker) => {
+    const ownUserId = stateRef.current.user?.id;
+    if (ownUserId && marker && marker.userId !== ownUserId) signOutLocally(null);
+  }), [signOutLocally]);
 
   // Сотрудника уволили во время работы: бэкенд начинает отдавать 403
   // EMPLOYEE_DISMISSED на каждый запрос. Без сброса состояния человек остался бы
