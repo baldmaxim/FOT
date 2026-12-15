@@ -284,7 +284,10 @@ export const PaidPayslip: FC<IPaidPayslipProps> = ({
               </tfoot>
             </table>
           </div>
-          {info?.remainder_block && <p className={styles.kindNote}>{remainderBlockNote(info.remainder_block)}</p>}
+          {/* Блок держит только положительный остаток: 0,00 и минус 1С получает (как пометка в «Расчётах»). */}
+          {info?.remainder_block && remainder !== null && remainder > 0 && (
+            <p className={styles.kindNote}>{remainderBlockNote(info.remainder_block)}</p>
+          )}
         </section>
       )}
 
