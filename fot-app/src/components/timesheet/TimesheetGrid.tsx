@@ -25,6 +25,7 @@ import { selectVisibleHours, selectVisibleObjectHours, formatHoursLabel } from '
 import { getDayStatus, STATUS_TO_GRID_CLASS, STATUS_LABEL_RU } from '../../utils/dayStatus';
 import { getSalaryLetterHours, salaryColumnTitle, type ISalaryLetterHours } from '../../utils/timesheetSalary';
 import { paidDayHours } from '../../utils/timesheetPaidHours';
+import { TIMESHEET_STATUS_CELL_TEXT } from '../../utils/timesheetStatusCode';
 import { buildSalaryObjectsOverlay, salaryCalcCellText, type ISalaryObjectsOverlay } from '../../utils/timesheetSalaryOverlay';
 import { useAuth } from '../../contexts/AuthContext';
 import {
@@ -292,19 +293,7 @@ const resolveSectionLabel = (
   return null;
 };
 
-const STATUS_CELL_TEXT: Record<TimesheetStatus, string> = {
-  work: '',
-  sick: 'Б',
-  vacation: 'От',
-  absent: 'Н',
-  dayoff: 'В',
-  remote: 'УУ',
-  unpaid: 'С',
-  educational_leave: 'У',
-  sick_worked: 'РБ',
-  study_day: 'УД',
-  manual: '',
-};
+const STATUS_CELL_TEXT = TIMESHEET_STATUS_CELL_TEXT;
 
 const getDayCellClass = (
   entry: TimesheetEntry | null,

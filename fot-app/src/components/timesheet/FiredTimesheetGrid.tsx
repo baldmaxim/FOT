@@ -5,6 +5,8 @@ import type { IDismissalDay, IDismissalRow } from '../../services/timesheetDismi
 import { employeeTimesheetPath } from '../../utils/payrollViews';
 import { formatMskDateTime } from '../../utils/payroll1cReconcile';
 import { dismissalDayStatusLabel } from '../../utils/dismissalDayStatus';
+import { TIMESHEET_STATUS_CELL_TEXT } from '../../utils/timesheetStatusCode';
+import type { TimesheetStatus } from '../../types';
 import styles from './TimesheetFiredTab.module.css';
 
 interface IFiredTimesheetGridProps {
@@ -32,17 +34,6 @@ const DAY_CLASS: Record<string, string> = {
   study_day: 'ts-day--educational',
 };
 
-/** Короткая отметка неявки вместо часов. */
-const DAY_CODE: Record<string, string> = {
-  absent: 'Н',
-  sick: 'Б',
-  vacation: 'ОТ',
-  unpaid: 'ДО',
-  remote: 'УД',
-  educational_leave: 'У',
-  study_day: 'У',
-};
-
 const formatHours = (hours: number): string => {
   const rounded = Math.round(hours * 10) / 10;
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1).replace('.', ',');
@@ -51,8 +42,8 @@ const formatHours = (hours: number): string => {
 const formatDayMonth = (iso: string): string => `${iso.slice(8, 10)}.${iso.slice(5, 7)}`;
 
 const dayCellText = (day: IDismissalDay): string => {
-  const code = DAY_CODE[day.status];
-  if (code && !(day.status === 'remote' && day.hours > 0)) return code;
+  const code = TIMESHEET_STATUS_CELL_TEXT[day.status as TimesheetStatus];
+  if (code) return code;
   return day.hours > 0 ? formatHours(day.hours) : '—';
 };
 
@@ -118,7 +109,7 @@ export const FiredTimesheetGrid: FC<IFiredTimesheetGridProps> = memo(({
           <tr>
             <th className={`${styles.stickyCol} ${styles.headCell}`} scope="col">Сотрудник</th>
             <th className={`${styles.statusHead} ${styles.headCell}`} scope="col">1С</th>
-            <th className={`${styles.totalHead} ${styles.headCell}`} scope="col">Итого</th>
+            <th className={`${styles.totalHead} ${styles.headCell}`} scope="col" title="Фактические часы">Итого</th>
             {dates.map(date => (
               <th key={date} className={`${styles.dayHead} ${styles.headCell}`} scope="col">{Number(date.slice(8, 10))}</th>
             ))}
@@ -165,7 +156,7 @@ export const FiredTimesheetGrid: FC<IFiredTimesheetGridProps> = memo(({
                     {row.unit && <History size={14} className={styles.historyIcon} aria-hidden />}
                   </button>
                 </td>
-                <td className={styles.total}>{row.total_hours != null ? formatHours(row.total_hours) : '—'}</td>
+                <td className={styles.total} title="Фактические часы">{row.total_hours != null ? formatHours(row.total_hours) : '—'}</td>
                 {dates.map(date => {
                   const day = row.days[date];
                   const after = date > lastDay;
