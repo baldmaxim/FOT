@@ -10,6 +10,10 @@ import { employeeCache } from '../services/employee-cache.service.js';
 import { parseFIO } from '../utils/fio.utils.js';
 import { employeeChangesService } from '../services/employee-changes.service.js';
 import {
+  alignContractorTransferToHireDate,
+  HIRE_DATE_TRANSFER_SOURCE,
+} from '../services/contractor-hire-transfer.service.js';
+import {
   ensureSigurPosition,
   syncLinkedEmployeeFromSigur,
 } from '../services/sigur-linked-employees.service.js';
@@ -992,6 +996,33 @@ export const employeesController = {
           await syncLinkedEmployeeFromSigur(employeeId, undefined, { clearDepartmentLock: false });
         }
 
+        // Перенос из подрядчиков в штат синк датирует днём, когда заметил; дата приёма, поставленная
+        // после, сдвигает этот перевод на себя (contractor-hire-transfer.service.ts). Дату приёма не блокирует.
+        const transferShift = validated.hire_date !== undefined
+          ? await alignContractorTransferToHireDate(employeeId, validated.hire_date, req.user.id)
+          : null;
+        if (transferShift?.status === 'moved') {
+          await auditService.logFromRequest(req, req.user.id, 'UPDATE_TRANSFER', {
+            entityType: 'employee',
+            entityId: id,
+            details: {
+              source: HIRE_DATE_TRANSFER_SOURCE,
+              employee_id: employeeId,
+              employee_full_name: existing.full_name ?? null,
+              assignment_new_id: transferShift.assignmentNewId,
+              assignment_old_id: transferShift.assignmentOldId,
+              previous_effective_from: transferShift.previousEffectiveFrom,
+              new_effective_from: transferShift.effectiveFrom,
+              to_department_id: transferShift.toDepartmentId,
+              from_department_id: transferShift.fromDepartmentId,
+            },
+          });
+        } else if (transferShift && transferShift.status !== 'skipped') {
+          console.warn('[updateEmployee] перевод «подрядчик → штат» не сдвинут на дату приёма', {
+            employeeId, hireDate: validated.hire_date, ...transferShift,
+          });
+        }
+
         employeeCache.invalidate(id);
         const refreshed = await queryOne<EmployeeEncrypted>(
           `SELECT ${EMPLOYEE_FULL_COLUMNS} FROM employees WHERE id = $1`,
@@ -1006,7 +1037,11 @@ export const employeesController = {
         await auditService.logFromRequest(req, req.user.id, 'UPDATE_EMPLOYEE', {
           entityType: 'employee',
           entityId: id,
-          details: { updated_fields: providedKeys, source: 'sigur' },
+          details: {
+            updated_fields: providedKeys,
+            source: 'sigur',
+            ...(transferShift ? { transfer_shift: transferShift.status === 'skipped' ? `skipped:${transferShift.reason}` : transferShift.status } : {}),
+          },
         });
 
         const structureCache = await loadStructureCache();

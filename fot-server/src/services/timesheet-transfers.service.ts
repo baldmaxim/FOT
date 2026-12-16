@@ -1,3 +1,4 @@
+import type { PoolClient } from 'pg';
 import { query, queryOne, withTransaction } from '../config/postgres.js';
 import { formatDateShift } from './timesheet-department-assignments.service.js';
 import {
@@ -275,6 +276,80 @@ async function ensureDepartmentExists(deptId: string): Promise<void> {
   if (!row) throw new Error('Отдел не найден');
 }
 
+export interface ITransferUpdateTxChanges {
+  /** Новая дата перевода: новое назначение начинается с неё, старое закрывается накануне. */
+  effectiveFrom?: string;
+  fromDepartmentId?: string;
+  toDepartmentId?: string;
+}
+
+/**
+ * Запись правки перевода на открытом клиенте транзакции — без проверок: их делает вызывающий
+ * (updateTransfer, сдвиг перевода «подрядчик → штат» на дату приёма). Поля, которых нет в changes,
+ * не меняются.
+ */
+export async function applyTransferUpdateTx(
+  client: PoolClient,
+  pair: { oldId: string; newId: string; employeeId: number },
+  changes: ITransferUpdateTxChanges,
+  userId: string | null,
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+
+  const oldUpdates: string[] = ['updated_at = $1'];
+  const oldParams: unknown[] = [nowIso];
+  if (changes.effectiveFrom !== undefined) {
+    oldParams.push(formatDateShift(changes.effectiveFrom, -1));
+    oldUpdates.push(`effective_to = $${oldParams.length}`);
+  }
+  if (changes.fromDepartmentId !== undefined) {
+    oldParams.push(changes.fromDepartmentId);
+    oldUpdates.push(`org_department_id = $${oldParams.length}`);
+  }
+  if (oldUpdates.length > 1) {
+    oldParams.push(pair.oldId);
+    await client.query(
+      `UPDATE employee_assignments
+         SET ${oldUpdates.join(', ')}
+         WHERE id = $${oldParams.length}`,
+      oldParams,
+    );
+  }
+
+  const newUpdates: string[] = ['updated_at = $1'];
+  const newParams: unknown[] = [nowIso];
+  if (changes.effectiveFrom !== undefined) {
+    newParams.push(changes.effectiveFrom);
+    newUpdates.push(`effective_from = $${newParams.length}`);
+  }
+  if (changes.toDepartmentId !== undefined) {
+    newParams.push(changes.toDepartmentId);
+    newUpdates.push(`org_department_id = $${newParams.length}`);
+  }
+  if (newUpdates.length > 1) {
+    newParams.push(pair.newId);
+    await client.query(
+      `UPDATE employee_assignments
+         SET ${newUpdates.join(', ')}
+         WHERE id = $${newParams.length}`,
+      newParams,
+    );
+  }
+
+  if (changes.toDepartmentId !== undefined) {
+    await client.query(
+      `UPDATE employees
+         SET org_department_id = $1, updated_at = $2
+         WHERE id = $3`,
+      [changes.toDepartmentId, nowIso, pair.employeeId],
+    );
+  }
+
+  // Перевод «отдел → бригада» закрывает оклад (миграция 384): правка перевода возвращает закрытое прежним и
+  // применяет правило по новой дате и отделам.
+  await reapplyBrigadeTransferTx(client, pair.newId, userId);
+}
+
 /**
  * Унифицированное обновление перевода: дата перевода и/или отдел назначения и/или исходный отдел.
  * Хотя бы одно поле должно отличаться от текущего значения.
@@ -350,61 +425,17 @@ export async function updateTransfer(
     }
   }
 
-  const nowIso = new Date().toISOString();
-
   await withTransaction(async (client) => {
-    const oldUpdates: string[] = ['updated_at = $1'];
-    const oldParams: unknown[] = [nowIso];
-    if (dateChanged) {
-      oldParams.push(previousDay);
-      oldUpdates.push(`effective_to = $${oldParams.length}`);
-    }
-    if (fromDeptChanged) {
-      oldParams.push(nextFromDept);
-      oldUpdates.push(`org_department_id = $${oldParams.length}`);
-    }
-    if (oldUpdates.length > 1) {
-      oldParams.push(oldA.id);
-      await client.query(
-        `UPDATE employee_assignments
-           SET ${oldUpdates.join(', ')}
-           WHERE id = $${oldParams.length}`,
-        oldParams,
-      );
-    }
-
-    const newUpdates: string[] = ['updated_at = $1'];
-    const newParams: unknown[] = [nowIso];
-    if (dateChanged) {
-      newParams.push(nextDate);
-      newUpdates.push(`effective_from = $${newParams.length}`);
-    }
-    if (toDeptChanged) {
-      newParams.push(nextToDept);
-      newUpdates.push(`org_department_id = $${newParams.length}`);
-    }
-    if (newUpdates.length > 1) {
-      newParams.push(newA.id);
-      await client.query(
-        `UPDATE employee_assignments
-           SET ${newUpdates.join(', ')}
-           WHERE id = $${newParams.length}`,
-        newParams,
-      );
-    }
-
-    if (toDeptChanged) {
-      await client.query(
-        `UPDATE employees
-           SET org_department_id = $1, updated_at = $2
-           WHERE id = $3`,
-        [nextToDept, nowIso, newA.employee_id],
-      );
-    }
-
-    // Перевод «отдел → бригада» закрывает оклад (миграция 384): правка перевода возвращает закрытое прежним и
-    // применяет правило по новой дате и отделам.
-    await reapplyBrigadeTransferTx(client, newA.id, userId);
+    await applyTransferUpdateTx(
+      client,
+      { oldId: oldA.id, newId: newA.id, employeeId: newA.employee_id },
+      {
+        effectiveFrom: dateChanged ? nextDate : undefined,
+        fromDepartmentId: fromDeptChanged ? nextFromDept : undefined,
+        toDepartmentId: toDeptChanged ? nextToDept : undefined,
+      },
+      userId,
+    );
   });
 
   return {
