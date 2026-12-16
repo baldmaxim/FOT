@@ -23,6 +23,8 @@ export interface DataApiKey {
   allow_payroll_deductions_import?: boolean;
   /** Чтение «Остатка к выплате» (GET /payroll/remainder) — 1С по нему платит премии; нет у старого бэкенда. */
   allow_payroll_remainder_read?: boolean;
+  /** Табели уволенных по кнопке «Отправить в 1С» (GET /dismissal-timesheets, миграция 415); нет у старого бэкенда. */
+  allow_dismissal_timesheets?: boolean;
   /** Учётки портала для auth (GET /portal-accounts, миграция 410); нет у старого бэкенда. */
   allow_portal_accounts_read?: boolean;
   /** Проверка пароля для единого входа (POST /portal-accounts/verify-password, миграция 412); нет у старого бэкенда. */
@@ -83,6 +85,7 @@ export interface UpdateKeyInput {
   allow_payroll_fss_import?: boolean;
   allow_payroll_deductions_import?: boolean;
   allow_payroll_remainder_read?: boolean;
+  allow_dismissal_timesheets?: boolean;
   name?: string;
   description?: string | null;
   rate_limit_per_minute?: number;

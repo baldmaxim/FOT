@@ -47,6 +47,8 @@ const updateKeySchema = z.object({
   allow_payroll_fss_import: z.boolean().optional(),
   allow_payroll_deductions_import: z.boolean().optional(),
   allow_payroll_remainder_read: z.boolean().optional(),
+  // Табели уволенных (миграция 415) — только правкой ключа: включают после прогона в тестовой базе 1С.
+  allow_dismissal_timesheets: z.boolean().optional(),
   allow_portal_accounts_read: z.boolean().optional(),
   allow_portal_password_verify: z.boolean().optional(),
   allowed_ips: allowedIpsSchema,

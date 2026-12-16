@@ -300,6 +300,8 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
   const [allowDeductions, setAllowDeductions] = useState(apiKey.allow_payroll_deductions_import === true);
   // Чтение «Остатка к выплате» (миграция 390): 1С по нему платит премии — включают после сверки с 1С.
   const [allowRemainder, setAllowRemainder] = useState(apiKey.allow_payroll_remainder_read === true);
+  // Табели уволенных (миграция 415): включают после сквозного прогона в тестовой базе 1С.
+  const [allowDismissalTimesheets, setAllowDismissalTimesheets] = useState(apiKey.allow_dismissal_timesheets === true);
   // Права на учётки портала (410, 412) и разрешённые IP: ключ с правами меняется только с кодом 2FA.
   const keyHasPortal = apiKey.allow_portal_accounts_read === true;
   const keyHasPasswordVerify = apiKey.allow_portal_password_verify === true;
@@ -413,6 +415,9 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
       }
       if (allowRemainder !== (apiKey.allow_payroll_remainder_read === true)) {
         await dataApiService.updateKey(apiKey.id, { allow_payroll_remainder_read: allowRemainder, ...withCode });
+      }
+      if (allowDismissalTimesheets !== (apiKey.allow_dismissal_timesheets === true)) {
+        await dataApiService.updateKey(apiKey.id, { allow_dismissal_timesheets: allowDismissalTimesheets, ...withCode });
       }
     },
     onSuccess: () => {
@@ -599,6 +604,21 @@ const AccessEditorModal: FC<IAccessEditorProps> = ({ apiKey, onClose }) => {
                       Разрешить чтение «Остатка к выплате» (GET /payroll/remainder)
                       <div className={styles.muted}>
                         По нему 1С платит премии. Включать после сверки остатка с 1С.
+                      </div>
+                    </span>
+                  </label>
+                  <label className={styles.permissionRow}>
+                    <input
+                      type="checkbox"
+                      checked={allowDismissalTimesheets}
+                      onChange={e => setAllowDismissalTimesheets(e.target.checked)}
+                      className={styles.permissionCheck}
+                    />
+                    <span>
+                      Разрешить табели уволенных (GET /dismissal-timesheets)
+                      <div className={styles.muted}>
+                        «Табель» → «Уволенные» → «Отправить в 1С». Пока ни у одного ключа права нет, кнопка неактивна.
+                        Включать после прогона в тестовой базе 1С.
                       </div>
                     </span>
                   </label>
@@ -903,6 +923,7 @@ export const DataApiPage: FC = () => {
                       {key.allow_payroll_fss_import && <span className={styles.tag}>ФСС</span>}
                       {key.allow_payroll_deductions_import && <span className={styles.tag}>Удержания</span>}
                       {key.allow_payroll_remainder_read && <span className={styles.tag}>Остаток</span>}
+                      {key.allow_dismissal_timesheets && <span className={styles.tag}>Табели уволенных</span>}
                       {key.allow_portal_accounts_read && <span className={styles.tag}>Учётки</span>}
                       {key.allow_portal_password_verify && <span className={styles.tag}>Пароль</span>}
                       {(key.allowed_ips?.length ?? 0) > 0 && (

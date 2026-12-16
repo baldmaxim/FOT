@@ -10,6 +10,7 @@ import { TimesheetTransfersTab } from '../../components/timesheet/TimesheetTrans
 import { TimesheetExcludeEmployeeModal } from '../../components/timesheet/TimesheetExcludeEmployeeModal';
 import { TimesheetEmployeePicker } from '../../components/timesheet/TimesheetEmployeePicker';
 import { TimesheetPayrollBackButton } from '../../components/timesheet/TimesheetPayrollBackButton';
+import { TimesheetFiredTab } from '../../components/timesheet/TimesheetFiredTab';
 import { usePayrollTimesheetBack } from '../../hooks/usePayrollTimesheetBack';
 import { buildEmployeeModeGridData } from './timesheetEmployeeMode.helpers';
 import { timesheetService } from '../../services/timesheetService';
@@ -235,10 +236,14 @@ export const TimesheetPage: FC = () => {
   // «По сотруднику» доступен всем, кто видит табель: состав поиска и данные уже
   // ограничены скоупом роли на сервере.
   const canUseEmployeeMode = canViewManagedTimesheet;
+  // «Уволенные» — табели уволенных в месяце и отправка в 1С по API; видят те, кому открыты «Табели HR».
+  const canUseFiredMode = canViewPage('/timesheet-hr');
+  const isFiredMode = canUseFiredMode && queryMode === 'fired';
   const timesheetMode: 'department' | 'assigned' | 'employee' =
     (canUseEmployeeMode && queryMode === 'employee')
       ? 'employee'
-      : (canUseAssignedMode && (queryMode === 'assigned' || (isTimekeeperRole && queryMode !== 'department')))
+      : (canUseAssignedMode && !isFiredMode
+        && (queryMode === 'assigned' || (isTimekeeperRole && queryMode !== 'department')))
         ? 'assigned'
         : 'department';
   const isEmployeeMode = timesheetMode === 'employee';
@@ -473,9 +478,12 @@ export const TimesheetPage: FC = () => {
   const activeRange = useMemo(() => getHalfRange(year, month, selectedHalf), [year, month, selectedHalf]);
   const rangeStart = activeRange.startDate;
   const rangeEnd = activeRange.endDate;
-  const activeGridDeptId = timesheetMode === 'assigned'
-    ? assignedExpandedDeptId
-    : (effectiveSelectedDeptId || (isDirectReportsOnly && !selectedDeptId ? DIRECT_REPORTS_DEPT : null));
+  // В «Уволенных» сетка отдела не нужна — её запросы не идут.
+  const activeGridDeptId = isFiredMode
+    ? null
+    : timesheetMode === 'assigned'
+      ? assignedExpandedDeptId
+      : (effectiveSelectedDeptId || (isDirectReportsOnly && !selectedDeptId ? DIRECT_REPORTS_DEPT : null));
   const isDirectReportsMarker = activeGridDeptId === DIRECT_REPORTS_DEPT;
   // «Мои сотрудники» только из «Просмотра табеля» (миграция 309): своих людей нет — подавать
   // и выгружать нечего (подача вернула бы 403, экспорт — 422), панель согласования и
@@ -2099,7 +2107,7 @@ export const TimesheetPage: FC = () => {
     handleViewModeChange(viewMode === 'corrections' ? prevGridViewRef.current : 'corrections');
   }, [viewMode, handleViewModeChange]);
 
-  const handleTimesheetModeChange = useCallback((nextMode: 'department' | 'assigned' | 'employee') => {
+  const handleTimesheetModeChange = useCallback((nextMode: 'department' | 'assigned' | 'employee' | 'fired') => {
     clearBulkState();
     closeTeamManagement();
     setPanelOpen(false);
@@ -2108,7 +2116,14 @@ export const TimesheetPage: FC = () => {
     setAssigneeSearch('');
     setSearchParams(current => {
       const next = new URLSearchParams(current);
-      if (nextMode === 'employee') {
+      if (nextMode === 'fired') {
+        // Месяц — общий переключатель; отдел, участок, сотрудник, вид и половина здесь не нужны.
+        next.set('mode', 'fired');
+        next.delete('assignee');
+        next.delete('dept');
+        next.delete('emp');
+        next.delete('view');
+      } else if (nextMode === 'employee') {
         next.set('mode', 'employee');
         next.delete('assignee');
         next.delete('dept');
@@ -2394,12 +2409,24 @@ export const TimesheetPage: FC = () => {
   // Отметка «Проверено» актуальна только для бригад (табель начальника участка).
   const isBrigadeScope = supervisorData?.kind === 'brigade';
 
+  // На 360–430 px ряд режимов листается внутри себя — активный режим («Уволенные» последний) докручиваем в вид.
+  const modeSwitchRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const section = modeSwitchRef.current;
+    const active = section?.querySelector<HTMLElement>('.ts-mode-chip--active');
+    if (!section || !active || section.scrollWidth <= section.clientWidth) return;
+    const overflowRight = active.getBoundingClientRect().right - section.getBoundingClientRect().right;
+    const overflowLeft = active.getBoundingClientRect().left - section.getBoundingClientRect().left;
+    if (overflowRight > 0) section.scrollLeft += overflowRight;
+    else if (overflowLeft < 0) section.scrollLeft += overflowLeft;
+  }, [timesheetMode, isFiredMode, isMobile]);
+
   // Ряд режимов показываем и ролям без «По участкам»: им доступен «По сотруднику».
-  const modeControl = (canUseAssignedMode || canUseEmployeeMode) ? (
-    <section className="ts-mode-switch">
+  const modeControl = (canUseAssignedMode || canUseEmployeeMode || canUseFiredMode) ? (
+    <section className="ts-mode-switch" ref={modeSwitchRef}>
       <button
         type="button"
-        className={`ts-mode-chip ${timesheetMode === 'department' ? 'ts-mode-chip--active' : ''}`}
+        className={`ts-mode-chip ${timesheetMode === 'department' && !isFiredMode ? 'ts-mode-chip--active' : ''}`}
         onClick={() => handleTimesheetModeChange('department')}
       >
         По отделу
@@ -2407,7 +2434,7 @@ export const TimesheetPage: FC = () => {
       {canUseAssignedMode && (
         <button
           type="button"
-          className={`ts-mode-chip ${timesheetMode === 'assigned' ? 'ts-mode-chip--active' : ''}`}
+          className={`ts-mode-chip ${timesheetMode === 'assigned' && !isFiredMode ? 'ts-mode-chip--active' : ''}`}
           onClick={() => handleTimesheetModeChange('assigned')}
         >
           По участкам
@@ -2420,6 +2447,15 @@ export const TimesheetPage: FC = () => {
           onClick={() => handleTimesheetModeChange('employee')}
         >
           По сотруднику
+        </button>
+      )}
+      {canUseFiredMode && (
+        <button
+          type="button"
+          className={`ts-mode-chip ${isFiredMode ? 'ts-mode-chip--active' : ''}`}
+          onClick={() => handleTimesheetModeChange('fired')}
+        >
+          Уволенные
         </button>
       )}
     </section>
@@ -2743,6 +2779,36 @@ export const TimesheetPage: FC = () => {
   const modalWorkDate = `${year}-${String(month).padStart(2, '0')}-${String(modalDay).padStart(2, '0')}`;
   // «Просмотр табеля» (миграция 309): окно дня только на чтение — без правки и без файлов.
   const modalViewOnly = modalEmployee?.view_only === true;
+
+  // «Уволенные»: своя шапка (режимы + месяц) и вкладка; половины, виды и зарплатные чипы не показываем.
+  if (isFiredMode) {
+    return (
+      <div className="ts-page">
+        <div className="ts-page-header">
+          {isMobile ? (
+            <section className="ts-top-panel ts-top-panel--mobile">
+              <div className="ts-mobile-header-row">
+                <h1 className="ts-title">Табель</h1>
+              </div>
+              <div className="ts-mobile-header-row ts-mobile-header-row--controls">
+                {monthNavigation}
+              </div>
+              {modeControl}
+            </section>
+          ) : (
+            <section className="ts-top-panel">
+              <div className="ts-header-grid">
+                <div className="ts-header-cell ts-header-cell--left">{modeControl}</div>
+                <div className="ts-header-cell ts-header-cell--center">{monthNavigation}</div>
+                <div className="ts-header-cell ts-header-cell--right" />
+              </div>
+            </section>
+          )}
+        </div>
+        <TimesheetFiredTab key={monthStr} month={monthStr} />
+      </div>
+    );
+  }
 
   return (
     <div className="ts-page">

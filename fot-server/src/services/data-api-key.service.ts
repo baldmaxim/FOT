@@ -26,6 +26,8 @@ export interface DataApiKeyRow {
   allow_payroll_fss_import: boolean;
   /** Приём удержаний из 1С: займ, исп. документ, третье лицо, банк. издержки (POST /payroll/deductions, миграция 413). */
   allow_payroll_deductions_import: boolean;
+  /** Табели уволенных (GET /dismissal-timesheets, миграция 415): по умолчанию выключено, включают после прогона в тестовой базе 1С. */
+  allow_dismissal_timesheets: boolean;
   /** Чтение «Остатка к выплате» (GET /payroll/remainder, миграция 390) — 1С по нему платит премии. */
   allow_payroll_remainder_read: boolean;
   /** Чтение учёток портала для auth (GET /portal-accounts, миграция 410) — только вместе с allowed_ips. */
@@ -109,6 +111,7 @@ const DISMISSAL_IMPORT_COL =
   + "COALESCE((to_jsonb(data_api_keys) ->> 'allow_payroll_fss_import')::boolean, false) AS allow_payroll_fss_import, "
   + "COALESCE((to_jsonb(data_api_keys) ->> 'allow_payroll_deductions_import')::boolean, false) AS allow_payroll_deductions_import, "
   + "COALESCE((to_jsonb(data_api_keys) ->> 'allow_payroll_remainder_read')::boolean, false) AS allow_payroll_remainder_read, "
+  + "COALESCE((to_jsonb(data_api_keys) ->> 'allow_dismissal_timesheets')::boolean, false) AS allow_dismissal_timesheets, "
   + PORTAL_COLS;
 
 const KEY_PUBLIC_COLS =
@@ -209,7 +212,7 @@ export const dataApiKeyService = {
     | { ok: true; key: {
       id: string; name: string; rate_limit_per_minute: number; allow_timesheet_ack: boolean; allow_payroll_dismissal_import: boolean;
       allow_payroll_payouts_import: boolean; allow_payroll_fss_import: boolean; allow_payroll_deductions_import: boolean;
-      allow_payroll_remainder_read: boolean;
+      allow_payroll_remainder_read: boolean; allow_dismissal_timesheets: boolean;
       allow_portal_accounts_read: boolean; allow_portal_password_verify: boolean; allowed_ips: string[] | null;
     } }
     | { ok: false; detail: string }
@@ -221,7 +224,7 @@ export const dataApiKeyService = {
       id: string; name: string; key_hash: string;
       rate_limit_per_minute: number; allow_timesheet_ack: boolean; allow_payroll_dismissal_import?: boolean;
       allow_payroll_payouts_import?: boolean; allow_payroll_fss_import?: boolean; allow_payroll_deductions_import?: boolean;
-      allow_payroll_remainder_read?: boolean;
+      allow_payroll_remainder_read?: boolean; allow_dismissal_timesheets?: boolean;
       allow_portal_accounts_read?: boolean; allow_portal_password_verify?: boolean; allowed_ips?: string[] | null;
       expires_at: string | null; revoked_at: string | null;
     } | null;
@@ -264,6 +267,7 @@ export const dataApiKeyService = {
         allow_payroll_fss_import: row.allow_payroll_fss_import === true,
         allow_payroll_deductions_import: row.allow_payroll_deductions_import === true,
         allow_payroll_remainder_read: row.allow_payroll_remainder_read === true,
+        allow_dismissal_timesheets: row.allow_dismissal_timesheets === true,
         allow_portal_accounts_read: row.allow_portal_accounts_read === true,
         allow_portal_password_verify: row.allow_portal_password_verify === true,
         allowed_ips: Array.isArray(row.allowed_ips) ? row.allowed_ips : null,
@@ -276,6 +280,7 @@ export const dataApiKeyService = {
     patch: Partial<Pick<DataApiKeyRow,
       'name' | 'description' | 'rate_limit_per_minute' | 'allow_timesheet_ack' | 'allow_payroll_dismissal_import' | 'allow_payroll_payouts_import'
       | 'allow_payroll_fss_import' | 'allow_payroll_deductions_import' | 'allow_payroll_remainder_read' | 'allow_portal_accounts_read' | 'allow_portal_password_verify'
+      | 'allow_dismissal_timesheets'
       | 'allowed_ips' | 'expires_at'>>,
     client?: PoolClient,
   ): Promise<void> {
@@ -302,6 +307,8 @@ export const dataApiKeyService = {
       setClauses.push(`allow_payroll_deductions_import = ${addParam(patch.allow_payroll_deductions_import)}`);
     if (patch.allow_payroll_remainder_read !== undefined)
       setClauses.push(`allow_payroll_remainder_read = ${addParam(patch.allow_payroll_remainder_read)}`);
+    if (patch.allow_dismissal_timesheets !== undefined)
+      setClauses.push(`allow_dismissal_timesheets = ${addParam(patch.allow_dismissal_timesheets)}`);
     if (patch.allow_portal_accounts_read !== undefined)
       setClauses.push(`allow_portal_accounts_read = ${addParam(patch.allow_portal_accounts_read)}`);
     if (patch.allow_portal_password_verify !== undefined)

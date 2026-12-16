@@ -1,9 +1,11 @@
-import { Router, type Response } from 'express';
+import { Router, type NextFunction, type Response } from 'express';
 import { query as dbQuery } from '../config/postgres.js';
 import { timesheetController } from '../controllers/timesheet.controller.js';
 import { timesheetTeamManagementController as tm } from '../controllers/timesheet-team-management.controller.js';
 import { exportTimesheetObjectsUnified } from '../controllers/timesheet-mass-export.controller.js';
 import { exportTimesheetFiredUnified, listTimesheetFired } from '../controllers/timesheet-fired-export.controller.js';
+import { getDismissal1cHistory, getDismissal1cStatus, listDismissal1c, sendDismissal1c } from '../controllers/timesheet-dismissal-1c.controller.js';
+import { canToggleTimesheetLock } from '../utils/timesheet-lock-toggle.js';
 import { timesheetSchedulePlanController } from '../controllers/timesheet-schedule-plan.controller.js';
 import { authenticate, requireAnyPageAccess, requirePageAccess, resolveTimesheetLockToggle } from '../middleware/auth.js';
 import { registerCache, invalidateCaches } from '../middleware/cacheResponse.js';
@@ -245,6 +247,24 @@ router.post(
   '/export-fired-unified',
   requirePageAccess('/timesheet-hr', 'view'),
   exportTimesheetFiredUnified
+);
+
+// Режим «Уволенные» в «Табель»: табели уволенных месяца и отправка выбранных в 1С по API (миграция 415).
+// Отправка меняет редакции подач отдела — те же права, что «Закрыть месяц»: /timesheet-hr edit + замок периода.
+router.get('/fired/dismissal-1c', requirePageAccess('/timesheet-hr', 'view'), listDismissal1c);
+router.get('/fired/dismissal-1c/status', requirePageAccess('/timesheet-hr', 'view'), getDismissal1cStatus);
+router.get('/fired/dismissal-1c/:employeeId/history', requirePageAccess('/timesheet-hr', 'view'), getDismissal1cHistory);
+router.post(
+  '/fired/dismissal-1c/send',
+  requirePageAccess('/timesheet-hr', 'edit'),
+  (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    if (canToggleTimesheetLock(req.user)) {
+      next();
+      return;
+    }
+    res.status(403).json({ success: false, error: 'Insufficient permissions' });
+  },
+  sendDismissal1c,
 );
 
 // GET /api/timesheet/objects — список объектов для выгрузки табелей

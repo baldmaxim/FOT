@@ -18,6 +18,8 @@ export interface DataApiKeyContext {
   allow_payroll_deductions_import: boolean;
   /** Разрешено ли ключу читать «Остаток к выплате» (GET /payroll/remainder) — по нему 1С платит премии. */
   allow_payroll_remainder_read: boolean;
+  /** Табели уволенных (GET /dismissal-timesheets, миграция 415). */
+  allow_dismissal_timesheets: boolean;
   /** Чтение учёток портала для auth (GET /portal-accounts, миграция 410). */
   allow_portal_accounts_read: boolean;
   /** Проверка пароля учётки для единого входа (POST /portal-accounts/verify-password, миграция 412). */

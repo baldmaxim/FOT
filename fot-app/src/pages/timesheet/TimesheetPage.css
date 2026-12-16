@@ -756,6 +756,20 @@
   flex-shrink: 0;
 }
 
+/* Четыре режима не влезают в 360–430 px — ряд листается внутри себя, страница не уезжает вбок. */
+@media (max-width: 430px) {
+  .ts-mode-switch {
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+
+  .ts-mode-switch::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 .ts-mode-chip {
   min-height: 26px;
   padding: 0 12px;

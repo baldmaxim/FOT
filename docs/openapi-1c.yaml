@@ -76,6 +76,8 @@ security:
 tags:
   - name: timesheets
     description: Закрытые согласованные табели — список, выгрузка, подтверждение.
+  - name: dismissal-timesheets
+    description: Табели уволенных — по кнопке кадров ФОТ «Отправить в 1С»; сотрудник × месяц увольнения.
   - name: legacy
     description: Ранее существовавшие методы. Расчёт на лету, без версионирования.
   - name: dismissals
@@ -1791,6 +1793,208 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/StaffMonthBuilding'
+  /dismissal-timesheets:
+    get:
+      tags: [dismissal-timesheets]
+      operationId: listDismissalTimesheets
+      summary: Табели уволенных, отправленные кадрами ФОТ
+      description: |
+        Табель уволенного — сотрудник × месяц увольнения, дни с 1-го числа по дату увольнения. Появляется, когда кадры
+        ФОТ нажимают «Отправить в 1С» («Табель» → «Уволенные»); новая `revision` — только при повторной отправке.
+        Право ключа `allow_dismissal_timesheets`. Порядок обмена — раздел «Табели уволенных» API_1C.md.
+
+        Без `needs_export=true` глубина — 3 месяца; с `needs_export=true` неподтверждённое отдаётся за любой месяц.
+        Пагинация — keyset по `dismissal_id`, как у `/timesheets`.
+      parameters:
+        - $ref: '#/components/parameters/Month'
+        - name: organization
+          in: query
+          schema:
+            type: string
+            enum: [su10, sm]
+        - name: needs_export
+          in: query
+          description: '`true` — `not_exported` + `stale`; `false` — `exported`; опущен — все.'
+          schema:
+            type: boolean
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+        - name: cursor
+          in: query
+          description: Значение `next_cursor` из предыдущего ответа.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Страница списка
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, next_cursor]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DismissalListItem'
+                  next_cursor:
+                    type: [string, 'null']
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /dismissal-timesheets/{dismissal_id}:
+    get:
+      tags: [dismissal-timesheets]
+      operationId: getDismissalTimesheet
+      summary: Тело табеля уволенного
+      description: |
+        Формат сотрудника и дней — как у `/timesheets/{approval_id}` (`TimesheetEmployee`), сотрудник один.
+        Без `revision` — последняя редакция. Первый вызов отмечает в ФОТ «1С скачала».
+      parameters:
+        - $ref: '#/components/parameters/DismissalId'
+        - name: revision
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '200':
+          description: Редакция табеля уволенного
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DismissalTimesheet'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Нет такого `dismissal_id`, или `REVISION_NOT_FOUND` — нет такой редакции
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /dismissal-timesheets/{dismissal_id}/objects:
+    get:
+      tags: [dismissal-timesheets]
+      operationId: getDismissalTimesheetObjects
+      summary: Часы по объектам той же редакции
+      description: |
+        Формат `employees` — как у `/timesheets/{approval_id}/objects`. Передавайте ту же `revision`, что у тела.
+        `timesheet_content_hash` — `content_hash` тела этой редакции.
+      parameters:
+        - $ref: '#/components/parameters/DismissalId'
+        - name: revision
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '200':
+          description: Объектная разбивка
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [dismissal_id, revision, objects_content_hash, employees]
+                properties:
+                  dismissal_id:
+                    type: integer
+                  scope:
+                    $ref: '#/components/schemas/DismissalScope'
+                  start_date:
+                    type: string
+                    format: date
+                  end_date:
+                    type: string
+                    format: date
+                  revision:
+                    type: integer
+                  timesheet_content_hash:
+                    type: string
+                  objects_content_hash:
+                    type: string
+                  version_created_at:
+                    type: string
+                  employees:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/EmployeeObjects'
+                  meta:
+                    type: object
+                    properties:
+                      employees_count:
+                        type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Нет табеля или `REVISION_NOT_FOUND`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /dismissal-timesheets/{dismissal_id}/ack:
+    post:
+      tags: [dismissal-timesheets]
+      operationId: ackDismissalTimesheet
+      summary: 1С загрузила редакцию табеля уволенного
+      description: |
+        Только после проведения документа. Подтверждается последняя редакция; повтор той же — тот же ответ
+        с исходным `acked_at` (потерянный ACK). Нужны права `allow_dismissal_timesheets` и `allow_timesheet_ack`.
+        Сотрудник с `zero_activity: true` в документ не переносится, но ACK отправляется (без `document_ref`).
+      parameters:
+        - $ref: '#/components/parameters/DismissalId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DismissalAckRequest'
+      responses:
+        '200':
+          description: Подтверждено
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DismissalAckResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: |
+            `REVISION_MISMATCH` — кадры отправили новую редакцию (`current_revision`, `current_content_hash`):
+            перечитать, заменить документ, подтвердить новую. `CONTENT_HASH_MISMATCH` — передан хэш не той редакции.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1801,6 +2005,15 @@ components:
         Токен выдаётся один раз при создании ключа; при утере создаётся новый.
 
   parameters:
+    DismissalId:
+      name: dismissal_id
+      in: path
+      required: true
+      description: Постоянный идентификатор табеля уволенного (сотрудник × месяц увольнения).
+      schema:
+        type: integer
+        minimum: 1
+
     ApprovalId:
       name: approval_id
       in: path
@@ -2362,6 +2575,225 @@ components:
           items:
             $ref: '#/components/schemas/TimesheetEmployee'
 
+    DismissalScope:
+      type: object
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [dismissal]
+        department_id:
+          type: [string, 'null']
+          format: uuid
+          description: Отдел на дату увольнения.
+        department_name:
+          type: [string, 'null']
+        manager_employee_id:
+          type: 'null'
+
+    DismissalOrganization:
+      type: [object, 'null']
+      description: Организация, в которой создавать документ.
+      properties:
+        code:
+          type: string
+          enum: [su10, sm]
+        inn:
+          type: string
+        name:
+          type: string
+
+    DismissalDependency:
+      type: object
+      description: |
+        Табель отдела, из которого ФОТ убрала дни уволенного при отправке. Документ табеля уволенного записывать,
+        когда табель отдела `approval_id` в 1С загружен с редакцией не ниже `to_revision`.
+      required: [approval_id, start_date, end_date, from_revision, to_revision]
+      properties:
+        approval_id:
+          type: integer
+        department_id:
+          type: [string, 'null']
+          format: uuid
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+        from_revision:
+          type: integer
+        to_revision:
+          type: integer
+
+    DismissalListItem:
+      type: object
+      required: [dismissal_id, month, employee, dismissal, revision, content_hash, objects_content_hash, state]
+      properties:
+        dismissal_id:
+          type: integer
+          description: Постоянный идентификатор табеля уволенного. По нему 1С находит свой документ.
+        month:
+          type: string
+          example: '2026-12'
+        organization:
+          $ref: '#/components/schemas/DismissalOrganization'
+        employee:
+          type: object
+          properties:
+            employee_id:
+              type: integer
+              description: ID_FOT.
+            tab_number:
+              type: [string, 'null']
+            full_name:
+              type: [string, 'null']
+        dismissal:
+          type: object
+          properties:
+            dismissal_date:
+              type: string
+              format: date
+            active:
+              type: boolean
+              description: '`false` — восстановлен той же датой, увольнения не было.'
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+        revision:
+          type: integer
+        content_hash:
+          type: string
+        objects_content_hash:
+          type: string
+        total_hours:
+          type: number
+        version_created_at:
+          type: string
+        depends_on:
+          type: array
+          items:
+            $ref: '#/components/schemas/DismissalDependency'
+        state:
+          $ref: '#/components/schemas/ExportState'
+        last_export:
+          $ref: '#/components/schemas/LastExport'
+
+    DismissalTimesheet:
+      type: object
+      required: [dismissal_id, month, scope, dismissal, start_date, end_date, revision, content_hash, employees]
+      properties:
+        dismissal_id:
+          type: integer
+        month:
+          type: string
+        scope:
+          $ref: '#/components/schemas/DismissalScope'
+        organization:
+          $ref: '#/components/schemas/DismissalOrganization'
+        dismissal:
+          type: object
+          properties:
+            employee_id:
+              type: integer
+            dismissal_date:
+              type: string
+              format: date
+            active:
+              type: boolean
+        department_periods:
+          type: array
+          description: Отделы сотрудника по датам месяца.
+          items:
+            type: object
+            properties:
+              department_id:
+                type: [string, 'null']
+              department_name:
+                type: [string, 'null']
+              from:
+                type: string
+                format: date
+              to:
+                type: string
+                format: date
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+        employees_count:
+          type: integer
+          enum: [1]
+        total_hours:
+          type: number
+        employees:
+          type: array
+          maxItems: 1
+          items:
+            $ref: '#/components/schemas/TimesheetEmployee'
+        revision:
+          type: integer
+        content_hash:
+          type: string
+        objects_content_hash:
+          type: string
+        version_created_at:
+          type: string
+        depends_on:
+          type: array
+          items:
+            $ref: '#/components/schemas/DismissalDependency'
+        previous_file_export:
+          type: [object, 'null']
+          description: Табель уже уходил в 1С «Единым файлом» — найти тот документ и заменить.
+          properties:
+            exported_at:
+              type: string
+            file_name:
+              type: string
+        state:
+          $ref: '#/components/schemas/ExportState'
+        latest_revision:
+          type: integer
+          description: Последняя редакция — состояние `state` относится к ней.
+
+    DismissalAckRequest:
+      type: object
+      required: [revision]
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+        content_hash:
+          type: string
+          description: Необязателен; если передан и не совпал с редакцией — `409 CONTENT_HASH_MISMATCH`.
+        document_ref:
+          type: string
+          maxLength: 200
+
+    DismissalAckResult:
+      type: object
+      properties:
+        success:
+          type: boolean
+        dismissal_id:
+          type: integer
+        revision:
+          type: integer
+        content_hash:
+          type: string
+        state:
+          $ref: '#/components/schemas/ExportState'
+        acked_at:
+          type: string
+        document_ref:
+          type: [string, 'null']
+
     AckRequest:
       type: object
       required: [revision]
@@ -2418,7 +2850,7 @@ components:
             табель отдаётся как обычно. Код оставлен в перечне для совместимости
             с уже написанными обработчиками.
           type: [string, 'null']
-          enum: [TIMESHEET_UNLOCKED, TIMESHEET_NOT_APPROVED, TIMESHEET_REBUILD_PENDING, VERSION_NOT_AVAILABLE, REVISION_MISMATCH, TIMESHEET_VERSION_INCOMPLETE, null]
+          enum: [TIMESHEET_UNLOCKED, TIMESHEET_NOT_APPROVED, TIMESHEET_REBUILD_PENDING, VERSION_NOT_AVAILABLE, REVISION_MISMATCH, TIMESHEET_VERSION_INCOMPLETE, REVISION_NOT_FOUND, CONTENT_HASH_MISMATCH, FORBIDDEN, null]
         current_revision:
           type: integer
           description: Только для `REVISION_MISMATCH` — актуальная редакция.

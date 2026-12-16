@@ -48,6 +48,9 @@ vi.mock('./timesheet-day-ownership.service.js', () => ({
 
 vi.mock('./attendance.service.js', () => ({ hasRealActivity: () => true }));
 
+// Табелей уволенных (миграция 415) в этих сценариях нет — владения днями нет.
+vi.mock('./timesheet-dismissal-1c-ownership.service.js', () => ({ loadDismissalOwnedDays: vi.fn(async () => new Map()) }));
+
 vi.mock('./timesheet-lock.service.js', () => ({ findApprovalLocksForEmployeeDates: vi.fn(async () => new Map()) }));
 
 vi.mock('./timesheet-export-mode.service.js', () => ({
@@ -80,7 +83,7 @@ vi.mock('./timesheet-export.service.js', () => ({
   })),
 }));
 
-const { materializeVersion } = await import('./timesheet-version.service.js');
+const { buildTimesheetPayload, materializeVersion } = await import('./timesheet-version.service.js');
 const { computeObjectsContentHash } = await import('./timesheet-object-breakdown.service.js');
 
 // ─── Фейковый клиент: хранит версии и снимки объектов в памяти ────────────────
@@ -362,5 +365,17 @@ describe('materializeVersion + объектная разбивка', () => {
     expect(second.version.revision).toBe(2);
     expect(second.version.content_hash).toBe(first.version.content_hash);
     expect(store.managers.get(second.version.id)).toBeTruthy();
+  });
+});
+
+describe('табель уволенного владеет днями (миграция 415)', () => {
+  it('день, уже отправленный табелем уволенного, подача отдела не берёт — ни в днях, ни в объектах', async () => {
+    const ownership = await import('./timesheet-dismissal-1c-ownership.service.js');
+    vi.mocked(ownership.loadDismissalOwnedDays).mockResolvedValueOnce(new Map([[1, new Set(['2026-08-03'])]]));
+    const built = await buildTimesheetPayload(client, APPROVAL);
+    expect(built.payload.employees[0].days).toEqual({});
+    expect(built.payload.total_hours).toBe(0);
+    expect(built.ownsEmployeeDay(1, '2026-08-03')).toBe(false);
+    expect(built.objects.totalHours).toBe(0);
   });
 });

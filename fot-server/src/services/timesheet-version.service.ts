@@ -49,6 +49,7 @@ import {
 } from './timesheet-day-ownership.service.js';
 import type { IApprovalLockInfo } from './timesheet-department-assignments.service.js';
 import { copyPayrollBasis, writePayrollBasisForVersion } from './payroll/payroll-basis.service.js';
+import { loadDismissalOwnedDays } from './timesheet-dismissal-1c-ownership.service.js';
 
 // 'rebuild' — аварийная пересборка фоновым воркером. В штатном процессе не возникает:
 // закрытый табель правится только через «Открыть → Закрыть», и это даёт source='close'.
@@ -312,9 +313,10 @@ async function collectOwnedObjectEntries(
  * Все чтения — через тот же client: режим табелирования и адреса объектов обязаны быть
  * из того же снимка БД, что и часы.
  */
-async function buildObjectsSnapshot(
+export async function buildObjectsSnapshot(
   client: PoolClient,
-  payload: ITimesheetVersionPayload,
+  // Подача отдела — весь payload; табель уволенного (timesheet-dismissal-1c.build.ts) — период и сотрудники.
+  payload: { approval: { start_date: string; end_date: string }; employees: IVersionEmployee[] },
   objectEntries: IAttendanceObjectEntry[],
   ownsEmployeeDay: (employeeId: number, date: string) => boolean,
   resolvedModes?: Map<number, IResolvedExportMode>,
@@ -575,8 +577,12 @@ export async function buildTimesheetPayload(
       : [],
     client,
   );
+  // Дни, которые уже ушли в 1С табелем уволенного (миграция 415), подача отдела не выгружает: восстановленный
+  // в том же месяце иначе попал бы в 1С с этими днями дважды.
+  const dismissalOwned = await loadDismissalOwnedDays(client, snapshotIds, approval.start_date, approval.end_date);
   const ownsEmployeeDay = (employeeId: number, date: string): boolean =>
-    ownsDay(ownership.get(ownershipKey(approval.id, employeeId, date)));
+    ownsDay(ownership.get(ownershipKey(approval.id, employeeId, date)))
+    && !(dismissalOwned.get(employeeId)?.has(date) ?? false);
 
   /**
    * Пустой день после увольнения — тот, из-за которого 1С писала «сотрудник не оформлен

@@ -1,0 +1,456 @@
+/* Режим «Уволенные» в «Табель»: фильтры, сетка дней только для чтения, статус 1С, отправка.
+   Mobile-first: от 360 px, дальше min-width. Цвета дней — глобальные ts-day--* из TimesheetPage.css. */
+
+/* .ts-page — колонка фиксированной высоты без прокрутки: вкладка занимает остаток и листается сама,
+   сетка тянется на свободное место и прокручивается внутри. */
+.tab {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.tab > * {
+  flex-shrink: 0;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.deptSelect {
+  flex: 1 1 220px;
+  min-width: 0;
+  max-width: 360px;
+}
+
+.search {
+  flex: 1 1 220px;
+  min-width: 0;
+  max-width: 320px;
+}
+
+/* Телефон: чипы — одна строка, листается вбок; сетке остаётся место по высоте. */
+.chips {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.chips::-webkit-scrollbar {
+  display: none;
+}
+
+.chip {
+  flex-shrink: 0;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.chip:hover {
+  border-color: var(--primary);
+  color: var(--text-primary);
+}
+
+.chipActive {
+  border-color: var(--primary);
+  background: var(--accent-muted);
+  color: var(--text-primary);
+}
+
+.chipCount {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.selection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.linkButton {
+  min-height: 44px;
+  padding: 0 4px;
+  border: none;
+  background: none;
+  color: var(--primary);
+  font: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.linkButton:disabled {
+  color: var(--text-tertiary);
+  cursor: default;
+}
+
+.notice {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.state {
+  padding: 32px 12px;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.sendBar {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 12px;
+  padding: 10px 0 calc(10px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border);
+  background: var(--bg-primary);
+}
+
+.sendHint {
+  flex: 1 1 200px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.sendButton {
+  min-height: 44px;
+  font-weight: 600;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.sendButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.skipped {
+  padding: 10px 12px;
+  border: 1px solid var(--warning);
+  border-radius: var(--radius-md);
+  background: var(--warning-muted);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.skippedHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.skippedList {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+
+/* ── Сетка ─────────────────────────────────────────────────────────────── */
+
+.tab > .gridScroll {
+  flex: 1 1 auto;
+}
+
+.gridScroll {
+  min-height: 240px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  -webkit-overflow-scrolling: touch;
+}
+
+.grid {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12px;
+}
+
+.grid th,
+.grid td {
+  border-right: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.headCell {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 32px;
+  padding: 0 4px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.stickyCol {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  width: 190px;
+  min-width: 190px;
+  max-width: 190px;
+  padding: 4px 8px;
+  background: var(--surface);
+  text-align: left;
+  font-weight: 400;
+}
+
+.headCell.stickyCol {
+  z-index: 4;
+  background: var(--bg-secondary);
+}
+
+.rowSelected > .stickyCol {
+  background: var(--accent-muted);
+}
+
+.dayHead {
+  width: 32px;
+  min-width: 32px;
+  text-align: center;
+}
+
+.totalHead,
+.total {
+  min-width: 52px;
+  text-align: right;
+}
+
+.statusHead {
+  min-width: 170px;
+  text-align: left;
+}
+
+.person {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.check {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  cursor: pointer;
+}
+
+.check:disabled {
+  cursor: not-allowed;
+}
+
+.personText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.personName {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-weight: 600;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.personName:hover {
+  color: var(--primary);
+  text-decoration: underline;
+}
+
+.personMeta {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.day {
+  height: 40px;
+  padding: 0 2px;
+  font-family: 'Space Mono', 'SF Mono', monospace;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.dayAfter {
+  height: 40px;
+  background:
+    repeating-linear-gradient(135deg,
+      transparent 0, transparent 5px,
+      var(--border-subtle) 5px, var(--border-subtle) 6px),
+    var(--bg-secondary);
+}
+
+.total {
+  padding: 0 8px;
+  color: var(--text-primary);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.statusCell {
+  padding: 0;
+}
+
+.statusButton {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-height: 44px;
+  padding: 4px 8px;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.statusButton:hover {
+  background: var(--surface-hover);
+}
+
+.historyIcon {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 320px;
+  line-height: 1.3;
+  white-space: normal;
+}
+
+.status > svg {
+  flex-shrink: 0;
+}
+
+.statusDone {
+  color: var(--success);
+}
+
+.statusWaiting {
+  color: var(--primary);
+}
+
+.statusChanged {
+  color: var(--warning);
+}
+
+.statusBlocked {
+  color: var(--error);
+}
+
+.statusMuted {
+  color: var(--text-secondary);
+}
+
+@media (min-width: 390px) {
+  .stickyCol {
+    width: 210px;
+    min-width: 210px;
+    max-width: 210px;
+  }
+}
+
+@media (min-width: 768px) {
+  .chips {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+
+  .stickyCol {
+    width: 260px;
+    min-width: 260px;
+    max-width: 260px;
+  }
+
+  .dayHead {
+    width: 36px;
+    min-width: 36px;
+  }
+
+  .statusHead {
+    min-width: 240px;
+  }
+
+  .day,
+  .dayAfter {
+    height: 34px;
+    font-size: 12px;
+  }
+}
+
+@media (min-width: 1280px) {
+  .stickyCol {
+    width: 300px;
+    min-width: 300px;
+    max-width: 300px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chip {
+    transition: none;
+  }
+}

@@ -3,6 +3,7 @@ import { dataApiAuth } from '../middleware/dataApiAuth.js';
 import { dataApiRequestLog } from '../middleware/dataApiRequestLog.js';
 import { publicDataApiController } from '../controllers/public-data-api.controller.js';
 import { publicTimesheetsController } from '../controllers/public-timesheets.controller.js';
+import { publicDismissalTimesheetsController } from '../controllers/public-dismissal-timesheets.controller.js';
 import { publicStaffMonthController } from '../controllers/public-staff-month.controller.js';
 import { publicDismissalsController } from '../controllers/public-dismissals.controller.js';
 import { publicEmployeesController } from '../controllers/public-employees.controller.js';
@@ -43,6 +44,13 @@ router.get('/timesheets/:approval_id/objects', publicTimesheetsController.object
 // Руководитель отдела по каждому сотруднику той же редакции — тоже отдельным методом.
 router.get('/timesheets/:approval_id/managers', publicTimesheetsController.managers);
 router.post('/timesheets/:approval_id/ack', publicTimesheetsController.ack);
+
+// Табели уволенных (миграция 415): кадры отправляют кнопкой в режиме «Уволенные» «Табеля», 1С забирает и подтверждает.
+// Право ключа allow_dismissal_timesheets; ACK — ещё allow_timesheet_ack.
+router.get('/dismissal-timesheets', publicDismissalTimesheetsController.list);
+router.get('/dismissal-timesheets/:dismissal_id', publicDismissalTimesheetsController.detail);
+router.get('/dismissal-timesheets/:dismissal_id/objects', publicDismissalTimesheetsController.objects);
+router.post('/dismissal-timesheets/:dismissal_id/ack', publicDismissalTimesheetsController.ack);
 
 // API для ЗУП3: сотрудники месяца (объект, факт и норма часов, категория, дни), бригады и объекты месяца.
 router.get('/staff-month', publicStaffMonthController.employees);
