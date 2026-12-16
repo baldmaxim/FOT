@@ -429,6 +429,8 @@ interface IWeekendMemoPopoverProps {
   readOnly: boolean;
   /** Табель открыт «Открыть табель» — подсказка про правки вместо подачи. */
   periodUnlocked: boolean;
+  /** Служебка обязательна для подачи (флаг роли); иначе файл — по желанию (админ, кадровый админ). */
+  memoRequired: boolean;
   /** Корзина у файла (canDeleteApprovalMemo): в открытом табеле — только служебки после открытия. */
   canDeleteAttachment: (attachment: IApprovalAttachment) => boolean;
   errorText: string | null;
@@ -449,6 +451,7 @@ const WeekendMemoPopover: FC<IWeekendMemoPopoverProps> = ({
   loading,
   readOnly,
   periodUnlocked,
+  memoRequired,
   canDeleteAttachment,
   errorText,
   attachments,
@@ -508,7 +511,9 @@ const WeekendMemoPopover: FC<IWeekendMemoPopoverProps> = ({
           ? 'Файлы, приложенные к табелю и корректировкам за период.'
           : periodUnlocked
             ? 'Табель открыт для правок — можно приложить служебку.'
-            : 'В выбранном периоде есть работа в выходные/праздники. Приложите файл-подтверждение, чтобы подать табель.'}
+            : memoRequired
+              ? 'В выбранном периоде есть работа в выходные/праздники. Приложите файл-подтверждение, чтобы подать табель.'
+              : 'Можно приложить служебку или другой файл к табелю. Для подачи не обязательно.'}
       </div>
 
       {errorText && (
@@ -1086,6 +1091,7 @@ export const TimesheetApprovalBar: FC<IProps> = ({
             loading={loading}
             readOnly={!memoSectionAllowed}
             periodUnlocked={isApprovalOpenedForEdits(activeApproval)}
+            memoRequired={!!profile?.weekend_memo_required}
             canDeleteAttachment={att => canDeleteApprovalMemo(activeApproval, att)}
             errorText={memoErrorText}
             attachments={attachmentsQuery.data ?? []}
