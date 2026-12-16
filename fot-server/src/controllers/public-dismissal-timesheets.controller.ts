@@ -10,6 +10,7 @@ import { execute, query, queryOne, withTransaction } from '../config/postgres.js
 import { resolveState, type TimesheetExportState } from '../services/timesheet-version.service.js';
 import type { IVersionObjectsPayload } from '../services/timesheet-object-breakdown.service.js';
 import { withTimesheetObjects } from '../services/timesheet-version-objects-api.js';
+import { attachEmployeeInn } from '../services/public-timesheet-inn.js';
 import { ORGANIZATIONS } from '../services/employees-1c-directory.service.js';
 import type { DataApiKeyContext } from '../middleware/dataApiAuth.js';
 import { ensureEmployeesAccess, fail } from './public-data-api.helpers.js';
@@ -253,7 +254,8 @@ export const publicDismissalTimesheetsController = {
       res.json({
         dismissal_id: id,
         month: latest.month.slice(0, 7),
-        ...version.payload,
+        // identity.inn — из карточки на момент запроса, в content_hash не входит.
+        ...(await attachEmployeeInn(version.payload)),
         revision: Number(version.revision),
         content_hash: version.content_hash,
         objects_content_hash: version.objects_hash,

@@ -33,6 +33,9 @@ vi.mock('../services/data-api-key.service.js', () => ({
 }));
 
 vi.mock('../middleware/cacheResponse.js', () => ({ invalidateCaches: vi.fn() }));
+vi.mock('../services/hr-crypto.service.js', () => ({
+  decryptFieldSafe: (enc: string | null) => (enc && enc.startsWith('enc:') ? enc.slice(4) : null),
+}));
 
 import { publicTimesheetsController } from './public-timesheets.controller.js';
 
@@ -316,6 +319,26 @@ describe('detail', () => {
     expect(res.payload.employees_count).toBe(3);
     expect(res.payload.content_hash).toBe('hash-v2');
     expect(res.payload.state).toBe('exported');
+  });
+
+  it('identity.inn — ИНН из карточки, content_hash версии не меняется', async () => {
+    pgQueryOne
+      .mockResolvedValueOnce(approvalRow())
+      .mockResolvedValueOnce(versionRow())
+      .mockResolvedValueOnce({ id: 9001 })
+      .mockResolvedValueOnce({ version_id: 9001 });
+    pgQuery.mockResolvedValueOnce([{ employee_id: 501, inn_enc: 'enc:500100732259' }]);
+
+    const res = makeRes();
+    await publicTimesheetsController.detail(makeReq(), res);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.payload.employees.map((e: any) => e.identity)).toEqual([
+      { employee_id: 501, inn: '500100732259' },
+      { employee_id: 502, inn: null },
+    ]);
+    expect(res.payload.content_hash).toBe('hash-v2');
+    expect(String(pgQuery.mock.calls[0]![0])).toContain('employee_hr_profiles');
   });
 
   it('запрошена старая редакция — state считается по последней', async () => {

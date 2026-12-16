@@ -241,12 +241,13 @@ describe.skipIf(!PG_URL)('табели уволенных → 1С (PostgreSQL)',
       DROP TABLE IF EXISTS timesheet_dismissal_1c_exports, timesheet_dismissal_1c_versions, timesheet_dismissal_1c_units,
         timesheet_1c_exports, timesheet_version_payroll_basis, timesheet_version_managers, timesheet_version_objects,
         timesheet_versions, timesheet_approvals, timesheet_1c_export_log_rows, timesheet_1c_export_log,
-        employee_lifecycle_operations, data_api_keys, org_departments, user_profiles, employees CASCADE;
+        employee_lifecycle_operations, data_api_keys, org_departments, user_profiles, employee_hr_profiles, employees CASCADE;
       CREATE TABLE employees (
         id integer PRIMARY KEY, full_name text, tab_number text, employment_status text NOT NULL DEFAULT 'active',
         dismissal_date date NULL, is_archived boolean NOT NULL DEFAULT false, excluded_from_1c boolean NOT NULL DEFAULT false
       );
       CREATE TABLE user_profiles (id uuid PRIMARY KEY, full_name text);
+      CREATE TABLE employee_hr_profiles (employee_id integer PRIMARY KEY, inn_enc text NULL);
       CREATE TABLE org_departments (id uuid PRIMARY KEY, parent_id uuid NULL, name text, kind text);
       CREATE TABLE data_api_keys (
         id uuid PRIMARY KEY, revoked_at timestamptz NULL, expires_at timestamptz NULL,
@@ -444,8 +445,18 @@ describe.skipIf(!PG_URL)('табели уволенных → 1С (PostgreSQL)',
     expect(allPairs()).toHaveLength(33);
     expectEachPairOnce();
     const [unit] = await q<{ id: string }>('SELECT id FROM timesheet_dismissal_1c_units WHERE employee_id = 2');
+    // ИНН из карточки — в identity.inn при выдаче; в сохранённую редакцию и её хэш не входит.
+    const { encryptField } = await import('./hr-crypto.service.js');
+    await q('INSERT INTO employee_hr_profiles (employee_id, inn_enc) VALUES (2, $1)', [encryptField('500100732259').enc]);
     const detail = await call(publicDismissalTimesheetsController.detail as never, { params: { dismissal_id: unit.id } });
     expect(detail.body).toMatchObject({ revision: 2, state: 'exported', dismissal: { employee_id: 2, active: false } });
+    const employees = detail.body.employees as Array<{ identity: { employee_id: number; inn: string | null } }>;
+    expect(employees.map(employee => employee.identity)).toMatchObject([{ employee_id: 2, inn: '500100732259' }]);
+    const [stored] = await q<{ content_hash: string; payload: { employees: Array<{ identity: Record<string, unknown> }> } }>(
+      'SELECT content_hash, payload FROM timesheet_dismissal_1c_versions WHERE unit_id = $1 AND revision = 2', [unit.id],
+    );
+    expect(detail.body.content_hash).toBe(stored.content_hash);
+    expect(stored.payload.employees[0]!.identity).not.toHaveProperty('inn');
   });
 
   it('правка дня после загрузки — «изменился», история показывает день; повторная отправка — ред. 3', async () => {
