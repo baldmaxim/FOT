@@ -578,7 +578,9 @@ export const TimesheetApprovalBar: FC<IProps> = ({
     || profile?.role_code === 'hr'
     || canEditPage('/timesheet/lock-toggle');
   const canReviewApproval = allowReview && hasPermission('timesheet.workflow.review');
-  const weekendMemoEnabled = !!profile?.weekend_memo_required;
+  // Файлы табеля: роли со служебкой (для них она обязательна при подаче) плюс админ и кадровый админ —
+  // им файл не обязателен, сервер проверяет служебку только по флагу роли.
+  const weekendMemoEnabled = !!profile?.weekend_memo_required || canManageAsHrAdmin('/timesheet');
 
   // Блокировка периода подачи (зеркалит бэкенд). HR/админ и роли с timesheet_show_full_period
   // не привязаны к одному окну, но незавершённый период не подаёт никто — иначе замок
