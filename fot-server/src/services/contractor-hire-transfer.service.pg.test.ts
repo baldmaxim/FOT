@@ -263,11 +263,22 @@ describe.skipIf(!PG_URL)('перевод «подрядчик → штат» н�
     expect(await assignments()).toEqual(GRACHEV_BEFORE);
   });
 
-  it('закрыт только период после перевода — сдвиг проходит', async () => {
+  it('закрыт период после перевода — как и ручная правка даты, перевод не двигается', async () => {
     await seed();
     await q(
       `INSERT INTO timesheet_approvals (department_id, status, start_date, end_date)
-       VALUES ($1, 'approved', '2026-12-08', '2026-12-15')`,
+       VALUES ($1, 'approved', '2026-12-16', '2026-12-31')`,
+      [TENDER],
+    );
+    expect((await alignContractorTransferToHireDate(EMP, '2026-12-07', USER)).status).toBe('locked');
+    expect(await assignments()).toEqual(GRACHEV_BEFORE);
+  });
+
+  it('закрыт только период до даты приёма — сдвиг проходит', async () => {
+    await seed();
+    await q(
+      `INSERT INTO timesheet_approvals (department_id, status, start_date, end_date)
+       VALUES ($1, 'approved', '2026-11-16', '2026-11-30')`,
       [TENDER],
     );
     expect((await alignContractorTransferToHireDate(EMP, '2026-12-07', USER)).status).toBe('moved');

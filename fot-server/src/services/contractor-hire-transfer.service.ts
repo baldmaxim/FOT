@@ -112,7 +112,8 @@ const alignTx = async (
   )).rowCount ?? 0;
   if (manualEdit > 0) return skipped('manual_edit');
 
-  // Меняется членство только за [дата приёма, накануне перевода]: закрытый табель за эти дни — не трогаем.
+  // Закрытый табель с даты приёма и дальше — не трогаем: так же проверяет правку даты перевода экран
+  // «Переводы и исключения» (findMembershipLockForDateChange), автоматика не мягче ручной правки.
   await lockTimesheetMonthsOnClient(client, [
     { employeeId, workDate: hireDate },
     { employeeId, workDate: dayBefore },
@@ -122,7 +123,6 @@ const alignTx = async (
       employeeId,
       departmentIds: [current.org_department_id, previous.org_department_id],
       fromDate: hireDate,
-      toDate: dayBefore,
     },
     client,
   );
