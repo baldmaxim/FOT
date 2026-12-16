@@ -146,10 +146,6 @@
   outline-offset: -2px;
 }
 
-.dayOff {
-  background: var(--error-muted);
-}
-
 .dayWork,
 .dayWork:hover {
   background: var(--primary-light);

@@ -1,12 +1,11 @@
 import { useMemo, useState, type FC } from 'react';
-import { useProductionCalendar } from '../../hooks/useSettingsData';
 import type { IDateDay } from '../../types/schedule';
 import styles from './ScheduleDatesEditor.module.css';
 
 /**
  * Сетка года графика «По датам (как в 1С)», миграция 418: месяцы × 1–31, как форма графика в 1С. Клик по дню —
- * рабочий (часы смены шаблона) или выходной; Сб, Вс и праздники производственного календаря — розовые.
- * Справа — дни и часы месяца, чтобы сверить с 1С.
+ * рабочий (часы смены шаблона) или выходной. Сб, Вс и праздники не выделяются: рабочим может быть любой день
+ * (решение 16.12.2026). Справа — дни и часы месяца, чтобы сверить с 1С.
  */
 
 const MONTH_NAMES = [
@@ -38,14 +37,6 @@ interface IScheduleDatesEditorProps {
 
 export const ScheduleDatesEditor: FC<IScheduleDatesEditorProps> = ({ dateDays, dayHours, onToggle, initialYear }) => {
   const [year, setYear] = useState(initialYear);
-  // Нет права на календарь (окно открыто из «Управления кадрами») — розовые только Сб и Вс.
-  const { data: calendar } = useProductionCalendar(year);
-
-  const holidays = useMemo(() => new Set(
-    (calendar ?? [])
-      .filter(month => month.year === year)
-      .flatMap(month => [...(month.holidays ?? []), ...(month.mandatory_holidays ?? [])]),
-  ), [calendar, year]);
 
   const months = useMemo(() => MONTH_NAMES.map((name, index) => {
     const month = index + 1;
@@ -53,19 +44,18 @@ export const ScheduleDatesEditor: FC<IScheduleDatesEditorProps> = ({ dateDays, d
     let days = 0;
     let hours = 0;
     const cells = DAY_NUMBERS.map(day => {
-      if (day > length) return { day, iso: null, work: false, offDay: false, hours: 0 };
+      if (day > length) return { day, iso: null, work: false, hours: 0 };
       const iso = `${year}-${pad2(month)}-${pad2(day)}`;
       const entry = dateDays[iso];
-      const dow = new Date(year, index, day).getDay();
       const dayHoursValue = entry ? (entry.work_hours ?? dayHours) : 0;
       if (entry) {
         days += 1;
         hours += dayHoursValue;
       }
-      return { day, iso, work: Boolean(entry), offDay: dow === 0 || dow === 6 || holidays.has(iso), hours: dayHoursValue };
+      return { day, iso, work: Boolean(entry), hours: dayHoursValue };
     });
     return { month, name, cells, days, hours };
-  }), [dateDays, dayHours, holidays, year]);
+  }), [dateDays, dayHours, year]);
 
   return (
     <div className={styles.root}>
@@ -98,11 +88,7 @@ export const ScheduleDatesEditor: FC<IScheduleDatesEditorProps> = ({ dateDays, d
                   if (!cell.iso) return <td key={cell.day} className={styles.noDay} />;
                   const iso = cell.iso;
                   const label = `${cell.day} ${MONTH_GENITIVE[row.month - 1]} ${year}: ${cell.work ? 'рабочий' : 'выходной'}`;
-                  const cls = [
-                    styles.day,
-                    cell.offDay ? styles.dayOff : '',
-                    cell.work ? styles.dayWork : '',
-                  ].filter(Boolean).join(' ');
+                  const cls = cell.work ? `${styles.day} ${styles.dayWork}` : styles.day;
                   return (
                     <td key={cell.day} className={styles.dayCell}>
                       <button
