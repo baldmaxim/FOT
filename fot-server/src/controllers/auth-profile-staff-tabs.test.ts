@@ -137,8 +137,8 @@ type StaffProfile = {
   page_access: PageAccess;
   has_admin_access: boolean;
   can_grant_presence_view: boolean;
-  staff_tab_role_edit: { dormitory: boolean; deductions: boolean; onboarding: boolean };
-  can_grant_staff_tabs: { dormitory: boolean; deductions: boolean; onboarding: boolean };
+  staff_tab_role_edit: { dormitory: boolean; deductions: boolean; onboarding: boolean; hiring: boolean };
+  can_grant_staff_tabs: { dormitory: boolean; deductions: boolean; onboarding: boolean; hiring: boolean };
 };
 
 const loadProfile = async () => {
@@ -147,10 +147,13 @@ const loadProfile = async () => {
   return res.body?.profile as StaffProfile;
 };
 
-const NONE = { dormitory: false, deductions: false, onboarding: false };
-const BOTH = { dormitory: true, deductions: true, onboarding: false };
-/** «Приём на работу» правки по роли не имеет (supports_edit=false) — галочку ставит только администратор. */
-const ADMIN_ALL = { dormitory: true, deductions: true, onboarding: true };
+const NONE = { dormitory: false, deductions: false, onboarding: false, hiring: false };
+const BOTH = { dormitory: true, deductions: true, onboarding: false, hiring: false };
+/**
+ * «Приём на работу» правки по роли не имеет (supports_edit=false) — галочку ставит только администратор. «Заявки на
+ * поиск» (миграция 422) — тоже только администратор, и только без ограничения по компании (строго).
+ */
+const ADMIN_ALL = { dormitory: true, deductions: true, onboarding: true, hiring: true };
 
 /** Флаг бланков приёма (миграция 399) и профиль — по тексту SQL. */
 const onboardingFlag = { on: false };
@@ -436,5 +439,57 @@ describe('/auth/me: персональный просмотр «Сотрудни
   it('галочка не даёт права её выдавать', async () => {
     db({ presence: true });
     expect((await loadProfile()).can_grant_presence_view).toBe(false);
+  });
+});
+
+describe('/auth/me: галочка «Заявки на поиск» (миграция 422)', () => {
+  const KEY = '/staff-control/hiring';
+
+  it('офисный сотрудник с галочкой: доска только на просмотр, без входа в админку и других страниц', async () => {
+    db({ grants: ['hiring'] });
+    const profile = await loadProfile();
+    expect(profile.page_access).toEqual({
+      '/employee': { can_view: true, can_edit: true },
+      [KEY]: { can_view: true, can_edit: false },
+    });
+    expect(profile.has_admin_access).toBe(false);
+    expect(profile.can_grant_staff_tabs).toEqual(NONE);
+  });
+
+  it('без галочки — доски нет', async () => {
+    const profile = await loadProfile();
+    expect(profile.page_access[KEY]).toBeUndefined();
+  });
+
+  it('вместе с галочкой «Удержания» вход в админку даёт только «Удержания»', async () => {
+    db({ grants: ['hiring', 'deductions'] });
+    const profile = await loadProfile();
+    expect(profile.page_access[KEY]).toEqual({ can_view: true, can_edit: false });
+    expect(profile.has_admin_access).toBe(true);
+  });
+
+  it('ставит только системный администратор: админ компании, сбой чтения ограничения и кадровый админ — нет', async () => {
+    mocked.getRoleById.mockResolvedValue(ADMIN_ROLE);
+    mocked.getRolePageAccess.mockResolvedValue({});
+    expect((await loadProfile()).can_grant_staff_tabs.hiring).toBe(true);
+
+    db({ companyRoots: ['root-1'] });
+    expect((await loadProfile()).can_grant_staff_tabs.hiring).toBe(false);
+
+    db({ companyFail: true });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect((await loadProfile()).can_grant_staff_tabs.hiring).toBe(false);
+    warn.mockRestore();
+    error.mockRestore();
+
+    db();
+    mocked.getRoleById.mockResolvedValue(HR_ADMIN_ROLE);
+    mocked.getRolePageAccess.mockResolvedValue({
+      ...STAFF_TABS_EDIT,
+      '/admin/users/access': { can_view: true, can_edit: true },
+      [KEY]: { can_view: true, can_edit: true },
+    });
+    expect((await loadProfile()).can_grant_staff_tabs.hiring).toBe(false);
   });
 });

@@ -55,8 +55,11 @@ export interface RolePageAccess {
   can_edit: boolean;
 }
 
-/** Вкладки «Управления кадрами», которые выдаются сотруднику персональной галочкой (миграция 351). */
-export type StaffTab = 'dormitory' | 'deductions' | 'onboarding';
+/**
+ * Вкладки «Управления кадрами», которые выдаются сотруднику персональной галочкой (миграция 351); «Заявки на поиск»
+ * (миграция 422) — только просмотр доски заявок, выдаёт системный администратор.
+ */
+export type StaffTab = 'dormitory' | 'deductions' | 'onboarding' | 'hiring';
 
 /**
  * Скоуп экрана «Сотрудники на объектах» и его выгрузок (presence-view-policy.service, миграция 409):

@@ -73,7 +73,12 @@ vi.mock('../controllers/staff-tab-access.controller.js', () => ({
     dormitory: h.stubController('grantDormitory'),
     deductions: h.stubController('grantDeductions'),
     onboarding: h.stubController('grantOnboarding'),
+    hiring: h.stubController('grantHiring'),
   },
+}));
+vi.mock('../controllers/hiring-requests.controller.js', () => ({ hiringRequestsController: h.stubController('hiring') }));
+vi.mock('../controllers/hiring-request-pause.controller.js', () => ({
+  hiringRequestPauseController: h.stubController('hiringPause'),
 }));
 
 const app = express();
@@ -82,6 +87,7 @@ app.use('/api/staff-deductions', (await import('../routes/staff-deductions.route
 app.use('/api/dormitory', (await import('../routes/dormitory.routes.js')).default);
 app.use('/api/payroll', (await import('../routes/payroll.routes.js')).default);
 app.use('/api/admin', (await import('../routes/admin.routes.js')).default);
+app.use('/api/hiring-requests', (await import('../routes/hiring-requests.routes.js')).default);
 
 const { invalidateRolePageAccessCache } = await import('../services/access-control.service.js');
 
@@ -275,6 +281,52 @@ describe('выдача галочек', () => {
     ]);
     for (const [method, url] of GRANT_ROUTES) {
       expect((await call(method, url, 'hr', 20)).status, `${method} ${url}`).toBe(403);
+    }
+  });
+});
+
+// Галочка «Заявки на поиск» (миграция 422): доска только на просмотр; выдачу решает контроллер (системный администратор).
+describe('галочка «Заявки на поиск»', () => {
+  const HIRING_GRANT_ROUTES: Array<[Method, string]> = [
+    ['get', '/api/admin/employees/441/hiring-access'],
+    ['put', '/api/admin/employees/441/hiring-access'],
+  ];
+
+  it('офисный сотрудник с галочкой: доска открыта, вкладки кадров и выдача галочек — 403', async () => {
+    h.grants.set(OFFICE_EMPLOYEE, ['hiring']);
+    expect((await call('get', '/api/hiring-requests', 'office', OFFICE_EMPLOYEE)).status).toBe(200);
+    expect(h.calls).toEqual(['hiring.list']);
+    for (const [method, url] of [...DEDUCTION_ROUTES, ...DORMITORY_ROUTES, ...GRANT_ROUTES, ...HIRING_GRANT_ROUTES]) {
+      expect((await call(method, url, 'office', OFFICE_EMPLOYEE)).status, `${method} ${url}`).toBe(403);
+    }
+  });
+
+  it('без галочки (или после снятия) доска закрыта', async () => {
+    h.grants.set(OFFICE_EMPLOYEE, ['hiring']);
+    expect((await call('get', '/api/hiring-requests', 'office', OFFICE_EMPLOYEE)).status).toBe(200);
+    h.grants.delete(OFFICE_EMPLOYEE);
+    expect((await call('get', '/api/hiring-requests', 'office', OFFICE_EMPLOYEE)).status).toBe(403);
+  });
+
+  it('галочка даёт ключ только на просмотр', async () => {
+    h.grants.set(OFFICE_EMPLOYEE, ['hiring']);
+    const { resolveEffectivePageAccess } = await import('../services/access-control.service.js');
+    const req = {
+      user: { id: `user-${OFFICE_EMPLOYEE}`, role_code: 'office', is_admin: false, employee_id: OFFICE_EMPLOYEE },
+    } as never;
+    expect(await resolveEffectivePageAccess(req, '/staff-control/hiring', 'view')).toBe(true);
+    const fresh = {
+      user: { id: `user-${OFFICE_EMPLOYEE}`, role_code: 'office', is_admin: false, employee_id: OFFICE_EMPLOYEE },
+    } as never;
+    expect(await resolveEffectivePageAccess(fresh, '/staff-control/hiring', 'edit')).toBe(false);
+  });
+
+  it('маршрут выдачи: администратор доходит до контроллера, без назначений — 403', async () => {
+    for (const [method, url] of HIRING_GRANT_ROUTES) {
+      const res = await call(method, url, 'admin', 1);
+      expect(res.status, `admin ${method} ${url}`).toBe(200);
+      if (method === 'get') expect(res.headers['cache-control'], url).toBe('no-store');
+      expect((await call(method, url, 'security', 441)).status, `security ${method} ${url}`).toBe(403);
     }
   });
 });

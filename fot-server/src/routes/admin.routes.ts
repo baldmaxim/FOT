@@ -189,6 +189,10 @@ router.put('/employees/:id/deductions-access', requirePageAccess('/admin/users/a
 // Галочка ИТ «Приём на работу» (миграция 399): ключ без правки по роли — выдаёт только админ (is_admin).
 router.get('/employees/:id/onboarding-access', requirePageAccess('/admin/users/access', 'view'), requireRolePageAccess('/staff-control/onboarding', 'edit'), noStore, staffTabAccessController.onboarding.get);
 router.put('/employees/:id/onboarding-access', requirePageAccess('/admin/users/access', 'edit'), requireRolePageAccess('/staff-control/onboarding', 'edit'), staffTabAccessController.onboarding.set);
+// Галочка «Заявки на поиск» (миграция 422): только просмотр доски заявок. Выдаёт только системный администратор — явную
+// проверку (is_admin + строгий охват) делает контроллер: гард по ключу читал бы сохранённый can_edit роли.
+router.get('/employees/:id/hiring-access', requirePageAccess('/admin/users/access', 'view'), noStore, staffTabAccessController.hiring.get);
+router.put('/employees/:id/hiring-access', requirePageAccess('/admin/users/access', 'edit'), staffTabAccessController.hiring.set);
 // Персональный просмотр «Сотрудники на объектах» (миграция 409): галочка и объекты одним сохранением. Экран и «Все
 // объекты» — ПО РОЛИ: получивший галочку раздавать её не может. Строгий охват «вся организация» проверяет контроллер.
 router.get('/employees/:id/presence-view-access', requirePageAccess('/admin/users/access', 'view'), requireRolePageAccess('/skud-presence', 'view'), requireRolePageAccess('/skud-presence/all-objects', 'view'), noStore, presenceViewAccessController.get);

@@ -18,7 +18,7 @@ import {
   isPayrollSectionPage,
 } from './payroll/payroll-access.service.js';
 import { EMPLOYEE_PAYSLIP_PAGE, getRequestEmployeePayslipAccess } from './employee-payslip-access.service.js';
-import { getRequestStaffTabGrant, staffTabByPage } from './staff-tab-access.service.js';
+import { getRequestStaffTabGrant, staffTabByPage, VIEW_ONLY_STAFF_TABS } from './staff-tab-access.service.js';
 import { getRequestPresenceViewGrant } from './presence-view-grant.service.js';
 import { getRequestOnboardingScope, HIRING_ONBOARDING_PAGE } from './hiring-onboarding-access.service.js';
 import type { AuthenticatedRequest } from '../types/index.js';
@@ -311,9 +311,11 @@ async function resolvePageAccessWithoutPresenceGrant(
 
   // Галочки «Проживание»/«Удержания» в назначениях (миграция 351): view и edit своей вкладки. Стоит ДО гейта
   // admin_access — галочку дают сотруднику с любой ролью, в том числе только с личным кабинетом. Сравнение ключа
-  // первым условием: на других страницах ветка не делает запроса.
+  // первым условием: на других страницах ветка не делает запроса. «Заявки на поиск» (миграция 422) — только view.
   const staffTab = staffTabByPage(pagePath);
-  if (staffTab && await getRequestStaffTabGrant(req, staffTab)) return true;
+  if (staffTab && (!VIEW_ONLY_STAFF_TABS.has(staffTab) || action === 'view') && await getRequestStaffTabGrant(req, staffTab)) {
+    return true;
+  }
 
   if (await isDeputyRoleDepartmentPageBlocked(req, pagePath)) return false;
 

@@ -19,6 +19,7 @@ const { h } = vi.hoisted(() => ({
     audit: vi.fn(),
     emit: vi.fn(),
     to: vi.fn(),
+    strict: vi.fn(),
     committed: [] as string[],
   },
 }));
@@ -36,6 +37,7 @@ vi.mock('../config/postgres.js', () => ({
 vi.mock('../services/audit.service.js', () => ({ auditService: { logFromRequestWithClient: h.audit } }));
 vi.mock('../services/data-scope.service.js', () => ({ resolveAccessibleDepartmentIds: h.scope }));
 vi.mock('../services/dormitory-stays.service.js', () => ({ getEmployeeState: h.state }));
+vi.mock('../services/presence-view-access.service.js', () => ({ isStrictOrgWide: h.strict }));
 vi.mock('../services/staff-tab-access.service.js', () => ({
   loadStaffTabGrant: h.load,
   setStaffTabGrant: h.set,
@@ -48,10 +50,13 @@ const { staffTabAccessController } = await import('./staff-tab-access.controller
 
 const EMPLOYEE = 441;
 
-const makeReq = (id: unknown, body: unknown = {}): AuthenticatedRequest => ({
+const HR_ADMIN = { id: 'hr-admin-user', employee_id: 10, role_code: 'hr_admin', is_admin: false };
+const SYSTEM_ADMIN = { id: 'admin-user', employee_id: 1, role_code: 'admin', is_admin: true };
+
+const makeReq = (id: unknown, body: unknown = {}, user: object = HR_ADMIN): AuthenticatedRequest => ({
   params: { id: String(id) },
   body,
-  user: { id: 'hr-admin-user', employee_id: 10, role_code: 'hr_admin', is_admin: false },
+  user,
 } as unknown as AuthenticatedRequest);
 
 const makeRes = () => {
@@ -89,6 +94,7 @@ beforeEach(() => {
   h.load.mockResolvedValue(false);
   h.set.mockResolvedValue(true);
   h.audit.mockResolvedValue(undefined);
+  h.strict.mockResolvedValue(true);
 });
 
 describe('GET /admin/employees/:id/{tab}-access', () => {
@@ -177,5 +183,52 @@ describe('PUT /admin/employees/:id/{tab}-access', () => {
     expect((await put({ granted: 'yes' })).statusCode).toBe(400);
     expect((await put({ granted: true }, 'deductions', 404404)).statusCode).toBe(404);
     expect(h.set).not.toHaveBeenCalled();
+  });
+});
+
+describe('«Заявки на поиск» (миграция 422): ставит только системный администратор', () => {
+  const putHiring = async (body: unknown, user: object) => {
+    const res = makeRes();
+    await staffTabAccessController.hiring.set(makeReq(EMPLOYEE, body, user), res as unknown as Response);
+    return res;
+  };
+  const getHiring = async (user: object) => {
+    const res = makeRes();
+    await staffTabAccessController.hiring.get(makeReq(EMPLOYEE, {}, user), res as unknown as Response);
+    return res;
+  };
+
+  it('системный администратор: читает, ставит и снимает; строгий охват проверяется у него самого', async () => {
+    expect((await getHiring(SYSTEM_ADMIN)).body.data).toEqual({ granted: false });
+    expect((await putHiring({ granted: true }, SYSTEM_ADMIN)).statusCode).toBe(200);
+    expect((await putHiring({ granted: false }, SYSTEM_ADMIN)).statusCode).toBe(200);
+    expect(h.set.mock.calls.map(c => [c[2], c[3]])).toEqual([['hiring', true], ['hiring', false]]);
+    expect(h.strict).toHaveBeenCalledWith(expect.objectContaining({ userId: 'admin-user', isAdmin: true }));
+    expect(h.audit).toHaveBeenCalledWith(
+      h.client, expect.anything(), 'admin-user', 'EMPLOYEE_STAFF_TAB_ACCESS_CHANGED',
+      expect.objectContaining({ details: expect.objectContaining({ tab: 'hiring', granted: true }) }),
+    );
+  });
+
+  it('админ компании или сбой чтения ограничения — 403 на чтение, выдачу и снятие', async () => {
+    h.strict.mockResolvedValue(false);
+    expect((await getHiring(SYSTEM_ADMIN)).statusCode).toBe(403);
+    expect((await putHiring({ granted: true }, SYSTEM_ADMIN)).statusCode).toBe(403);
+    expect((await putHiring({ granted: false }, SYSTEM_ADMIN)).statusCode).toBe(403);
+    expect(h.set).not.toHaveBeenCalled();
+    expect(h.load).not.toHaveBeenCalled();
+  });
+
+  it('кадровый админ со всей организацией — 403: охват «вся организация» здесь не в счёт', async () => {
+    h.scope.mockResolvedValue('all');
+    expect((await getHiring(HR_ADMIN)).statusCode).toBe(403);
+    expect((await putHiring({ granted: true }, HR_ADMIN)).statusCode).toBe(403);
+    expect(h.strict).not.toHaveBeenCalled();
+    expect(h.set).not.toHaveBeenCalled();
+  });
+
+  it('уволенному не выдаётся — 400', async () => {
+    h.state.mockResolvedValue({ id: EMPLOYEE, employment_status: 'fired', is_archived: false, is_contractor: false });
+    expect((await putHiring({ granted: true }, SYSTEM_ADMIN)).statusCode).toBe(400);
   });
 });

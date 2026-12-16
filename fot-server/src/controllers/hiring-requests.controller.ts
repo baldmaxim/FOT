@@ -2,7 +2,8 @@ import type { Response } from 'express';
 import { z } from 'zod';
 import { query, queryOne, execute, withTransaction } from '../config/postgres.js';
 import { r2Service } from '../services/r2.service.js';
-import { hasPageView } from '../services/access-control.service.js';
+import { hasPageView, resolveRolePageAccess } from '../services/access-control.service.js';
+import { getRequestStaffTabGrant } from '../services/staff-tab-access.service.js';
 import { canManageHiring, canWorkHiringRequest } from '../services/hiring-manage-rights.service.js';
 import {
   applyCandidateStatusChangeTx,
@@ -50,7 +51,24 @@ async function canCreateHiring(req: AuthenticatedRequest): Promise<boolean> {
   // Заместитель начальника отдела (миграция 283) — по назначению, роль может быть любой.
   if (await hasDeputyAssignment(req)) return true;
   if (await isHiringManagerByEmployee(req.user.employee_id)) return true;
-  return hasPageView(req.user.role_code, '/staff-control/hiring');
+  if (await hasPageView(req.user.role_code, '/staff-control/hiring')) return true;
+  // Личная галочка «Заявки на поиск» (миграция 422): заявка — на свой отдел (правило отдела в create).
+  return getRequestStaffTabGrant(req, 'hiring');
+}
+
+/**
+ * Автор, у которого право на заявки держится только на личной галочке «Заявки на поиск» (миграция 422): кандидатов и
+ * набор по его заявке утверждает начальник отдела заявки, HR или админ, а не он сам. Права без галочки — те же, что у
+ * создания, но роль проверяется с гейтом admin_access (resolveRolePageAccess): старая строка в матрице роли без
+ * админки права не даёт. Без галочки ничего не меняется — в том числе у автора, который потерял право создания.
+ */
+async function isGrantOnlyHiringAuthor(req: AuthenticatedRequest): Promise<boolean> {
+  if (req.user.is_admin) return false;
+  if (!(await getRequestStaffTabGrant(req, 'hiring'))) return false;
+  if (isHiringRequesterRole(req.user.role_code)) return false;
+  if (await hasDeputyAssignment(req)) return false;
+  if (await isHiringManagerByEmployee(req.user.employee_id)) return false;
+  return !(await resolveRolePageAccess(req, '/staff-control/hiring', 'view'));
 }
 
 /** Отдел заявки на «моей» стороне: как начальник или как заместитель. */
@@ -78,13 +96,15 @@ function isApplicantSide(
  * Кто утверждает кандидата и набор («оффер»): HR/админ, начальник отдела заявки —
  * и, как исключение для обратной совместимости, автор-руководитель, у которого
  * full-назначения на отдел нет вовсе (руководитель «по людям»). Заместителю
- * утверждение закрыто: по его заявкам решает начальник отдела.
+ * утверждение закрыто: по его заявкам решает начальник отдела. Автору с одной
+ * личной галочкой «Заявки на поиск» — тоже (authorMayDecide = false, миграция 422).
  */
 function canApplicantDecide(
   req: AuthenticatedRequest,
   sides: IHiringDepartmentSides,
   manage: boolean,
   request: { author_employee_id?: unknown; department_id?: unknown },
+  authorMayDecide: boolean,
 ): boolean {
   if (manage) return true;
   // Роль «Заместитель» (миграция 292) утверждает только там, где назначение главнее роли, —
@@ -100,7 +120,28 @@ function canApplicantDecide(
   }
   const isAuthor = req.user.employee_id != null
     && Number(request.author_employee_id) === req.user.employee_id;
-  return isAuthor;
+  return isAuthor && authorMayDecide;
+}
+
+/** Может ли автор заявки утверждать сам: не HR/админ — проверка галочки (isGrantOnlyHiringAuthor). */
+const resolveAuthorMayDecide = async (req: AuthenticatedRequest, manage: boolean): Promise<boolean> => (
+  manage || !(await isGrantOnlyHiringAuthor(req))
+);
+
+/**
+ * Видимость заявки: ведёт подбор, сторона заявителя (автор, начальник или заместитель отдела) или активный
+ * ответственный. Одно правило для карточки и списка ответственных.
+ */
+async function resolveRequestVisibility(
+  req: AuthenticatedRequest,
+  id: number,
+  request: { author_employee_id?: unknown; department_id?: unknown },
+): Promise<{ visible: boolean; manage: boolean; sides: IHiringDepartmentSides; isAssignee: boolean }> {
+  const manage = await canManageHiring(req);
+  const sides = manage ? { head: [], deputy: [] } : await resolveHiringDepartmentSides(req);
+  const isAssignee = !manage && req.user.employee_id != null
+    && (await getActiveAssigneeEmployeeIds(id)).includes(req.user.employee_id);
+  return { visible: manage || isApplicantSide(req, sides, request) || isAssignee, manage, sides, isAssignee };
 }
 
 // Доступ к доске заявок (page_access['/staff-control/hiring']) у рекрутера/ответственного
@@ -236,14 +277,11 @@ const getById = async (req: AuthenticatedRequest, res: Response): Promise<void> 
   );
   if (!request) { res.status(404).json({ success: false, error: 'Заявка не найдена' }); return; }
 
-  // видимость
-  const manage = await canManageHiring(req);
-  const sides = manage ? { head: [], deputy: [] } : await resolveHiringDepartmentSides(req);
-  const isAssignee = !manage && req.user.employee_id != null
-    && (await getActiveAssigneeEmployeeIds(id)).includes(req.user.employee_id);
-  if (!manage && !isApplicantSide(req, sides, request) && !isAssignee) {
+  const { visible, manage, sides, isAssignee } = await resolveRequestVisibility(req, id, request);
+  if (!visible) {
     res.status(403).json({ success: false, error: 'Нет доступа к заявке' }); return;
   }
+  const authorMayDecide = await resolveAuthorMayDecide(req, manage);
 
   const [assignees, candidates, files, events, onboarding, pauses] = await Promise.all([
     loadAssignees([id]),
@@ -276,7 +314,7 @@ const getById = async (req: AuthenticatedRequest, res: Response): Promise<void> 
       can_manage: manage,
       // Флаги считает сервер: фронт не знает ни назначений, ни уровней.
       is_applicant: manage || isApplicantSide(req, sides, request),
-      can_approve: canApplicantDecide(req, sides, manage, request),
+      can_approve: canApplicantDecide(req, sides, manage, request, authorMayDecide),
     },
   });
 };
@@ -506,6 +544,14 @@ const setUrgent = async (req: AuthenticatedRequest, res: Response): Promise<void
 const listAssignees = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const id = parseId(req.params.id);
   if (!id) { res.status(400).json({ success: false, error: 'Некорректный id' }); return; }
+  // Ответственные — только тем, кто видит саму заявку (как карточка): доска открыта и заявителям по галочке.
+  const request = await queryOne<{ author_employee_id: number | null; department_id: string | null }>(
+    `SELECT author_employee_id, department_id FROM hiring_requests WHERE id = $1`, [id],
+  );
+  if (!request) { res.status(404).json({ success: false, error: 'Заявка не найдена' }); return; }
+  if (!(await resolveRequestVisibility(req, id, request)).visible) {
+    res.status(403).json({ success: false, error: 'Нет доступа к заявке' }); return;
+  }
   const data = (await loadAssignees([id])).get(id) ?? [];
   res.json({ success: true, data });
 };
@@ -611,7 +657,9 @@ const removeAssignee = async (req: AuthenticatedRequest, res: Response): Promise
 };
 
 // ===================== Пул рекрутеров =====================
-const listRecruiters = async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
+const listRecruiters = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  // Пул — для ведущих подбор (фронт и так запрашивает его только при can_manage), не для всех с доской.
+  if (!(await canManageHiring(req))) { res.status(403).json({ success: false, error: 'Доступно руководителю отдела кадров' }); return; }
   const data = await query(
     `SELECT hr.employee_id, e.full_name, p.name AS position_name, d.name AS department_name
        FROM hiring_recruiters hr
@@ -773,7 +821,7 @@ const approveCandidate = async (req: AuthenticatedRequest, res: Response): Promi
   if (!request) { res.status(404).json({ success: false, error: 'Заявка не найдена' }); return; }
   const manage = await canManageHiring(req);
   const sides = manage ? { head: [], deputy: [] } : await resolveHiringDepartmentSides(req);
-  if (!canApplicantDecide(req, sides, manage, request)) {
+  if (!canApplicantDecide(req, sides, manage, request, await resolveAuthorMayDecide(req, manage))) {
     res.status(403).json({ success: false, error: 'Утверждение кандидата — за начальником отдела' }); return;
   }
 
@@ -839,7 +887,7 @@ const finalizeSelection = async (req: AuthenticatedRequest, res: Response): Prom
   if (!request) { res.status(404).json({ success: false, error: 'Заявка не найдена' }); return; }
   const manage = await canManageHiring(req);
   const sides = manage ? { head: [], deputy: [] } : await resolveHiringDepartmentSides(req);
-  if (!canApplicantDecide(req, sides, manage, request)) {
+  if (!canApplicantDecide(req, sides, manage, request, await resolveAuthorMayDecide(req, manage))) {
     res.status(403).json({ success: false, error: 'Утверждение набора — за начальником отдела' }); return;
   }
 

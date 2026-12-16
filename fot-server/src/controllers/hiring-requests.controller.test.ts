@@ -52,12 +52,21 @@ vi.mock('../services/recipients.service.js', () => ({ getUserIdsByEmployeeIds: u
 vi.mock('../services/notification.service.js', () => ({ notificationService: { createMany } }));
 vi.mock('../services/push.service.js', () => ({ pushService: { sendGenericNotification: sendPush } }));
 
-const { pageView, hrAdminManage } = vi.hoisted(() => ({
+const { pageView, rolePageView, hrAdminManage, hiringGrant } = vi.hoisted(() => ({
   pageView: vi.fn(async () => false),
+  // Право страницы по роли с гейтом admin_access (resolveRolePageAccess).
+  rolePageView: vi.fn(async () => false),
   // «Как админ» для кадрового админа: по умолчанию — только is_admin, как раньше.
   hrAdminManage: vi.fn(async (req: { user: { is_admin?: boolean } }, _page: string) => !!req.user.is_admin),
+  // Личная галочка «Заявки на поиск» (миграция 422): по умолчанию её нет.
+  hiringGrant: vi.fn(async () => false),
 }));
-vi.mock('../services/access-control.service.js', () => ({ hasPageView: pageView, canManageAsHrAdmin: hrAdminManage }));
+vi.mock('../services/access-control.service.js', () => ({
+  hasPageView: pageView, resolveRolePageAccess: rolePageView, canManageAsHrAdmin: hrAdminManage,
+}));
+vi.mock('../services/staff-tab-access.service.js', () => ({
+  getRequestStaffTabGrant: vi.fn(async (_req: unknown, tab: string) => tab === 'hiring' && hiringGrant()),
+}));
 vi.mock('../services/r2.service.js', () => ({ r2Service: { isEnabledAsync: vi.fn(async () => true), generateHiringRequestKey: vi.fn(() => 'k'), uploadObject: vi.fn(), deleteObject: vi.fn(), generateDownloadUrl: vi.fn(async () => 'url') } }));
 
 const onboardingHooks = vi.hoisted(() => ({
@@ -99,6 +108,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   mgr.mockResolvedValue(false); recruiter.mockResolvedValue(false);
   assignees.mockResolvedValue([]); pageView.mockResolvedValue(false);
+  rolePageView.mockResolvedValue(false); hiringGrant.mockResolvedValue(false);
+  hiringSides.mockResolvedValue({ head: [], deputy: [] });
   hrManagers.mockResolvedValue([]); userIdsByEmp.mockResolvedValue([]); empUserId.mockResolvedValue(null);
   pgQuery.mockResolvedValue([]); pgQueryOne.mockResolvedValue(null); pgExecute.mockResolvedValue(1);
   hrAdminManage.mockImplementation(async (req: { user: { is_admin?: boolean } }) => !!req.user.is_admin);
@@ -762,5 +773,156 @@ describe('бланк приёма (миграция 401): кандидат и б
     await c.deleteCandidate(makeReq({ params: { id: '5', cid: '7' } }), makeRes());
     expect(onboardingHooks.closeBeforeDelete).not.toHaveBeenCalled();
     expect(txClient.query.mock.calls.some(([sql]) => String(sql).startsWith('DELETE'))).toBe(false);
+  });
+});
+
+describe('личная галочка «Заявки на поиск» (миграция 422)', () => {
+  const IT = 'aaaaaaaa-0000-4000-8000-000000000422';
+  /** Муратов: «Офисный сотрудник» без отделов, право — только галочка. */
+  const AUTHOR = 10;
+  const approveTx = () => txClient.query.mockImplementation(async (sql: string) => {
+    if (sql.includes('FOR UPDATE')) return { rows: [{ headcount: 2 }] };
+    if (sql.includes('SELECT 1 FROM hiring_candidates WHERE id')) return { rowCount: 1, rows: [{}] };
+    if (sql.includes('COUNT(*)::int AS n')) return { rows: [{ n: 0 }] };
+    return { rows: [] };
+  });
+
+  beforeEach(async () => {
+    hiringGrant.mockResolvedValue(true);
+    // Тесты заместителя выше оставляют назначение включённым (clearAllMocks реализацию не сбрасывает).
+    const { hasDeputyAssignment } = await import('../services/data-scope.service.js');
+    vi.mocked(hasDeputyAssignment).mockResolvedValue(false);
+  });
+
+  it('подаёт заявку на свой отдел по карточке; без галочки — 403', async () => {
+    pgQueryOne.mockResolvedValueOnce({ org_department_id: IT, full_name: 'Муратов М.Х.' }).mockResolvedValueOnce({ id: 5 });
+    const res = makeRes();
+    await c.create(makeReq({ body: { position_title: 'Системный администратор' } }), res);
+    expect(res._status).toBe(201);
+    const insert = pgQueryOne.mock.calls[1] as unknown as [string, unknown[]];
+    expect(insert[1]).toContain(IT);
+
+    hiringGrant.mockResolvedValue(false);
+    const denied = makeRes();
+    await c.create(makeReq({ body: { position_title: 'Системный администратор' } }), denied);
+    expect(denied._status).toBe(403);
+  });
+
+  it('заявка на чужой отдел — 403', async () => {
+    pgQueryOne.mockResolvedValueOnce({ org_department_id: IT, full_name: 'Муратов М.Х.' });
+    const res = makeRes();
+    await c.create(makeReq({
+      body: { position_title: 'Инженер', department_id: 'eeeeeeee-0000-4000-8000-000000000009' },
+    }), res);
+    expect(res._status).toBe(403);
+  });
+
+  it('свою заявку видит, но кнопки «Утвердить» нет', async () => {
+    pgQueryOne.mockResolvedValueOnce({ id: 1, author_employee_id: AUTHOR, department_id: IT });
+    const res = makeRes();
+    await c.getById(makeReq({ params: { id: '1' } }), res);
+    expect(res._json).toMatchObject({ data: { is_applicant: true, can_approve: false, can_manage: false } });
+  });
+
+  it('утвердить кандидата и набор по своей заявке — 403', async () => {
+    pgQueryOne.mockResolvedValueOnce({ author_employee_id: AUTHOR, department_id: IT });
+    const candidate = makeRes();
+    await c.approveCandidate(makeReq({ params: { id: '1', cid: '2' }, body: { approved: true } }), candidate);
+    expect(candidate._status).toBe(403);
+
+    pgQueryOne.mockResolvedValueOnce({ author_employee_id: AUTHOR, headcount: 1, department_id: IT });
+    const selection = makeRes();
+    await c.finalizeSelection(makeReq({ params: { id: '1' }, body: {} }), selection);
+    expect(selection._status).toBe(403);
+    expect(pgTx).not.toHaveBeenCalled();
+  });
+
+  it('начальник отдела (Булгаков) утверждает кандидата и набор по его заявке', async () => {
+    hiringGrant.mockResolvedValue(false);
+    hiringSides.mockResolvedValue({ head: [IT], deputy: [] });
+    approveTx();
+    pgQueryOne.mockResolvedValueOnce({ author_employee_id: AUTHOR, department_id: IT });
+    const candidate = makeRes();
+    await c.approveCandidate(makeReq({
+      user: { employee_id: 357, role_code: 'manager' } as never, params: { id: '1', cid: '2' }, body: { approved: true },
+    }), candidate);
+    expect(candidate._json).toMatchObject({ success: true });
+
+    pgQueryOne.mockResolvedValueOnce({ author_employee_id: AUTHOR, headcount: 1, department_id: IT })
+      .mockResolvedValueOnce({ n: 1 });
+    const selection = makeRes();
+    await c.finalizeSelection(makeReq({
+      user: { employee_id: 357, role_code: 'manager' } as never, params: { id: '1' }, body: {},
+    }), selection);
+    expect(selection._json).toMatchObject({ success: true });
+  });
+
+  it('старая строка подбора в матрице роли без админки права утверждать не даёт', async () => {
+    pageView.mockResolvedValue(true); // строка в role_page_access осталась
+    rolePageView.mockResolvedValue(false); // но роль без admin_access — право по роли не действует
+    pgQueryOne.mockResolvedValueOnce({ author_employee_id: AUTHOR, department_id: IT });
+    const res = makeRes();
+    await c.approveCandidate(makeReq({ params: { id: '1', cid: '2' }, body: { approved: true } }), res);
+    expect(res._status).toBe(403);
+  });
+
+  it('роль с подбором по матрице (с админкой) + галочка — автор утверждает, как раньше', async () => {
+    rolePageView.mockResolvedValue(true);
+    approveTx();
+    pgQueryOne.mockResolvedValueOnce({ author_employee_id: AUTHOR, department_id: IT });
+    const res = makeRes();
+    await c.approveCandidate(makeReq({
+      user: { role_code: 'security' } as never, params: { id: '1', cid: '2' }, body: { approved: true },
+    }), res);
+    expect(res._json).toMatchObject({ success: true });
+  });
+
+  it('без галочки: прежний автор, потерявший право создания, но ответственный, утверждает как раньше', async () => {
+    hiringGrant.mockResolvedValue(false);
+    assignees.mockResolvedValue([AUTHOR]);
+    approveTx();
+    pgQueryOne.mockResolvedValueOnce({ author_employee_id: AUTHOR, department_id: IT });
+    const res = makeRes();
+    await c.approveCandidate(makeReq({ params: { id: '1', cid: '2' }, body: { approved: true } }), res);
+    expect(res._json).toMatchObject({ success: true });
+  });
+
+  it('чужая заявка и её ответственные — 403; ответственные своей — отдаются', async () => {
+    pgQueryOne.mockResolvedValueOnce({ id: 2, author_employee_id: 99, department_id: 'other-dept' });
+    const card = makeRes();
+    await c.getById(makeReq({ params: { id: '2' } }), card);
+    expect(card._status).toBe(403);
+
+    pgQueryOne.mockResolvedValueOnce({ author_employee_id: 99, department_id: 'other-dept' });
+    const foreign = makeRes();
+    await c.listAssignees(makeReq({ params: { id: '2' } }), foreign);
+    expect(foreign._status).toBe(403);
+    expect(pgQuery).not.toHaveBeenCalled();
+
+    pgQueryOne.mockResolvedValueOnce({ author_employee_id: AUTHOR, department_id: IT });
+    pgQuery.mockResolvedValueOnce([{ request_id: 1, employee_id: 7, full_name: 'Белый Р.А.', is_primary: true }]);
+    const own = makeRes();
+    await c.listAssignees(makeReq({ params: { id: '1' } }), own);
+    expect(own._json).toMatchObject({ success: true, data: [{ employee_id: 7, full_name: 'Белый Р.А.' }] });
+
+    pgQueryOne.mockResolvedValueOnce(null);
+    const missing = makeRes();
+    await c.listAssignees(makeReq({ params: { id: '404' } }), missing);
+    expect(missing._status).toBe(404);
+  });
+});
+
+describe('listRecruiters: пул — только ведущим подбор', () => {
+  it('без права управления подбором — 403, руководителю отдела кадров — список', async () => {
+    const denied = makeRes();
+    await c.listRecruiters(makeReq(), denied);
+    expect(denied._status).toBe(403);
+    expect(pgQuery).not.toHaveBeenCalled();
+
+    mgr.mockResolvedValue(true);
+    pgQuery.mockResolvedValueOnce([{ employee_id: 7, full_name: 'Белый Р.А.' }]);
+    const ok = makeRes();
+    await c.listRecruiters(makeReq(), ok);
+    expect(ok._json).toMatchObject({ success: true, data: [{ employee_id: 7 }] });
   });
 });

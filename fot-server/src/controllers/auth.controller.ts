@@ -43,6 +43,7 @@ import {
   listStaffTabGrants,
   resolveStaffTabProfileFlags,
   STAFF_TAB_PAGES,
+  VIEW_ONLY_STAFF_TABS,
 } from '../services/staff-tab-access.service.js';
 import { TIMEKEEPER_ROLE_CODE, expandTimekeeperAccessibleDepartmentIds, loadTimekeeperScopeSnapshot } from '../services/timekeeper-scope.service.js';
 import { loadPresenceViewGrant } from '../services/presence-view-grant.service.js';
@@ -178,12 +179,21 @@ async function buildProfileResponse(
   // «Проживание»/«Удержания» (миграция 351): права по РОЛИ — до инъекции персональных галочек ниже. Охват «вся
   // организация» — зеркало resolveAccessibleDepartmentIds === 'all' (админ без ограничения по компании, роль hr,
   // роль с all_departments_scope).
+  // «Заявки на поиск» (миграция 422) ставит только системный администратор — строгий охват, как у маршрута выдачи
+  // (staff-tab-access.controller): сбой чтения ограничения по компании — «нет».
+  const hiringGrantAllowed = !!role.is_admin && await isStrictOrgWide({
+    userId: profile.id,
+    isAdmin: true,
+    roleCode: role.code,
+    allDepartmentsScope: role.all_departments_scope === true,
+  });
   const staffTabFlags = resolveStaffTabProfileFlags({
     isAdmin: !!role.is_admin,
     rolePageAccess: page_access,
     orgWide: role.is_admin
       ? company_scope.roots === 'all'
       : role.code === 'hr' || role.all_departments_scope === true,
+    hiringGrantAllowed,
   });
 
   // Выдача персонального просмотра «Сотрудники на объектах» (миграция 409) — зеркало гардов маршрута: правка назначений,
@@ -284,7 +294,11 @@ async function buildProfileResponse(
   const staffTabGrants = role.is_admin ? [] : await listStaffTabGrants(profile.employee_id);
   for (const tab of staffTabGrants) {
     if (tab === 'onboarding') continue;
-    page_access[STAFF_TAB_PAGES[tab]] = { can_view: true, can_edit: true };
+    const key = STAFF_TAB_PAGES[tab];
+    // «Заявки на поиск» (миграция 422) — только просмотр доски: правку галочка не добавляет и не отнимает.
+    page_access[key] = VIEW_ONLY_STAFF_TABS.has(tab)
+      ? { can_view: true, can_edit: page_access[key]?.can_edit === true }
+      : { can_view: true, can_edit: true };
   }
 
   // Персональный просмотр «Сотрудники на объектах» (миграция 409) — зеркало последней ветки resolveEffectivePageAccess:
@@ -313,9 +327,10 @@ async function buildProfileResponse(
 
   // Вход в админку: по роли, по списку «Зарплаты» или по галочке вкладки кадров — эти разделы живут в админке, и
   // человеку на роли только с личным кабинетом иначе в них не попасть. Админ-ключи роли выше режутся по-прежнему
-  // только флагом роли. Галочка «Приём на работу» впускает только при включённом флаге.
+  // только флагом роли. Галочка «Приём на работу» впускает только при включённом флаге. Галочка «Заявки на поиск» в
+  // админку не впускает: доска открывается пунктом личного кабинета (/employee/hiring).
   const has_admin_access = roleHasAdminArea || payrollSectionAccess
-    || staffTabGrants.some(tab => tab !== 'onboarding') || onboardingScope === 'it' || presenceViewGrant;
+    || staffTabGrants.some(tab => !VIEW_ONLY_STAFF_TABS.has(tab)) || onboardingScope === 'it' || presenceViewGrant;
 
   const response: UserProfileResponse = {
     id: profile.id,

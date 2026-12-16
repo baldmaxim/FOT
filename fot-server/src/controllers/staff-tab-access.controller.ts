@@ -5,6 +5,10 @@
  * Гарды маршрута: /admin/users/access (GET — view, PUT — edit) и правка вкладки ПО РОЛИ (requireRolePageAccess) —
  * получивший галочку не может раздавать её дальше. Здесь же — охват «вся организация» у выдающего, и на выдачу, и на
  * снятие: галочка даёт всю организацию, распоряжаться ею может только тот, кто сам видит всю.
+ *
+ * «Заявки на поиск» (миграция 422): у ключа нет правки, а requireRolePageAccess читает сохранённый can_edit — поэтому
+ * гарда по ключу на маршруте нет, а здесь явная проверка: системный администратор со строгим охватом (isStrictOrgWide:
+ * сбой чтения ограничения по компании — «нет»). То же правило — у can_grant_staff_tabs.hiring в профиле.
  */
 import type { Response } from 'express';
 import { z } from 'zod';
@@ -13,6 +17,7 @@ import { query, queryOne, withTransaction } from '../config/postgres.js';
 import { auditService } from '../services/audit.service.js';
 import { resolveAccessibleDepartmentIds } from '../services/data-scope.service.js';
 import { getEmployeeState } from '../services/dormitory-stays.service.js';
+import { isStrictOrgWide } from '../services/presence-view-access.service.js';
 import { loadStaffTabGrant, setStaffTabGrant } from '../services/staff-tab-access.service.js';
 import { getIo } from '../socket/io-instance.js';
 import type { AuthenticatedRequest, StaffTab } from '../types/index.js';
@@ -23,6 +28,7 @@ const TAB_LABELS: Record<StaffTab, string> = {
   dormitory: 'Проживание',
   deductions: 'Удержания',
   onboarding: 'Приём на работу',
+  hiring: 'Заявки на поиск',
 };
 
 const NOT_ORG_WIDE = { success: false, error: 'Выдавать доступ может только тот, кто видит всю организацию' };
@@ -37,10 +43,26 @@ const loadEmployee = (employeeId: number) => queryOne<{ id: number; full_name: s
   [employeeId],
 );
 
+const NOT_SYSTEM_ADMIN = { success: false, error: 'Доступ к заявкам на поиск выдаёт только системный администратор' };
+
 /** Охват «вся организация» у выдающего: админ без ограничения по компании, кадровый админ. */
 const isOrgWide = async (req: AuthenticatedRequest): Promise<boolean> => (
   (await resolveAccessibleDepartmentIds(req)) === 'all'
 );
+
+/** «Заявки на поиск» — только системный администратор без ограничения по компании (строго). */
+const isSystemAdmin = async (req: AuthenticatedRequest): Promise<boolean> => !!req.user.is_admin && isStrictOrgWide({
+  userId: req.user.id,
+  isAdmin: true,
+  roleCode: req.user.role_code,
+  allDepartmentsScope: false,
+});
+
+/** Право распоряжаться галочкой вкладки; null — можно, иначе тело ответа 403. */
+const grantDenial = async (req: AuthenticatedRequest, tab: StaffTab): Promise<typeof NOT_ORG_WIDE | null> => {
+  if (tab === 'hiring') return (await isSystemAdmin(req)) ? null : NOT_SYSTEM_ADMIN;
+  return (await isOrgWide(req)) ? null : NOT_ORG_WIDE;
+};
 
 /** Причина отказа в выдаче: галочку получает только работающий сотрудник, не из архива и не подрядчик. */
 const grantRefusal = async (employeeId: number): Promise<string | null> => {
@@ -77,8 +99,9 @@ const makeController = (tab: StaffTab) => {
         res.status(404).json({ success: false, error: 'Сотрудник не найден' });
         return;
       }
-      if (!(await isOrgWide(req))) {
-        res.status(403).json(NOT_ORG_WIDE);
+      const denial = await grantDenial(req, tab);
+      if (denial) {
+        res.status(403).json(denial);
         return;
       }
       res.json({ success: true, data: { granted: await loadStaffTabGrant(employeeId, tab) } });
@@ -107,8 +130,9 @@ const makeController = (tab: StaffTab) => {
         res.status(404).json({ success: false, error: 'Сотрудник не найден' });
         return;
       }
-      if (!(await isOrgWide(req))) {
-        res.status(403).json(NOT_ORG_WIDE);
+      const denial = await grantDenial(req, tab);
+      if (denial) {
+        res.status(403).json(denial);
         return;
       }
       // Снятие — без проверки статуса: отозвать доступ можно всегда.
@@ -150,4 +174,5 @@ export const staffTabAccessController = {
   dormitory: makeController('dormitory'),
   deductions: makeController('deductions'),
   onboarding: makeController('onboarding'),
+  hiring: makeController('hiring'),
 };

@@ -51,15 +51,17 @@ interface IEmployeeAssignmentPanelProps {
 }
 
 type Tab = 'department' | 'brigade' | 'person' | 'object' | 'weekend' | 'timesheet_view' | 'brigade_output'
-  | 'dormitory_access' | 'deductions_access' | 'onboarding_access' | 'presence_access';
+  | 'dormitory_access' | 'deductions_access' | 'onboarding_access' | 'hiring_access' | 'presence_access';
 
 const ALL_TABS: readonly Tab[] = [
   'department', 'brigade', 'person', 'object', 'weekend', 'timesheet_view', 'brigade_output',
-  'dormitory_access', 'deductions_access', 'onboarding_access', 'presence_access',
+  'dormitory_access', 'deductions_access', 'onboarding_access', 'hiring_access', 'presence_access',
 ];
 
 /** Вкладки из одной галочки: строка поиска им не нужна. */
-const SINGLE_CHECKBOX_TABS: ReadonlySet<Tab> = new Set(['brigade_output', 'dormitory_access', 'deductions_access', 'onboarding_access']);
+const SINGLE_CHECKBOX_TABS: ReadonlySet<Tab> = new Set([
+  'brigade_output', 'dormitory_access', 'deductions_access', 'onboarding_access', 'hiring_access',
+]);
 
 const normalizeText = (value: string | null | undefined): string => (
   String(value || '')
@@ -120,6 +122,8 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
   const canGrantDeductions = profile?.can_grant_staff_tabs?.deductions === true;
   // «Приём на работу» (миграция 399): галочка ИТ — бланки приёма без зарплаты, только просмотр.
   const canGrantOnboarding = profile?.can_grant_staff_tabs?.onboarding === true;
+  // «Заявки на поиск» (миграция 422): доска заявок на свой отдел, только просмотр; ставит системный администратор.
+  const canGrantHiring = profile?.can_grant_staff_tabs?.hiring === true;
   // «Сотрудники на объектах» (миграция 409): экран и «Все объекты» по роли + правка назначений + вся организация.
   const canGrantPresenceView = profile?.can_grant_presence_view === true;
   const tabAllowed = useCallback(
@@ -129,9 +133,10 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
       && (tab !== 'dormitory_access' || canGrantDormitory)
       && (tab !== 'deductions_access' || canGrantDeductions)
       && (tab !== 'onboarding_access' || canGrantOnboarding)
+      && (tab !== 'hiring_access' || canGrantHiring)
       && (tab !== 'presence_access' || canGrantPresenceView),
     [allowedTabs, isAdmin, canGrantBrigadeOutput, canGrantDormitory, canGrantDeductions, canGrantOnboarding,
-      canGrantPresenceView],
+      canGrantHiring, canGrantPresenceView],
   );
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -224,6 +229,11 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
     tab: 'onboarding',
     employeeId: employee?.employee_id ?? null,
     enabled: isOpen && tabAllowed('onboarding_access'),
+  });
+  const hiringAccess = useStaffTabAccessDraft({
+    tab: 'hiring',
+    employeeId: employee?.employee_id ?? null,
+    enabled: isOpen && tabAllowed('hiring_access'),
   });
   const presenceAccess = usePresenceViewAccessDraft({
     employeeId: employee?.employee_id ?? null,
@@ -409,7 +419,7 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
   const hasChanges = hasDepartmentChanges || hasViewOnlyChanges || hasDeputyChanges || hasDirectChanges
     || hasObjectChanges || hasWeekendChanges || timesheetView.hasChanges || brigadeOutput.hasChanges
     || dormitoryAccess.hasChanges || deductionsAccess.hasChanges || onboardingAccess.hasChanges
-    || presenceAccess.hasChanges;
+    || hiringAccess.hasChanges || presenceAccess.hasChanges;
 
   const handleRequestClose = useCallback(() => {
     if (hasChanges) {
@@ -486,6 +496,7 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
     dormitoryAccess.reset();
     deductionsAccess.reset();
     onboardingAccess.reset();
+    hiringAccess.reset();
     presenceAccess.reset();
     setSearchQuery('');
   };
@@ -570,6 +581,9 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
       }
       if (onboardingAccess.hasChanges) {
         await onboardingAccess.save();
+      }
+      if (hiringAccess.hasChanges) {
+        await hiringAccess.save();
       }
       // 8) «Сотрудники на объектах» — галочка и объекты одним запросом.
       if (presenceAccess.hasChanges) {
@@ -741,6 +755,15 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
               onClick={() => { setActiveTab('onboarding_access'); setSearchQuery(''); }}
             >
               Приём на работу ({onboardingAccess.granted ? 1 : 0})
+            </button>
+          )}
+          {tabAllowed('hiring_access') && (
+            <button
+              type="button"
+              className={`${styles.assignmentPanelTab} ${activeTab === 'hiring_access' ? styles.assignmentPanelTabActive : ''}`}
+              onClick={() => { setActiveTab('hiring_access'); setSearchQuery(''); }}
+            >
+              Заявки на поиск ({hiringAccess.granted ? 1 : 0})
             </button>
           )}
           {tabAllowed('presence_access') && (
@@ -928,6 +951,16 @@ export const EmployeeAssignmentPanel: FC<IEmployeeAssignmentPanelProps> = ({
               onToggle={onboardingAccess.toggle}
               loading={onboardingAccess.isLoading}
               error={onboardingAccess.isError}
+            />
+          )}
+
+          {activeTab === 'hiring_access' && (
+            <StaffTabAccessTab
+              label="Подавать заявки на поиск сотрудников"
+              checked={hiringAccess.granted}
+              onToggle={hiringAccess.toggle}
+              loading={hiringAccess.isLoading}
+              error={hiringAccess.isError}
             />
           )}
 

@@ -3,6 +3,9 @@
  * всей организации, не меняя роль. Выдают в «Система → Назначения сотрудников».
  * Галочка «Приём на работу» (миграция 399, ИТ) — только просмотр бланков без зарплаты и только при включённом флаге:
  * её ключ решает hiring-onboarding-access.service, ветка в resolveEffectivePageAccess стоит раньше общей.
+ * Галочка «Заявки на поиск» (миграция 422) — только просмотр доски заявок на поиск сотрудников, без входа в админку
+ * (пункт в личном кабинете). Подать заявку можно на свой отдел, утвердить кандидата по ней — нет: это начальник отдела.
+ * Ставит её только системный администратор (строгий охват «вся организация»), правка по роли тут ни при чём.
  *
  * Галочка открывает только ключ своей вкладки: resolveEffectivePageAccess пропускает её до гейта admin_access, а охват
  * «все сотрудники» включают сами контроллеры вкладок (staff-deductions, dormitory-stays). Раздел «Зарплата» и
@@ -13,13 +16,17 @@ import type { PoolClient } from 'pg';
 import { query } from '../config/postgres.js';
 import type { AuthenticatedRequest, StaffTab } from '../types/index.js';
 
-export const STAFF_TABS: readonly StaffTab[] = ['dormitory', 'deductions', 'onboarding'];
+export const STAFF_TABS: readonly StaffTab[] = ['dormitory', 'deductions', 'onboarding', 'hiring'];
+
+/** Галочки, которые открывают ключ только на просмотр и не дают входа в админку. */
+export const VIEW_ONLY_STAFF_TABS: ReadonlySet<StaffTab> = new Set<StaffTab>(['onboarding', 'hiring']);
 
 /** Вкладка → ключ страницы, который она открывает. */
 export const STAFF_TAB_PAGES: Readonly<Record<StaffTab, string>> = {
   dormitory: '/staff-control/dormitory',
   deductions: '/staff-control/deductions',
   onboarding: '/staff-control/onboarding',
+  hiring: '/staff-control/hiring',
 };
 
 /** Вкладка по ключу страницы; null — ключ галочкой не выдаётся. */
@@ -101,15 +108,23 @@ export interface IStaffTabProfileFlags {
  * Поля профиля для фронта — зеркало серверных гардов: roleEdit = resolveRolePageAccess(ключ, 'edit') (is_admin или
  * матрица роли, уже очищенная от админ-ключей у роли без админки), canGrant = roleEdit и
  * resolveAccessibleDepartmentIds === 'all' (orgWide считает вызывающий).
+ * «Заявки на поиск» — не по матрице: roleEdit = is_admin, canGrant = hiringGrantAllowed (системный администратор со
+ * строгим охватом — то же правило, что у маршрута выдачи в staff-tab-access.controller).
  */
 export function resolveStaffTabProfileFlags(input: {
   isAdmin: boolean;
   rolePageAccess: Record<string, { can_view: boolean; can_edit: boolean } | undefined>;
   orgWide: boolean;
+  hiringGrantAllowed: boolean;
 }): IStaffTabProfileFlags {
   const roleEdit = {} as Record<StaffTab, boolean>;
   const canGrant = {} as Record<StaffTab, boolean>;
   for (const tab of STAFF_TABS) {
+    if (tab === 'hiring') {
+      roleEdit[tab] = input.isAdmin;
+      canGrant[tab] = input.isAdmin && input.hiringGrantAllowed;
+      continue;
+    }
     roleEdit[tab] = input.isAdmin || input.rolePageAccess[STAFF_TAB_PAGES[tab]]?.can_edit === true;
     canGrant[tab] = roleEdit[tab] && input.orgWide;
   }

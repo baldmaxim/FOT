@@ -86,6 +86,7 @@ vi.mock('../controllers/staff-tab-access.controller.js', () => ({
     dormitory: h.stubController('grantDormitory'),
     deductions: h.stubController('grantDeductions'),
     onboarding: h.stubController('grantOnboarding'),
+    hiring: h.stubController('grantHiring'),
   },
 }));
 
