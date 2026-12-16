@@ -136,13 +136,15 @@ const prepareRows = async (
     { requireApproval: false, withCalcs: true },
   );
   const ids = page.rows.map(row => row.employee_id);
-  const [movements, positions, approvals, exports] = await Promise.all([
+  // Не называть переменную `exports`: в сборке CommonJS она заслоняет exports модуля, и вызов своей экспортируемой
+  // функции (organizationByInn) падает «is not a function» — в tsx/vitest (ESM) это не видно.
+  const [movements, positions, approvals, remainderExports] = await Promise.all([
     loadMovements(null, ids),
     loadPositions(null, ids),
     listRemainderApprovals(month),
     listRemainderExports(month),
   ]);
-  const pendingExports = new Set(exports.filter(item => !item.consumed).map(item => item.employee_id));
+  const pendingExports = new Set(remainderExports.filter(item => !item.consumed).map(item => item.employee_id));
   const approvalOf = new Map(approvals.map(approval => [approval.employee_id, approval] as const));
 
   const rows = page.rows.map((row): IPreparedRow => {
