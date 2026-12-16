@@ -61,6 +61,7 @@ const LABELS: Record<string, string> = {
   'done:unblocked': 'снят',
   'done:never_blocked': 'не блокировался',
   'done:unblocked_elsewhere': 'разблокирован не скриптом',
+  'done:profile_deleted': 'профиль удалён в Sigur',
   'keep:blocked_by_other': 'оставлен: заблокирован другими после скрипта',
   'keep:blocked_after_unblock': 'оставлен: заблокирован после снятия',
   'keep:holder_changed': 'оставлен: сменился держатель',

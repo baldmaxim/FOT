@@ -163,7 +163,7 @@ export type UnblockDecision =
   | { kind: 'record_unblock'; refId: number }
   /** Снятие совпало со сменой держателя: пропуск ждёт одобрения, профиль открыт — закрыть. */
   | { kind: 'compensate'; refId: number }
-  | { kind: 'done'; reason: 'unblocked' | 'never_blocked' | 'unblocked_elsewhere' }
+  | { kind: 'done'; reason: 'unblocked' | 'never_blocked' | 'unblocked_elsewhere' | 'profile_deleted' }
   | { kind: 'keep'; reason: KeepReason }
   | { kind: 'open'; reason: 'unconfirmed_block' | 'unknown_state' };
 

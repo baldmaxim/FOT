@@ -105,7 +105,7 @@ beforeEach(() => {
   factsById = new Map();
   recordsById = new Map();
   liveById = new Map();
-  h.clientQuery.mockResolvedValue({ rows: [] });
+  h.clientQuery.mockImplementation(async (sql: string) => ({ rows: sql.includes('unlock') ? [{ released: true }] : [] }));
   h.verifyTargets.mockResolvedValue('root-id');
   h.loadMarkers.mockResolvedValue({ unblockStarted: false, closedAt: null, snapshots: new Map() });
   h.listDepartmentProfiles.mockImplementation(async (target: { orgDepartmentId: string }) => ({
@@ -160,7 +160,7 @@ describe('runOrgBlockPeriod: фаза блокировки', () => {
     h.clientQuery.mockImplementation(async (sql: string) => {
       if (sql.includes('pg_advisory_lock')) order.push('lock');
       if (sql.includes('pg_advisory_unlock')) order.push('unlock');
-      return { rows: [] };
+      return { rows: sql.includes('unlock') ? [{ released: true }] : [] };
     });
     h.insertAttempt.mockImplementation(async () => { order.push('attempt'); return 101; });
     h.blockEmployee.mockImplementation(async () => { order.push('sigur'); });
@@ -174,7 +174,14 @@ describe('runOrgBlockPeriod: фаза блокировки', () => {
       action: 'block', mode: 'blocked', org_department_id: FORUM, pass_id: 'pass-1', holder_id: 'holder-1',
     });
     expect(h.insertConfirm).toHaveBeenCalledWith(expect.anything(), 1, 101, 'block', 'call', report.runId);
-    expect(h.release).toHaveBeenCalled();
+    expect(h.release).toHaveBeenCalledWith(undefined);
+  });
+
+  it('лок не снялся — соединение закрывается, а не возвращается в пул', async () => {
+    setProfile(profile(1, false));
+    h.clientQuery.mockImplementation(async (sql: string) => ({ rows: sql.includes('unlock') ? [{ released: false }] : [] }));
+    await runOrgBlockPeriod({ apply: true, now: IN_PERIOD });
+    expect(h.release).toHaveBeenCalledWith(expect.any(Error));
   });
 
   it('снимок «заблокированы до периода» пишется один раз, до блокировок', async () => {
@@ -191,7 +198,7 @@ describe('runOrgBlockPeriod: фаза блокировки', () => {
       unblockStarted: false, closedAt: null, snapshots: new Map([[FORUM, []], [EST, []]]),
     });
     h.insertAttempt.mockResolvedValue(200);
-    h.clientQuery.mockResolvedValue({ rows: [] });
+    h.clientQuery.mockImplementation(async (sql: string) => ({ rows: sql.includes('unlock') ? [{ released: true }] : [] }));
     await runOrgBlockPeriod({ apply: true, now: IN_PERIOD });
     expect(h.writeMarker.mock.calls.filter(call => call[0] === 'snapshot')).toHaveLength(0);
   });
@@ -320,6 +327,16 @@ describe('runOrgBlockPeriod: снятие и сверка', () => {
     const next = await runOrgBlockPeriod({ apply: true, now: new Date(AFTER.getTime() + 3600_000) });
     expect(next.phase).toBe('closed');
     expect(h.listDepartmentProfiles).not.toHaveBeenCalled();
+  });
+
+  it('профиль удалён в Sigur — снимать нечего, сверке не мешает', async () => {
+    factsById.set(1, fact(1));
+    recordsById.set(1, [ownRecord(50, 1, 'block', true, blockedAt)]);
+    h.loadMarkers.mockResolvedValue({ unblockStarted: true, closedAt: null, snapshots: new Map() });
+    const report = await runOrgBlockPeriod({ apply: true, now: AFTER });
+    expect(report.items[0].decision).toBe('done:profile_deleted');
+    expect(h.unblockEmployee).not.toHaveBeenCalled();
+    expect(report.closedNow).toBe(true);
   });
 
   it('прогон, который сам снимал, сверку не закрывает', async () => {

@@ -114,10 +114,11 @@ const withProfileLock = async <T>(sigurId: number, work: (client: PoolClient) =>
     try {
       return await work(client);
     } finally {
+      // Лок не снят — соединение не возвращаем в пул: закроется, и сервер снимет лок сам.
       try {
-        await client.query('SELECT pg_advisory_unlock(hashtext($1))', [key]);
+        const res = await client.query<{ released: boolean }>('SELECT pg_advisory_unlock(hashtext($1)) AS released', [key]);
+        if (res.rows[0]?.released !== true) broken = new Error(`Лок профиля ${sigurId} не снят`);
       } catch (error) {
-        // Соединение закроется — сервер снимет сессионный лок сам.
         broken = error instanceof Error ? error : new Error(String(error));
       }
     }
@@ -361,17 +362,18 @@ const runUnblockPhase = async (
     const facts = await loadFacts(null, target, ids, ctx.rootId, ctx.now);
     const records = await loadRecords(null, ids);
     for (const sigurId of ids) {
-      // Ушедших из отдела в списке нет: читаем поштучно.
-      const live = listed.get(sigurId) ?? await readLiveProfile(sigurId, ctx.connection)
-        ?? { sigurId, name: `Профиль ${sigurId}`, blocked: null, departmentId: null };
+      // Ушедших из отдела в списке нет: читаем поштучно. Профиль удалён в Sigur — снимать нечего.
+      const live = listed.get(sigurId) ?? await readLiveProfile(sigurId, ctx.connection);
       const fact = facts.get(sigurId);
       if (!fact) continue;
-      const decision = decideUnblock(fact, live, records.get(sigurId) ?? ([] as IBlockRecord[]), target.sigurDepartmentId);
+      const decision: UnblockDecision = live
+        ? decideUnblock(fact, live, records.get(sigurId) ?? ([] as IBlockRecord[]), target.sigurDepartmentId)
+        : { kind: 'done', reason: 'profile_deleted' };
       decisions.push(decision);
       const item: IOrgBlockItem = {
         sigurId,
         orgName: target.name,
-        name: live.name,
+        name: live?.name ?? `Профиль ${sigurId}`,
         passNumber: fact.passNumber,
         decision: decisionLabel(decision),
       };
