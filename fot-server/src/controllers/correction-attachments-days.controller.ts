@@ -11,6 +11,7 @@ import {
   listDayCorrectionAttachments,
   loadAdjustmentDaysByIds,
   loadCorrectionDocumentDays,
+  loadForeignCorrectionDocumentIds,
   removeCorrectionDocument,
   type ICorrectionDay,
 } from '../services/correction-attachments-days.service.js';
@@ -226,8 +227,10 @@ const listDay = async (req: AuthenticatedRequest, res: Response): Promise<void> 
     }
 
     const items = await listDayCorrectionAttachments(employeeId, workDate);
-    const ownIds = items.filter(item => item.source === 'adjustment').map(item => item.id);
-    const daysByDoc = await loadCorrectionDocumentDays(ownIds);
+    const adjustmentIds = items.filter(item => item.source === 'adjustment').map(item => item.id);
+    // Вложение заявления, видное и в корректировке, убирается в карточке заявления — 🗑 не показываем.
+    const foreignIds = await loadForeignCorrectionDocumentIds(adjustmentIds);
+    const daysByDoc = await loadCorrectionDocumentDays(adjustmentIds.filter(id => !foreignIds.has(id)));
     const data = await Promise.all(items.map(async (item) => {
       const days = item.source === 'adjustment' ? daysByDoc.get(item.id) ?? [] : [];
       const canDelete = days.length > 0 && await canRemoveFromDays(req, days);

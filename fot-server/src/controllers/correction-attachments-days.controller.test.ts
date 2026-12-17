@@ -43,6 +43,7 @@ const { svc, FileError } = vi.hoisted(() => {
       listDayCorrectionAttachments: vi.fn(),
       loadAdjustmentDaysByIds: vi.fn(),
       loadCorrectionDocumentDays: vi.fn(),
+      loadForeignCorrectionDocumentIds: vi.fn(async () => new Set<number>()),
       removeCorrectionDocument: vi.fn(),
     },
   };
@@ -93,6 +94,7 @@ beforeEach(() => {
   bulkAllowedMock.mockResolvedValue(undefined);
   guard.checkDaysEditable.mockResolvedValue(null);
   guard.canViewDay.mockResolvedValue(true);
+  svc.loadForeignCorrectionDocumentIds.mockResolvedValue(new Set<number>());
   guard.canRemoveFromDays.mockResolvedValue(true);
   svc.attachCorrectionFile.mockResolvedValue({
     attachment: ATTACHMENT,
@@ -258,6 +260,21 @@ describe('listDay', () => {
     expect(data[0]).toMatchObject({ id: 1, can_delete: true, linked_days: 2, linked_employees: 2 });
     expect(data[1]).toMatchObject({ id: 2, can_delete: false, linked_days: null, linked_employees: null });
     expect(data[2]).toMatchObject({ id: 3, can_delete: false, linked_days: null });
+  });
+
+  it('вложение заявления со ссылкой на корректировку — без 🗑, дни не грузим', async () => {
+    svc.listDayCorrectionAttachments.mockResolvedValue([{ ...ATTACHMENT, id: 1 }, { ...ATTACHMENT, id: 4 }]);
+    svc.loadForeignCorrectionDocumentIds.mockResolvedValue(new Set([4]));
+    svc.loadCorrectionDocumentDays.mockResolvedValue(new Map([[1, [{ employeeId: 10, workDate: '2026-12-20' }]]]));
+
+    const res = makeRes();
+    await ctrl.listDay(listReq({ employee_id: '10', work_date: '2026-12-20' }), res);
+
+    const data = (res.body as { data: Array<Record<string, unknown>> }).data;
+    expect(svc.loadForeignCorrectionDocumentIds).toHaveBeenCalledWith([1, 4]);
+    expect(svc.loadCorrectionDocumentDays).toHaveBeenCalledWith([1]);
+    expect(data[0]).toMatchObject({ id: 1, can_delete: true, linked_days: 1 });
+    expect(data[1]).toMatchObject({ id: 4, can_delete: false, linked_days: null });
   });
 });
 

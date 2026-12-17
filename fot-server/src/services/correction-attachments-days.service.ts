@@ -303,6 +303,29 @@ export async function isCorrectionDocument(documentId: number): Promise<boolean>
   return row != null;
 }
 
+/**
+ * Документы, которые нельзя убрать как файл корректировки: вложение заявления (documents.leave_request_id)
+ * или есть ссылка, кроме своей корректировки и ленивой «документы сотрудника». То же правило, что 'foreign'
+ * в removeCorrectionDocument, — окно дня не показывает 🗑, который всё равно получит отказ.
+ */
+export async function loadForeignCorrectionDocumentIds(documentIds: readonly number[]): Promise<Set<number>> {
+  const ids = [...new Set(documentIds)].filter(id => Number.isInteger(id) && id > 0);
+  if (ids.length === 0) return new Set();
+  const rows = await query<{ id: number | string }>(
+    `SELECT d.id
+       FROM documents d
+      WHERE d.id = ANY($1::int[])
+        AND (d.leave_request_id IS NOT NULL
+          OR EXISTS (
+            SELECT 1 FROM document_links dl
+             WHERE dl.document_id = d.id
+               AND NOT (dl.purpose IS NOT DISTINCT FROM $3 AND dl.entity_type IN ($2, 'employee'))
+          ))`,
+    [ids, CORRECTION_ATTACHMENT_ENTITY_TYPE, CORRECTION_ATTACHMENT_PURPOSE],
+  );
+  return new Set(rows.map(row => Number(row.id)));
+}
+
 export interface IRemoveCorrectionDocumentResult {
   r2Key: string;
   fileName: string;

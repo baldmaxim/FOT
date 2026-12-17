@@ -109,6 +109,27 @@ describe('Documents API: исключение hr_*', () => {
     expect(r2Service.deleteObject).not.toHaveBeenCalled();
   });
 
+  it('delete файла корректировки табеля → 409 (убирается в окне дня), R2 и БД не трогает', async () => {
+    const { r2Service } = await import('../services/r2.service.js');
+    vi.mocked(r2Service.deleteObject).mockClear();
+    pgQueryOne
+      .mockResolvedValueOnce({ r2_key: 'k', employee_id: 7, category: 'timesheet_correction', deleted_at: null })
+      .mockResolvedValueOnce({ ok: 1 });
+    const res = makeRes();
+    await documentsController.remove(req({ params: { id: '5' } }), res);
+    expect(res.statusCode).toBe(409);
+    expect(pgExecute).not.toHaveBeenCalled();
+    expect(r2Service.deleteObject).not.toHaveBeenCalled();
+  });
+
+  it('delete вложения заявления, видного и в корректировке, — ссылку на корректировку не проверяет', async () => {
+    pgQueryOne.mockResolvedValueOnce({ r2_key: 'k', employee_id: 7, category: 'leave_request_attachment', deleted_at: null });
+    const res = makeRes();
+    await documentsController.remove(req({ params: { id: '5' } }), res);
+    expect(res.statusCode).not.toBe(409);
+    expect(pgQueryOne.mock.calls.some(([sql]) => String(sql).includes('attendance_adjustment'))).toBe(false);
+  });
+
   it('upload с категорией hr_* → 400', async () => {
     const res = makeRes();
     await documentsController.uploadFile(

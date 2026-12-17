@@ -37,20 +37,9 @@ vi.mock('../config/postgres.js', async () => {
   };
 });
 
-// Замки табеля: те же advisory-локи (сотрудник, ГГГГММ), что у подачи; «закрытые дни» — тестовая таблица.
-vi.mock('./timesheet-lock.service.js', () => ({
-  lockTimesheetMonthsOnClient: async (
-    client: import('pg').PoolClient,
-    pairs: ReadonlyArray<{ employeeId: number; workDate: string }>,
-  ) => {
-    const keys = [...new Map(pairs.map(p => {
-      const month = Number(p.workDate.slice(0, 4)) * 100 + Number(p.workDate.slice(5, 7));
-      return [`${p.employeeId}|${month}`, [p.employeeId, month] as const];
-    })).values()].sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
-    for (const [employeeId, month] of keys) {
-      await client.query('SELECT pg_advisory_xact_lock($1::int, $2::int)', [employeeId, month]);
-    }
-  },
+// Замки табеля — настоящий lockTimesheetMonthsOnClient (тот же, что у подачи); «закрытые дни» — тестовая таблица.
+vi.mock('./timesheet-lock.service.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./timesheet-lock.service.js')>()),
   findApprovalLocksForEmployeeDates: async (
     pairs: ReadonlyArray<{ employeeId: number; workDate: string }>,
     exec?: import('pg').PoolClient,
@@ -75,9 +64,11 @@ import {
   CorrectionFileError,
   listDayCorrectionAttachments,
   loadCorrectionDocumentDays,
+  loadForeignCorrectionDocumentIds,
   removeCorrectionDocument,
 } from './correction-attachments-days.service.js';
 import { purgeCorrectionAttachments } from './correction-attachments.service.js';
+import { lockTimesheetMonthsOnClient } from './timesheet-lock.service.js';
 
 const run = (sql: string, params?: unknown[]) => pg.pool!.query(sql, params);
 
@@ -232,7 +223,7 @@ describe.skipIf(!PG_URL)('один файл на выделенные дни (Po
     const submit = await pg.pool!.connect();
     try {
       await submit.query('BEGIN');
-      await submit.query('SELECT pg_advisory_xact_lock(10, 202612)');
+      await lockTimesheetMonthsOnClient(submit, [{ employeeId: 10, workDate: '2026-12-16' }]);
       await submit.query(`INSERT INTO closed_days VALUES (10, '2026-12-16')`);
 
       let settled = false;
@@ -290,6 +281,18 @@ describe.skipIf(!PG_URL)('один файл на выделенные дни (Po
       expect(await countDocs()).toBe(1);
     });
 
+    it('«чужие» для окна дня — те же, что отказ удаления', async () => {
+      const own = await setup();
+      await adjustment(30, '2026-12-17');
+      const { attachment: byLink } = await attach(days([30, '2026-12-17']), SHA_B);
+      await run(`INSERT INTO document_links (document_id, entity_type, entity_id, purpose)
+                 VALUES ($1, 'leave_request', '5', 'leave_request_attachment'),
+                        ($2, 'employee', '10', 'timesheet_correction')`, [byLink.id, own]);
+      expect([...await loadForeignCorrectionDocumentIds([own, byLink.id])]).toEqual([byLink.id]);
+      await run('UPDATE documents SET leave_request_id = 5 WHERE id = $1', [own]);
+      expect([...await loadForeignCorrectionDocumentIds([own, byLink.id])].sort()).toEqual([own, byLink.id].sort());
+    });
+
     it('в подтверждении было другое число дней — changed', async () => {
       const id = await setup();
       await expect(removeCorrectionDocument({ documentId: id, expectedDays: 1, checkClosed: true }))
@@ -311,7 +314,7 @@ describe.skipIf(!PG_URL)('один файл на выделенные дни (Po
       const submit = await pg.pool!.connect();
       try {
         await submit.query('BEGIN');
-        await submit.query('SELECT pg_advisory_xact_lock(20, 202612)');
+        await lockTimesheetMonthsOnClient(submit, [{ employeeId: 20, workDate: '2026-12-31' }]);
         await submit.query(`INSERT INTO closed_days VALUES (20, '2026-12-16')`);
         const pending = removeCorrectionDocument({ documentId: id, expectedDays: 2, checkClosed: true });
         pending.catch(() => undefined);
