@@ -144,6 +144,9 @@ export const AUDIT_ACTIONS = {
   // «Файлы дня» в окне дня табеля (кадровый админ): файл приложен / удалён.
   TIMESHEET_DAY_FILE_UPLOADED: 'TIMESHEET_DAY_FILE_UPLOADED',
   TIMESHEET_DAY_FILE_DELETED: 'TIMESHEET_DAY_FILE_DELETED',
+  // Файл корректировки на выделенные дни («Приложить файл» режима корректировок) / убран со всех дней.
+  TIMESHEET_CORRECTION_FILE_ATTACHED: 'TIMESHEET_CORRECTION_FILE_ATTACHED',
+  TIMESHEET_CORRECTION_FILE_DELETED: 'TIMESHEET_CORRECTION_FILE_DELETED',
   // Файлы шаблона графика работы (миграция 376): файл приложен / удалён.
   WORK_SCHEDULE_FILE_UPLOADED: 'WORK_SCHEDULE_FILE_UPLOADED',
   WORK_SCHEDULE_FILE_DELETED: 'WORK_SCHEDULE_FILE_DELETED',

@@ -1562,7 +1562,7 @@ async function resolvePlannedHoursByItems(items: Array<{ employee_id: number; wo
   }));
 }
 
-async function canAccessEmployeeForTimesheetDate(
+export async function canAccessEmployeeForTimesheetDate(
   req: AuthenticatedRequest,
   employeeId: number | null | undefined,
   workDate: string,

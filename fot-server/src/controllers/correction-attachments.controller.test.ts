@@ -32,11 +32,28 @@ const { loadAdjustmentsByIdsMock, createForManyMock, loadByIdMock, sourceRequest
 vi.mock('../services/correction-attachments.service.js', () => ({
   createCorrectionAttachment: vi.fn(),
   createCorrectionAttachmentForMany: createForManyMock,
-  deleteCorrectionAttachment: vi.fn(),
   listCorrectionAttachments: vi.fn(),
   loadAdjustmentsByIds: loadAdjustmentsByIdsMock,
   loadCorrectionAdjustmentById: loadByIdMock,
-  loadCorrectionDocumentEmployeeIds: vi.fn(),
+}));
+
+const { daysSvc, FileError } = vi.hoisted(() => {
+  class FileErrorImpl extends Error {
+    constructor(readonly code: string, message: string) { super(message); }
+  }
+  return {
+    FileError: FileErrorImpl,
+    daysSvc: {
+      isDocumentLinkedToAdjustment: vi.fn(async () => true),
+      loadCorrectionDocumentDays: vi.fn(),
+      removeCorrectionDocument: vi.fn(),
+    },
+  };
+});
+vi.mock('../services/correction-attachments-days.service.js', () => ({ ...daysSvc, CorrectionFileError: FileError }));
+vi.mock('../services/audit.service.js', () => ({
+  auditService: { logFromRequest: vi.fn(async () => undefined) },
+  AUDIT_ACTIONS: { TIMESHEET_CORRECTION_FILE_DELETED: 'TIMESHEET_CORRECTION_FILE_DELETED' },
 }));
 vi.mock('../services/correction-source-request.service.js', () => ({
   loadCorrectionSourceRequest: sourceRequestMock,
@@ -176,5 +193,52 @@ describe('correctionAttachmentsController.sourceRequest', () => {
     const res = makeRes();
     await correctionAttachmentsController.sourceRequest(makeIdReq('5'), res);
     expect(res.body).toEqual({ success: true, data: null });
+  });
+});
+
+describe('correctionAttachmentsController.remove («Согласования → Табели»)', () => {
+  const removeReq = (): never => ({ params: { id: '5', attId: '700' }, user: { id: 'approver' } } as never);
+  const ADJ = { id: 5, employee_id: 10, work_date: '2026-12-16', source_type: 'manual', source_id: 'manual' };
+
+  beforeEach(() => {
+    loadByIdMock.mockResolvedValue(ADJ);
+    daysSvc.isDocumentLinkedToAdjustment.mockResolvedValue(true);
+    daysSvc.loadCorrectionDocumentDays.mockResolvedValue(new Map([[700, [
+      { employeeId: 10, workDate: '2026-12-16' },
+      { employeeId: 20, workDate: '2026-12-16' },
+    ]]]));
+    daysSvc.removeCorrectionDocument.mockResolvedValue({ r2Key: 'k700', fileName: 'Служебка.pdf', days: [] });
+  });
+
+  it('общий файл: нет доступа ко второму сотруднику — 403, ничего не удаляется', async () => {
+    accessMock.mockImplementation(async (_req: unknown, employeeId: number) => employeeId !== 20);
+    const res = makeRes();
+    await correctionAttachmentsController.remove(removeReq(), res);
+    expect(res.statusCode).toBe(403);
+    expect(daysSvc.removeCorrectionDocument).not.toHaveBeenCalled();
+  });
+
+  it('удаляет со всех дней без проверки закрытого периода (проверяющий поданного табеля)', async () => {
+    const res = makeRes();
+    await correctionAttachmentsController.remove(removeReq(), res);
+    expect(res.statusCode).toBe(200);
+    expect(daysSvc.removeCorrectionDocument).toHaveBeenCalledWith({ documentId: 700, expectedDays: null, checkClosed: false });
+    expect(r2Mock.deleteObject).toHaveBeenCalledWith('k700');
+  });
+
+  it('файл заявления — 409, R2 не трогаем', async () => {
+    daysSvc.removeCorrectionDocument.mockRejectedValue(new FileError('foreign', 'Файл прикреплён к исходной заявке'));
+    const res = makeRes();
+    await correctionAttachmentsController.remove(removeReq(), res);
+    expect(res.statusCode).toBe(409);
+    expect(r2Mock.deleteObject).not.toHaveBeenCalled();
+  });
+
+  it('файл не этой корректировки — 409 без удаления', async () => {
+    daysSvc.isDocumentLinkedToAdjustment.mockResolvedValue(false);
+    const res = makeRes();
+    await correctionAttachmentsController.remove(removeReq(), res);
+    expect(res.statusCode).toBe(409);
+    expect(daysSvc.removeCorrectionDocument).not.toHaveBeenCalled();
   });
 });

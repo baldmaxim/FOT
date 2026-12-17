@@ -15,6 +15,7 @@ import { cacheWithShortTtlForToday } from '../middleware/skipCacheForToday.js';
 import { serverTiming } from '../middleware/serverTiming.js';
 import type { AuthenticatedRequest } from '../types/index.js';
 import correctionAttachmentsRouter from './correction-attachments.routes.js';
+import { noStore } from '../middleware/noStore.js';
 import timesheetDayFilesRouter from './timesheet-day-files.routes.js';
 
 const router = Router();
@@ -363,6 +364,8 @@ router.post(
 router.get(
   '/corrections',
   requireAnyPageAccess(['/timesheet', '/timesheet-hr'], 'view'),
+  // 📎N журнала после «Приложить файл» / 🗑 — с сервера, не из 30-секундного кеша браузера.
+  noStore,
   timesheetController.listCorrections
 );
 

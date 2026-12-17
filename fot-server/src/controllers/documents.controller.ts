@@ -411,6 +411,18 @@ const remove = async (req: AuthenticatedRequest, res: Response): Promise<void> =
       res.status(404).json({ success: false, error: 'Документ не найден' });
       return;
     }
+    // Файл корректировки табеля (может лежать на многих днях) убирается только своим путём — с
+    // проверкой закрытого периода и доступа ко всем дням, а не по одному сотруднику документа.
+    const correctionLink = await queryOne<{ ok: number }>(
+      `SELECT 1 AS ok FROM document_links
+        WHERE document_id = $1 AND entity_type = 'attendance_adjustment' AND purpose = 'timesheet_correction'
+        LIMIT 1`,
+      [id],
+    );
+    if (correctionLink) {
+      res.status(409).json({ success: false, error: 'Файл приложен к дням табеля — уберите его в окне дня табеля' });
+      return;
+    }
     if (!(await canWriteEmployeeInScope(req, doc.employee_id))) {
       res.status(403).json({ success: false, error: 'Нет доступа к сотруднику' });
       return;

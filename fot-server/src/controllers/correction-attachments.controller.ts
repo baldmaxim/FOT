@@ -5,36 +5,29 @@ import {
 import { r2Service } from '../services/r2.service.js';
 import { sanitizeFileName } from '../utils/file-validation.utils.js';
 import { decodeMulterFilename } from '../utils/multer-filename.utils.js';
+import { isCorrectionFileMimeAllowed } from '../utils/correction-file-mime.js';
 import type { AuthenticatedRequest } from '../types/index.js';
 import {
   createCorrectionAttachment,
   createCorrectionAttachmentForMany,
-  deleteCorrectionAttachment,
   listCorrectionAttachments,
   loadAdjustmentsByIds,
   loadCorrectionAdjustmentById,
-  loadCorrectionDocumentEmployeeIds,
 } from '../services/correction-attachments.service.js';
+import {
+  CorrectionFileError,
+  isDocumentLinkedToAdjustment,
+  loadCorrectionDocumentDays,
+  removeCorrectionDocument,
+} from '../services/correction-attachments-days.service.js';
+import { auditService, AUDIT_ACTIONS } from '../services/audit.service.js';
 import { loadCorrectionSourceRequest } from '../services/correction-source-request.service.js';
 
 interface MulterRequest extends AuthenticatedRequest {
   file?: Express.Multer.File;
 }
 
-const ALLOWED_MIME_PREFIXES = ['image/'];
-const ALLOWED_MIME_EXACT = new Set([
-  'application/pdf',
-  'application/msword',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'application/vnd.ms-excel',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'text/plain',
-]);
-
-const isMimeAllowed = (mime: string): boolean => {
-  if (ALLOWED_MIME_EXACT.has(mime)) return true;
-  return ALLOWED_MIME_PREFIXES.some(prefix => mime.startsWith(prefix));
-};
+const isMimeAllowed = isCorrectionFileMimeAllowed;
 
 const parseAdjustmentId = (raw: string): number | null => {
   const id = Number(raw);
@@ -280,6 +273,11 @@ const uploadBulk = async (req: MulterRequest, res: Response): Promise<void> => {
   }
 };
 
+/**
+ * Удаление файла корректировки через конкретную корректировку — «Согласования → Табели» (проверяющий
+ * убирает файл у поданного табеля, поэтому закрытый период здесь не проверяется — как и раньше).
+ * Файл снимается со ВСЕХ дней: нужен доступ ко всем их сотрудникам.
+ */
 const remove = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const adjustmentId = parseAdjustmentId(req.params.id);
@@ -290,19 +288,7 @@ const remove = async (req: AuthenticatedRequest, res: Response): Promise<void> =
     }
     const adj = await ensureAdjustmentAccess(req, res, adjustmentId);
     if (!adj) return;
-
-    // Полное удаление снимает файл со всех привязанных дней → проверяем доступ ко всем
-    // сотрудникам этих дней (после фикса — один и тот же, но защищаемся от чужих связей).
-    const linkedEmployeeIds = await loadCorrectionDocumentEmployeeIds(documentId);
-    for (const empId of linkedEmployeeIds) {
-      if (!(await canWriteEmployeeInScope(req, empId))) {
-        res.status(403).json({ success: false, error: 'Нет доступа к части связанных дней' });
-        return;
-      }
-    }
-
-    const result = await deleteCorrectionAttachment(adjustmentId, documentId);
-    if (!result.owned) {
+    if (!(await isDocumentLinkedToAdjustment(documentId, adjustmentId))) {
       res.status(409).json({
         success: false,
         error: 'Файл прикреплён к исходной заявке — удалите его в карточке заявления',
@@ -310,13 +296,35 @@ const remove = async (req: AuthenticatedRequest, res: Response): Promise<void> =
       return;
     }
 
-    if (result.r2Key) {
-      try {
-        await r2Service.deleteObject(result.r2Key);
-      } catch (cleanupErr) {
-        console.warn('correction-attachments.remove: r2 delete failed', cleanupErr);
+    const days = (await loadCorrectionDocumentDays([documentId])).get(documentId) ?? [];
+    for (const employeeId of new Set(days.map(day => day.employeeId))) {
+      if (!(await canWriteEmployeeInScope(req, employeeId))) {
+        res.status(403).json({ success: false, error: 'Нет доступа к части связанных дней' });
+        return;
       }
     }
+
+    let removed;
+    try {
+      removed = await removeCorrectionDocument({ documentId, expectedDays: null, checkClosed: false });
+    } catch (err) {
+      if (err instanceof CorrectionFileError) {
+        res.status(err.code === 'not_found' ? 404 : 409).json({ success: false, error: err.message });
+        return;
+      }
+      throw err;
+    }
+
+    try {
+      await r2Service.deleteObject(removed.r2Key);
+    } catch (cleanupErr) {
+      console.warn('correction-attachments.remove: r2 delete failed', cleanupErr);
+    }
+    await auditService.logFromRequest(req, req.user.id, AUDIT_ACTIONS.TIMESHEET_CORRECTION_FILE_DELETED, {
+      entityType: 'document',
+      entityId: String(documentId),
+      details: { file_name: removed.fileName, days: removed.days.length, via_adjustment_id: adjustmentId },
+    });
 
     res.json({ success: true });
   } catch (err) {

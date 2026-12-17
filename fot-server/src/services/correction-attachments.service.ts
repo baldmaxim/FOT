@@ -511,85 +511,29 @@ export async function createCorrectionAttachmentForMany(params: {
 }
 
 /**
- * Distinct employee_id всех корректировок (attendance_adjustment-ссылок) документа.
- * Используется для проверки доступа перед полным удалением общего файла: он может быть
- * привязан к нескольким дням одного сотрудника.
- */
-export async function loadCorrectionDocumentEmployeeIds(documentId: number): Promise<number[]> {
-  const rows = await query<{ employee_id: number | string }>(
-    `SELECT DISTINCT aa.employee_id
-       FROM document_links dl
-       JOIN attendance_adjustments aa ON aa.id = dl.entity_id::int
-      WHERE dl.document_id = $1 AND dl.entity_type = $2 AND dl.purpose = $3`,
-    [documentId, CORRECTION_ATTACHMENT_ENTITY_TYPE, CORRECTION_ATTACHMENT_PURPOSE],
-  );
-  return rows.map(row => Number(row.employee_id));
-}
-
-/**
- * Полное удаление вложения корректировки: документ снимается со ВСЕХ привязанных дней
- * (один общий файл массовой корректировки = одна корзина = удалить везде). Возвращает
- * r2_key для удаления объекта и флаг owned.
- * Если документ имеет ссылки иного типа (например leave_request) — {owned:false} без
- * удаления: такой файл принадлежит ещё и заявке, его R2 трогать нельзя.
- */
-export async function deleteCorrectionAttachment(
-  adjustmentId: number,
-  documentId: number,
-): Promise<{ owned: boolean; r2Key: string | null }> {
-  // Документ должен быть привязан к указанной корректировке (точка входа для доступа).
-  const ownLink = await queryOne<{ document_id: number }>(
-    `SELECT document_id FROM document_links
-       WHERE document_id = $1 AND entity_type = $2 AND entity_id = $3 AND purpose = $4
-       LIMIT 1`,
-    [documentId, CORRECTION_ATTACHMENT_ENTITY_TYPE, String(adjustmentId), CORRECTION_ATTACHMENT_PURPOSE],
-  );
-  if (!ownLink) return { owned: false, r2Key: null };
-
-  // Любая ссылка не-correction → документ общий с заявкой, полное удаление недопустимо.
-  const foreign = await queryOne<{ cnt: number | string }>(
-    `SELECT COUNT(*)::int AS cnt FROM document_links
-       WHERE document_id = $1
-         AND NOT (entity_type = $2 AND purpose = $3)`,
-    [documentId, CORRECTION_ATTACHMENT_ENTITY_TYPE, CORRECTION_ATTACHMENT_PURPOSE],
-  );
-  if (Number(foreign?.cnt ?? 0) > 0) return { owned: false, r2Key: null };
-
-  const doc = await queryOne<{ r2_key: string }>(
-    `SELECT r2_key FROM documents WHERE id = $1 LIMIT 1`,
-    [documentId],
-  );
-  const r2Key = doc ? String(doc.r2_key) : null;
-
-  await withTransaction(async (client) => {
-    // Снимаем документ со всех дней и удаляем сам документ (foreign-ссылок уже нет).
-    await client.query(`DELETE FROM document_links WHERE document_id = $1`, [documentId]);
-    await client.query(`DELETE FROM documents WHERE id = $1`, [documentId]);
-  });
-
-  return { owned: true, r2Key };
-}
-
-/**
  * Отвязывает вложения корректировки от ОДНОГО дня (cascade при удалении adjustment).
  * Общий файл, привязанный к другим дням, сохраняется. Возвращает r2_key ТОЛЬКО реально
  * осиротевших документов (для удаления объекта в R2).
  */
 export async function purgeCorrectionAttachments(adjustmentId: number): Promise<string[]> {
-  const docs = await query<{ document_id: number | string; r2_key: string }>(
-    `SELECT dl.document_id, d.r2_key
-       FROM document_links dl
-       JOIN documents d ON d.id = dl.document_id
-      WHERE dl.entity_type = $1 AND dl.entity_id = $2 AND dl.purpose = $3`,
-    [CORRECTION_ATTACHMENT_ENTITY_TYPE, String(adjustmentId), CORRECTION_ATTACHMENT_PURPOSE],
-  );
-  if (docs.length === 0) return [];
-
-  const docIds = docs.map(row => Number(row.document_id));
-  const r2ByDoc = new Map<number, string>(docs.map(row => [Number(row.document_id), String(row.r2_key)]));
-
-  let orphanIds: number[] = [];
+  let orphans: Array<{ id: number; r2Key: string }> = [];
   await withTransaction(async (client) => {
+    const linked = await client.query<{ document_id: number | string }>(
+      `SELECT document_id FROM document_links
+        WHERE entity_type = $1 AND entity_id = $2 AND purpose = $3`,
+      [CORRECTION_ATTACHMENT_ENTITY_TYPE, String(adjustmentId), CORRECTION_ATTACHMENT_PURPOSE],
+    );
+    const docIds = [...new Set(linked.rows.map(row => Number(row.document_id)))];
+    if (docIds.length === 0) return;
+
+    // Документы — под замком ДО подсчёта оставшихся ссылок: иначе ссылка, которую в этот момент
+    // добавляет другая транзакция, не видна, и общий файл удалился бы как сирота.
+    const docs = await client.query<{ id: number | string; r2_key: string }>(
+      `SELECT id, r2_key FROM documents WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE`,
+      [docIds],
+    );
+    const r2ByDoc = new Map<number, string>(docs.rows.map(row => [Number(row.id), String(row.r2_key)]));
+
     await client.query(
       `DELETE FROM document_links
         WHERE entity_type = $1 AND entity_id = $2 AND purpose = $3`,
@@ -600,14 +544,14 @@ export async function purgeCorrectionAttachments(adjustmentId: number): Promise<
       [docIds],
     );
     const stillReferenced = new Set(otherRows.rows.map(row => Number(row.document_id)));
-    orphanIds = docIds.filter(id => !stillReferenced.has(id));
-    if (orphanIds.length > 0) {
-      await client.query(`DELETE FROM documents WHERE id = ANY($1::int[])`, [orphanIds]);
+    orphans = [...r2ByDoc.entries()]
+      .filter(([id]) => !stillReferenced.has(id))
+      .map(([id, r2Key]) => ({ id, r2Key }));
+    if (orphans.length > 0) {
+      await client.query(`DELETE FROM documents WHERE id = ANY($1::int[])`, [orphans.map(doc => doc.id)]);
     }
   });
 
   // R2 чистим только для осиротевших — общий файл на других днях остаётся валидным.
-  return orphanIds
-    .map(id => r2ByDoc.get(id))
-    .filter((key): key is string => Boolean(key));
+  return orphans.map(doc => doc.r2Key).filter(Boolean);
 }

@@ -16,7 +16,6 @@ vi.mock('../config/postgres.js', () => ({
 
 import {
   createCorrectionAttachmentForMany,
-  deleteCorrectionAttachment,
   listCorrectionAttachments,
   listDaysWithTimeCorrectionMemo,
   purgeCorrectionAttachments,
@@ -73,58 +72,23 @@ describe('createCorrectionAttachmentForMany', () => {
   });
 });
 
-describe('deleteCorrectionAttachment', () => {
-  it('полностью удаляет документ со всех дней и возвращает r2Key', async () => {
-    pgQueryOne.mockImplementation(async (sql: string) => {
-      if (sql.includes('SELECT document_id FROM document_links')) return { document_id: 500 };
-      if (sql.includes('NOT (entity_type')) return { cnt: 0 };
-      if (sql.includes('SELECT r2_key FROM documents')) return { r2_key: 'k500' };
-      return null;
-    });
-    const { client, calls } = makeTxClient(() => ({ rows: [] }));
-    pgTx.mockImplementation(async (cb: (c: typeof client) => unknown) => cb(client));
-
-    const res = await deleteCorrectionAttachment(99, 500);
-
-    expect(res).toEqual({ owned: true, r2Key: 'k500' });
-    // Удаление ссылок — по document_id целиком, без фильтра по конкретному дню.
-    const linkDelete = calls.find(c => c.sql.includes('DELETE FROM document_links'));
-    expect(linkDelete?.sql).toContain('WHERE document_id = $1');
-    expect(linkDelete?.sql).not.toContain('entity_id');
-    expect(calls.some(c => c.sql.includes('DELETE FROM documents'))).toBe(true);
-  });
-
-  it('не трогает документ, если у него есть ссылки иного типа (leave_request)', async () => {
-    pgQueryOne.mockImplementation(async (sql: string) => {
-      if (sql.includes('SELECT document_id FROM document_links')) return { document_id: 500 };
-      if (sql.includes('NOT (entity_type')) return { cnt: 1 };
-      return null;
-    });
-
-    const res = await deleteCorrectionAttachment(99, 500);
-
-    expect(res).toEqual({ owned: false, r2Key: null });
-    expect(pgTx).not.toHaveBeenCalled();
-  });
-
-  it('возвращает owned:false, если ссылки на эту корректировку нет', async () => {
-    pgQueryOne.mockResolvedValue(null);
-    const res = await deleteCorrectionAttachment(99, 500);
-    expect(res).toEqual({ owned: false, r2Key: null });
-    expect(pgTx).not.toHaveBeenCalled();
-  });
-});
-
 describe('purgeCorrectionAttachments', () => {
+  /** Клиент транзакции: ссылки дня → документ 20; другие ссылки — по флагу. */
+  const makePurgeClient = (stillLinked: boolean) => makeTxClient((sql) => {
+    if (sql.includes('SELECT document_id FROM document_links') && sql.includes('entity_id = $2')) {
+      return { rows: [{ document_id: 20 }] };
+    }
+    if (sql.includes('FROM documents WHERE id = ANY') && sql.includes('FOR UPDATE')) {
+      return { rows: [{ id: 20, r2_key: 'k20' }] };
+    }
+    if (sql.includes('SELECT document_id FROM document_links WHERE document_id = ANY')) {
+      return { rows: stillLinked ? [{ document_id: 20 }] : [] };
+    }
+    return { rows: [] };
+  });
+
   it('сохраняет общий файл: при остаточных ссылках r2_key НЕ возвращается', async () => {
-    pgQuery.mockResolvedValue([{ document_id: 20, r2_key: 'k20' }]);
-    const { client } = makeTxClient((sql) => {
-      // Документ ещё привязан к другим дням → не сирота.
-      if (sql.includes('SELECT document_id FROM document_links WHERE document_id = ANY')) {
-        return { rows: [{ document_id: 20 }] };
-      }
-      return { rows: [] };
-    });
+    const { client } = makePurgeClient(true);
     pgTx.mockImplementation(async (cb: (c: typeof client) => unknown) => cb(client));
 
     const keys = await purgeCorrectionAttachments(101);
@@ -134,20 +98,35 @@ describe('purgeCorrectionAttachments', () => {
   });
 
   it('возвращает r2_key только для осиротевших документов', async () => {
-    pgQuery.mockResolvedValue([{ document_id: 20, r2_key: 'k20' }]);
-    const { client } = makeTxClient((sql) => {
-      // Других ссылок не осталось → сирота.
-      if (sql.includes('SELECT document_id FROM document_links WHERE document_id = ANY')) {
-        return { rows: [] };
-      }
-      return { rows: [] };
-    });
+    const { client } = makePurgeClient(false);
     pgTx.mockImplementation(async (cb: (c: typeof client) => unknown) => cb(client));
 
     const keys = await purgeCorrectionAttachments(101);
 
     expect(keys).toEqual(['k20']);
     expect(client.query.mock.calls.some(([sql]) => String(sql).includes('DELETE FROM documents'))).toBe(true);
+  });
+
+  it('документ блокируется ДО снятия ссылок и подсчёта оставшихся', async () => {
+    const { client, calls } = makePurgeClient(false);
+    pgTx.mockImplementation(async (cb: (c: typeof client) => unknown) => cb(client));
+
+    await purgeCorrectionAttachments(101);
+
+    const lockAt = calls.findIndex(c => c.sql.includes('FOR UPDATE'));
+    const unlinkAt = calls.findIndex(c => c.sql.includes('DELETE FROM document_links'));
+    const countAt = calls.findIndex(c => c.sql.includes('WHERE document_id = ANY'));
+    expect(lockAt).toBeGreaterThanOrEqual(0);
+    expect(lockAt).toBeLessThan(unlinkAt);
+    expect(unlinkAt).toBeLessThan(countAt);
+  });
+
+  it('без файлов у корректировки — ничего не блокирует и не удаляет', async () => {
+    const { client, calls } = makeTxClient(() => ({ rows: [] }));
+    pgTx.mockImplementation(async (cb: (c: typeof client) => unknown) => cb(client));
+
+    expect(await purgeCorrectionAttachments(101)).toEqual([]);
+    expect(calls).toHaveLength(1);
   });
 });
 
