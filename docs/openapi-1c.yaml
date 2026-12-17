@@ -1499,7 +1499,7 @@ paths:
       description: |
         Все строки сотрудника за организацию × месяц (все виды и документы); заменяют его прежние строки, строки других
         сотрудников не меняются; `rows: []` — удержаний у него больше нет. Только после снимка месяца (`POST
-        /payroll/deductions`), иначе 409 `snapshot_required` (повторить позже). Нумерация `version` одна со снимком
+        /payroll/deductions`), иначе 409 `snapshot_required` (повторять, не выбрасывать). Нумерация `version` одна со снимком
         месяца: версия сотрудника — большая из версии снимка и его последнего сообщения; меньший номер — `stale`, тот же
         с тем же содержимым — `unchanged`, тот же с другим или номер снимка — 409 `revision_conflict`. Прежние строки
         находятся по сотруднику ФОТ, ID_FOT или коду физлица. Право ключа — `allow_payroll_deductions_import`.
@@ -1615,7 +1615,7 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           description: |
-            `snapshot_required` — снимка организации за месяц ещё нет (`retryable: true`, повторить позже); `busy` —
+            `snapshot_required` — снимка организации за месяц ещё нет (`retryable: true`, повторять, не выбрасывать); `busy` —
             повторить через `Retry-After`; `revision_conflict` — номер занят (`retryable: false`).
         '413':
           description: '`payload_too_large` — больше 5000 строк или 2 МБ.'
