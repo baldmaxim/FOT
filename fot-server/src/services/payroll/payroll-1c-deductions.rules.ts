@@ -4,6 +4,8 @@
  * Снимок организация × месяц: все строки четырёх видов (займ, исп. документ, третье лицо, банк. издержки) за месяц
  * начисления. Новый снимок целиком заменяет прежний; версия назначается в 1С при формировании снимка: меньшая — stale,
  * та же с другим содержимым — конфликт. Хеш — по отсортированным строкам (перестановка строк — не конфликт).
+ * Сообщение по одному сотруднику (миграция 423) заменяет только его строки пары; нумерация версий у снимка и сообщений
+ * одна (decideEmployeeMessage), сообщение новее снимка снимок не затирает.
  *
  * Учёт строки — одно правило для экрана, «Итого», листка, остатка для 1С и окна (evaluateDeductionMonth): удержание
  * вычитается из «Остатка к выплате», если «Сумма» содержит начисление до удержания, а выплата по нему уже вычтена.
@@ -40,6 +42,13 @@ const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const MONEY_RE = /^-?\d{1,8}\.\d{2}$/;
 const KIND_SET: ReadonlySet<string> = new Set(DEDUCTION_1C_KINDS);
 const SOURCE_SET: ReadonlySet<string> = new Set(DEDUCTION_1C_SOURCES);
+
+/** Сотрудник, как его прислала 1С: ID_FOT и/или код физлица (нижний регистр), ФИО для сверки. */
+export interface IDeductionPerson {
+  employeeId: number | null;
+  idAll: string | null;
+  fullName: string | null;
+}
 
 export interface IDeductionSnapshotRow {
   /** Номер строки в теле (с 0) — для ошибок и ответа. */
@@ -99,13 +108,60 @@ export const deductionSnapshotHash = (
     .digest('hex');
 };
 
-/** Разбор тела снимка: все ошибки сразу, с путём поля. */
-export const parseDeductionSnapshot = (body: unknown): { snapshot: IDeductionSnapshot | null; errors: IDeductionError[] } => {
-  const errors: IDeductionError[] = [];
-  const fail = (path: string, message: string): void => { errors.push({ path, message }); };
-  if (!isObject(body)) return { snapshot: null, errors: [{ path: '', message: 'тело — объект снимка' }] };
-  const str = (value: unknown): string | null => (typeof value === 'string' ? value.trim() : null);
+type Fail = (path: string, message: string) => void;
 
+const str = (value: unknown): string | null => (typeof value === 'string' ? value.trim() : null);
+
+/** Сотрудник 1С: ID_FOT и/или код физлица, ФИО для сверки. Ошибки — с путём; null — объекта нет или он с ошибкой. */
+const parsePerson = (value: unknown, path: string, fail: Fail): IDeductionPerson | null => {
+  let ok = true;
+  const bad: Fail = (at, message) => { ok = false; fail(at, message); };
+  const employee = isObject(value) ? value : null;
+  if (!employee) {
+    bad(path, 'объект сотрудника обязателен');
+    return null;
+  }
+  const employeeIdRaw = employee.employee_id ?? null;
+  if (employeeIdRaw !== null && (typeof employeeIdRaw !== 'number' || !Number.isSafeInteger(employeeIdRaw) || employeeIdRaw <= 0)) {
+    bad(`${path}.employee_id`, 'ID_FOT — целое > 0 или null');
+  }
+  const idAllRaw = employee.id_all ?? null;
+  if (idAllRaw !== null && (typeof idAllRaw !== 'string' || !UUID_RE.test(idAllRaw.trim()))) {
+    bad(`${path}.id_all`, 'код физлица 1С — UUID или null');
+  }
+  if (employeeIdRaw === null && idAllRaw === null) bad(path, 'нужен employee_id (ID_FOT) или id_all');
+  const fullName = str(employee.full_name);
+  if (employee.full_name !== undefined && employee.full_name !== null && (fullName === null || fullName.length > 300)) {
+    bad(`${path}.full_name`, 'строка до 300 символов');
+  }
+  if (!ok) return null;
+  return {
+    employeeId: employeeIdRaw as number | null,
+    idAll: idAllRaw === null ? null : (idAllRaw as string).trim().toLowerCase(),
+    fullName: fullName || null,
+  };
+};
+
+/** Вид, документ и сумма строки; null — с ошибкой. */
+const parseLine = (raw: Record<string, unknown>, at: (path: string) => string, fail: Fail):
+  { kind: Deduction1cKind; source: Deduction1cSource; cents: number } | null => {
+  let ok = true;
+  const bad: Fail = (path, message) => { ok = false; fail(path, message); };
+  const kind = str(raw.kind);
+  if (!kind || !KIND_SET.has(kind)) bad(at('kind'), `одно из: ${DEDUCTION_1C_KINDS.join(', ')}`);
+  const source = str(raw.source);
+  if (!source || !SOURCE_SET.has(source)) bad(at('source'), `одно из: ${DEDUCTION_1C_SOURCES.join(', ')}`);
+  const amount = raw.amount;
+  if (typeof amount !== 'string' || !MONEY_RE.test(amount)) {
+    bad(at('amount'), 'строка «30000.00»: ровно 2 знака после точки, минус — сторно');
+  } else if (Math.abs(centsOfMoney(amount)) > DEDUCTION_1C_MAX_CENTS) {
+    bad(at('amount'), 'по модулю не больше 10000000.00');
+  }
+  return ok ? { kind: kind as Deduction1cKind, source: source as Deduction1cSource, cents: centsOfMoney(amount as string) } : null;
+};
+
+/** Организация, месяц, версия — общие у снимка и сообщения по сотруднику. */
+const parseHeader = (body: Record<string, unknown>, fail: Fail): { inn: string | null; month: string | null; version: unknown } => {
   const inn = str(body.organization_inn);
   if (!inn || !DEDUCTIONS_1C_ORGANIZATIONS[inn]) fail('organization_inn', 'ИНН СУ-10 7736255508 или СМ 7705794997');
   const month = str(body.month);
@@ -114,6 +170,28 @@ export const parseDeductionSnapshot = (body: unknown): { snapshot: IDeductionSna
   if (typeof version !== 'number' || !Number.isSafeInteger(version) || version <= 0) {
     fail('version', `целое от 1 до ${DEDUCTIONS_1C_MAX_VERSION}`);
   }
+  return { inn, month, version };
+};
+
+const personKey = (row: Pick<IDeductionSnapshotRow, 'employeeId' | 'idAll'>): string => (
+  row.employeeId !== null ? `id:${row.employeeId}` : `all:${row.idAll}`
+);
+
+/** Сумма сотрудника за месяц — тот же предел, что у строки: столбцы «К выплате» — NUMERIC(12,2). */
+const checkPersonTotals = (rows: readonly IDeductionSnapshotRow[], fail: Fail): void => {
+  const byPerson = new Map<string, number>();
+  for (const row of rows) byPerson.set(personKey(row), (byPerson.get(personKey(row)) ?? 0) + row.cents);
+  for (const [key, cents] of byPerson) {
+    if (Math.abs(cents) > DEDUCTION_1C_MAX_CENTS) fail('rows', `сумма сотрудника ${key} по модулю больше 10000000.00`);
+  }
+};
+
+/** Разбор тела снимка: все ошибки сразу, с путём поля. */
+export const parseDeductionSnapshot = (body: unknown): { snapshot: IDeductionSnapshot | null; errors: IDeductionError[] } => {
+  const errors: IDeductionError[] = [];
+  const fail: Fail = (path, message) => { errors.push({ path, message }); };
+  if (!isObject(body)) return { snapshot: null, errors: [{ path: '', message: 'тело — объект снимка' }] };
+  const { inn, month, version } = parseHeader(body, fail);
   if (!Array.isArray(body.rows)) {
     fail('rows', 'массив строк (пустой — удержаний за месяц нет)');
     return { snapshot: null, errors };
@@ -125,66 +203,93 @@ export const parseDeductionSnapshot = (body: unknown): { snapshot: IDeductionSna
   let zeroRows = 0;
   list.forEach((raw, index) => {
     const at = (path: string): string => `rows[${index}]${path ? `.${path}` : ''}`;
-    const before = errors.length;
     if (!isObject(raw)) {
       fail(at(''), 'строка — объект');
       return;
     }
-    const employee = isObject(raw.employee) ? raw.employee : null;
-    if (!employee) fail(at('employee'), 'объект сотрудника обязателен');
-    const employeeIdRaw = employee?.employee_id ?? null;
-    if (employeeIdRaw !== null && (typeof employeeIdRaw !== 'number' || !Number.isSafeInteger(employeeIdRaw) || employeeIdRaw <= 0)) {
-      fail(at('employee.employee_id'), 'ID_FOT — целое > 0 или null');
-    }
-    const idAllRaw = employee?.id_all ?? null;
-    if (idAllRaw !== null && (typeof idAllRaw !== 'string' || !UUID_RE.test(idAllRaw.trim()))) {
-      fail(at('employee.id_all'), 'код физлица 1С — UUID или null');
-    }
-    if (employee && employeeIdRaw === null && idAllRaw === null) fail(at('employee'), 'нужен employee_id (ID_FOT) или id_all');
-    const fullName = str(employee?.full_name);
-    if (employee?.full_name !== undefined && employee.full_name !== null && (fullName === null || fullName.length > 300)) {
-      fail(at('employee.full_name'), 'строка до 300 символов');
-    }
-    const kind = str(raw.kind);
-    if (!kind || !KIND_SET.has(kind)) fail(at('kind'), `одно из: ${DEDUCTION_1C_KINDS.join(', ')}`);
-    const source = str(raw.source);
-    if (!source || !SOURCE_SET.has(source)) fail(at('source'), `одно из: ${DEDUCTION_1C_SOURCES.join(', ')}`);
-    const amount = raw.amount;
-    if (typeof amount !== 'string' || !MONEY_RE.test(amount)) {
-      fail(at('amount'), 'строка «30000.00»: ровно 2 знака после точки, минус — сторно');
-    } else if (Math.abs(centsOfMoney(amount)) > DEDUCTION_1C_MAX_CENTS) {
-      fail(at('amount'), 'по модулю не больше 10000000.00');
-    }
-    if (errors.length > before) return;
-    const cents = centsOfMoney(amount as string);
-    if (cents === 0) {
+    const person = parsePerson(raw.employee, at('employee'), fail);
+    const line = parseLine(raw, at, fail);
+    if (!person || !line) return;
+    if (line.cents === 0) {
       zeroRows += 1;
       return;
     }
-    rows.push({
-      index,
-      employeeId: employeeIdRaw as number | null,
-      idAll: idAllRaw === null ? null : (idAllRaw as string).trim().toLowerCase(),
-      fullName: fullName || null,
-      kind: kind as Deduction1cKind,
-      source: source as Deduction1cSource,
-      cents,
-    });
+    rows.push({ index, ...person, ...line });
   });
 
-  // Сумма сотрудника за месяц — тот же предел, что у строки: столбцы «К выплате» — NUMERIC(12,2).
-  const byPerson = new Map<string, number>();
-  for (const row of rows) {
-    const key = row.employeeId !== null ? `id:${row.employeeId}` : `all:${row.idAll}`;
-    byPerson.set(key, (byPerson.get(key) ?? 0) + row.cents);
-  }
-  for (const [key, cents] of byPerson) {
-    if (Math.abs(cents) > DEDUCTION_1C_MAX_CENTS) fail('rows', `сумма сотрудника ${key} по модулю больше 10000000.00`);
-  }
+  checkPersonTotals(rows, fail);
   if (errors.length > 0) return { snapshot: null, errors };
   const base = { organizationInn: inn as string, month: month as string, rows };
   return {
     snapshot: { ...base, version: version as number, zeroRows, contentHash: deductionSnapshotHash(base) },
+    errors,
+  };
+};
+
+/**
+ * Сообщение по одному сотруднику (миграция 423): все его строки за организацию × месяц, сотрудник — один раз сверху.
+ * Строки несут сотрудника сообщения — сопоставление и учёт те же, что у снимка.
+ */
+export interface IDeductionEmployeeMessage extends IDeductionSnapshot {
+  employee: IDeductionPerson;
+}
+
+/** Хеш сообщения по сотруднику: организация, месяц, сотрудник и строки, отсортированные, — без версии. */
+export const deductionEmployeeHash = (
+  message: Pick<IDeductionEmployeeMessage, 'organizationInn' | 'month' | 'employee'> & {
+    rows: ReadonlyArray<Pick<IDeductionSnapshotRow, 'kind' | 'source' | 'cents'>>;
+  },
+): string => {
+  const rows = message.rows.map(row => canonicalJson({ kind: row.kind, source: row.source, cents: row.cents })).sort();
+  return createHash('sha256')
+    .update(canonicalJson({
+      organization_inn: message.organizationInn,
+      month: message.month,
+      employee: { employee_id: message.employee.employeeId, id_all: message.employee.idAll, full_name: message.employee.fullName },
+      rows,
+    }))
+    .digest('hex');
+};
+
+/** Разбор сообщения по сотруднику: все ошибки сразу, с путём поля. `rows: []` — удержаний у него за месяц нет. */
+export const parseDeductionEmployeeMessage = (body: unknown): { message: IDeductionEmployeeMessage | null; errors: IDeductionError[] } => {
+  const errors: IDeductionError[] = [];
+  const fail: Fail = (path, message) => { errors.push({ path, message }); };
+  if (!isObject(body)) return { message: null, errors: [{ path: '', message: 'тело — объект сообщения по сотруднику' }] };
+  const { inn, month, version } = parseHeader(body, fail);
+  const employee = parsePerson(body.employee, 'employee', fail);
+  if (!Array.isArray(body.rows)) {
+    fail('rows', 'массив строк сотрудника (пустой — удержаний у него за месяц нет)');
+    return { message: null, errors };
+  }
+  const list = body.rows as unknown[];
+  if (list.length > DEDUCTIONS_1C_MAX_ROWS) fail('rows', `не больше ${DEDUCTIONS_1C_MAX_ROWS} строк`);
+
+  const lines: Array<{ index: number; kind: Deduction1cKind; source: Deduction1cSource; cents: number }> = [];
+  let zeroRows = 0;
+  list.forEach((raw, index) => {
+    const at = (path: string): string => `rows[${index}]${path ? `.${path}` : ''}`;
+    if (!isObject(raw)) {
+      fail(at(''), 'строка — объект');
+      return;
+    }
+    if (raw.employee !== undefined) fail(at('employee'), 'сотрудник указывается один раз — в employee сообщения, не в строке');
+    const line = parseLine(raw, at, fail);
+    if (!line) return;
+    if (line.cents === 0) {
+      zeroRows += 1;
+      return;
+    }
+    lines.push({ index, ...line });
+  });
+  if (!employee) return { message: null, errors };
+
+  const rows: IDeductionSnapshotRow[] = lines.map(line => ({ ...line, ...employee }));
+  checkPersonTotals(rows, fail);
+  if (errors.length > 0) return { message: null, errors };
+  const base = { organizationInn: inn as string, month: month as string, employee, rows };
+  return {
+    message: { ...base, version: version as number, zeroRows, contentHash: deductionEmployeeHash(base) },
     errors,
   };
 };
@@ -202,6 +307,45 @@ export const decideDeductionSnapshot = (
   if (!stored) return 'new';
   if (incoming.version < stored.version) return 'stale';
   if (incoming.version === stored.version) return incoming.contentHash === stored.contentHash ? 'unchanged' : 'revision_conflict';
+  return 'replaced';
+};
+
+/** Признаки сотрудника строки или сообщения: найденный сотрудник ФОТ, ID_FOT и код физлица, как прислала 1С. */
+export interface IDeductionIdentity {
+  employeeId: number | null;
+  idFot: number | null;
+  idAll: string | null;
+}
+
+/**
+ * Тот же сотрудник — совпал хоть один признак (миграция 423): сообщение по сотруднику находит свои строки и версию, даже
+ * если 1С раньше присылала его по ID_FOT, а теперь по коду физлица (или строка не нашла сотрудника ФОТ).
+ */
+export const sameDeductionPerson = (a: IDeductionIdentity, b: IDeductionIdentity): boolean => (
+  (a.employeeId !== null && a.employeeId === b.employeeId)
+  || (a.idFot !== null && a.idFot === b.idFot)
+  || (a.idAll !== null && b.idAll !== null && a.idAll.toLowerCase() === b.idAll.toLowerCase())
+);
+
+export type DeductionEmployeeAction = 'replaced' | 'unchanged' | 'stale' | 'revision_conflict' | 'snapshot_required';
+
+/**
+ * Решение по сообщению сотрудника (миграция 423). Снимка месяца нет — snapshot_required: сообщение не подключает
+ * организацию и не снимает «нет снимка». Версия сотрудника — большая из версии снимка и его последнего сообщения:
+ * меньшая — stale; та же — unchanged, только если это его сообщение с тем же содержимым, иначе конфликт (номер занят
+ * снимком или другим содержимым); большая — replaced.
+ */
+export const decideEmployeeMessage = (
+  stored: { snapshotVersion: number; employee: { version: number; contentHash: string } | null } | null,
+  incoming: { version: number; contentHash: string },
+): DeductionEmployeeAction => {
+  if (!stored) return 'snapshot_required';
+  const current = Math.max(stored.snapshotVersion, stored.employee?.version ?? 0);
+  if (incoming.version < current) return 'stale';
+  if (incoming.version === current) {
+    return stored.employee?.version === incoming.version && stored.employee.contentHash === incoming.contentHash
+      ? 'unchanged' : 'revision_conflict';
+  }
   return 'replaced';
 };
 

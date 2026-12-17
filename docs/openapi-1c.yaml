@@ -1309,8 +1309,9 @@ paths:
         (`rows: []` — удержаний нет). С месяца 2026-11 учтённые строки вычитаются из «Остатка к выплате»
         (`counted_deductions`), «Сумма» не меняется; раньше — только хранятся. `version` назначается при формировании
         снимка и хранится с телом: повтор — то же тело и номер (`unchanged`), меньший номер после большего — `stale`,
-        тот же номер с другим содержимым — 409. Право ключа — `allow_payroll_deductions_import`. `dry_run=1` — без
-        записи. Подробно — раздел «Удержания из 1С» API_1C.md.
+        тот же номер с другим содержимым — 409. Строки сотрудников, по которым принято сообщение новее снимка
+        (`POST /payroll/deductions/employee`), снимок не затирает — `kept_newer`. Право ключа —
+        `allow_payroll_deductions_import`. `dry_run=1` — без записи. Подробно — раздел «Удержания из 1С» API_1C.md.
       parameters:
         - name: dry_run
           in: query
@@ -1423,7 +1424,8 @@ paths:
                           type: boolean
                         skip_reason:
                           type: [string, 'null']
-                          enum: [before_counted_from, unmatched, organization_mismatch, gph, already_in_payout, unknown_source, null]
+                          enum: [before_counted_from, unmatched, organization_mismatch, gph, already_in_payout, unknown_source, superseded, null]
+                          description: '`superseded` — по сотруднику принято сообщение новее снимка, строка не применена.'
                   unmatched:
                     type: array
                     items:
@@ -1454,8 +1456,22 @@ paths:
                           type: [string, 'null']
                         kind:
                           type: string
+                  kept_newer:
+                    type: array
+                    description: Сотрудники с сообщением новее снимка — их строки остались, строки снимка по ним не применены.
+                    items:
+                      type: object
+                      properties:
+                        employee_id:
+                          type: [integer, 'null']
+                          description: Сотрудник ФОТ; не найден — ID_FOT как прислан.
+                        id_all:
+                          type: [string, 'null']
+                        version:
+                          type: integer
                   warnings:
                     type: array
+                    description: '`employees_dropped` — сотрудников прежних строк месяца нет в новом снимке, их удержания сняты.'
                     items:
                       type: object
                       properties:
@@ -1471,6 +1487,136 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           description: '`busy` (повторить через `Retry-After`), `revision_conflict` (та же версия с другим содержимым).'
+        '413':
+          description: '`payload_too_large` — больше 5000 строк или 2 МБ.'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /payroll/deductions/employee:
+    post:
+      tags: [deductions]
+      operationId: postPayrollDeductionsEmployee
+      summary: Удержания 1С одного сотрудника за месяц по организации — заменяют только его строки
+      description: |
+        Все строки сотрудника за организацию × месяц (все виды и документы); заменяют его прежние строки, строки других
+        сотрудников не меняются; `rows: []` — удержаний у него больше нет. Только после снимка месяца (`POST
+        /payroll/deductions`), иначе 409 `snapshot_required` (повторить позже). Нумерация `version` одна со снимком
+        месяца: версия сотрудника — большая из версии снимка и его последнего сообщения; меньший номер — `stale`, тот же
+        с тем же содержимым — `unchanged`, тот же с другим или номер снимка — 409 `revision_conflict`. Прежние строки
+        находятся по сотруднику ФОТ, ID_FOT или коду физлица. Право ключа — `allow_payroll_deductions_import`.
+        `dry_run=1` — без записи. Подробно — API_1C.md, «Удержания из 1С», п. 2а.
+      parameters:
+        - name: dry_run
+          in: query
+          schema:
+            type: string
+            enum: ['0', '1', 'true', 'false']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [organization_inn, month, version, employee, rows]
+              properties:
+                organization_inn:
+                  type: string
+                  enum: ['7736255508', '7705794997']
+                month:
+                  type: string
+                  pattern: '^\d{4}-(0[1-9]|1[0-2])$'
+                version:
+                  type: integer
+                  minimum: 1
+                  maximum: 9007199254740991
+                employee:
+                  type: object
+                  description: Нужен `employee_id` (ID_FOT) или `id_all`.
+                  properties:
+                    employee_id:
+                      type: [integer, 'null']
+                      minimum: 1
+                    id_all:
+                      type: [string, 'null']
+                      format: uuid
+                    full_name:
+                      type: [string, 'null']
+                      maxLength: 300
+                rows:
+                  type: array
+                  maxItems: 5000
+                  description: Строки как в снимке, без `employee`.
+                  items:
+                    type: object
+                    required: [kind, source, amount]
+                    properties:
+                      kind:
+                        type: string
+                        enum: [loan_repayment, writ_deduction, third_party, bank_fees]
+                      source:
+                        type: string
+                        enum: [salary, bonus, dismissal, vacation, sick_leave, other]
+                      amount:
+                        type: string
+                        pattern: '^-?\d{1,8}\.\d{2}$'
+      responses:
+        '200':
+          description: |
+            Как ответ снимка по строкам сообщения (без `kept_newer`), плюс `employee_id` (сотрудник ФОТ; не найден —
+            null) и `match_reason`; `action` — `replaced`, `unchanged`, `stale`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    const: true
+                  dry_run:
+                    type: boolean
+                  action:
+                    type: string
+                    enum: [replaced, unchanged, stale]
+                  employee_id:
+                    type: [integer, 'null']
+                  match_reason:
+                    type: string
+                    enum: [id_fot, id_all, not_found, id_all_mismatch, id_all_ambiguous]
+                  version:
+                    type: integer
+                  stored_version:
+                    type: integer
+                    description: Версия сотрудника, которая хранится (у `stale` — более новая).
+                  rows:
+                    type: integer
+                  total:
+                    type: string
+                  counted_total:
+                    type: string
+                  lines:
+                    type: array
+                    items:
+                      type: object
+                  unmatched:
+                    type: array
+                    items:
+                      type: object
+                  fot_duplicates:
+                    type: array
+                    items:
+                      type: object
+                  warnings:
+                    type: array
+                    items:
+                      type: object
+        '400':
+          description: '`invalid_body` — поля в `errors[]` (`path`, `message`); `retryable: false`.'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: |
+            `snapshot_required` — снимка организации за месяц ещё нет (`retryable: true`, повторить позже); `busy` —
+            повторить через `Retry-After`; `revision_conflict` — номер занят (`retryable: false`).
         '413':
           description: '`payload_too_large` — больше 5000 строк или 2 МБ.'
         '429':

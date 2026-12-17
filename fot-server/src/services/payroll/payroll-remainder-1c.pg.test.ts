@@ -12,7 +12,8 @@ import type { Pool } from 'pg';
 // exported, удержание или снятие → changed, «Премии» той ведомости → paid, удержание после выплаты → changed с минусом;
 // удержания 1С (413) за ноябрь: приём снимка (повтор, конфликт версии, устаревший, dry_run, занято), подключение
 // организации, «нет снимка» против пустого, ненайденная и чужая строка, дубль с удержанием ФОТ, «К выплате» → ACK →
-// «Премия» с удержанием → changed → ведомость → paid; «Блокировка премии» (420): блок перебивает отметку, «К выплате»
+// «Премия» с удержанием → changed → ведомость → paid; по одному сотруднику (423): только его строки, версии в обе
+// стороны, опоздавший снимок, смена ID_FOT ↔ код физлица, «нет снимка»; «Блокировка премии» (420): блок перебивает отметку, «К выплате»
 // заблокированному — отказ, взятое до блока 1С проводит, ACK на A после изменения до B — отказ без суммы, остальные
 // строки и экран без ворот — байт-в-байт.
 // Расчёт ФОТ и режим табелирования замоканы (его правила — свои тесты), postgres.js — настоящий (снимок). Запускается
@@ -86,6 +87,7 @@ import { copyFssLine, deleteFssCopy, editFssLine } from './payroll-fss.edit.js';
 import type { IFssLineFields } from './payroll-fss.edit.rules.js';
 import { getFssRegistry, listEmployeeFssSalary, listFssRegistries } from './payroll-fss.journal.js';
 import { applyDeductionsSnapshot } from './payroll-1c-deductions.api.service.js';
+import { applyDeductionsEmployee } from './payroll-1c-deductions.employee-api.service.js';
 import {
   addRemainderBlock,
   blockRemainderMonth,
@@ -95,7 +97,7 @@ import {
   listRemainderBlocks,
   updateRemainderBlock,
 } from './payroll-remainder-blocks.service.js';
-import { parseDeductionSnapshot } from './payroll-1c-deductions.rules.js';
+import { parseDeductionEmployeeMessage, parseDeductionSnapshot } from './payroll-1c-deductions.rules.js';
 import { loadDeductions1c } from './payroll-1c-deductions.service.js';
 
 const read = (name: string) => readFileSync(fileURLToPath(new URL(`../../../../docs/migrations/${name}`, import.meta.url)), 'utf8');
@@ -156,7 +158,7 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
     raw = new PgPool({ connectionString: PG_URL, max: 3 });
     await sql(`DROP TABLE IF EXISTS payroll_remainder_blocks, positions, payroll_recalc_checks, payroll_settlement_positions, payroll_settlement_movements,
                  payroll_calc_versions, payroll_settlement_operations, payroll_settlement_access,
-                 payroll_1c_deduction_journal, payroll_1c_deduction_lines, payroll_1c_deduction_snapshots,
+                 payroll_1c_deduction_person_versions, payroll_1c_deduction_journal, payroll_1c_deduction_lines, payroll_1c_deduction_snapshots,
                  payroll_deduction_kinds, staff_deductions, payroll_planned_deductions,
                  payroll_fss_journal, payroll_fss_payments, payroll_fss_registries,
                  payroll_remainder_exports, payroll_remainder_approvals, payroll_1c_payout_to_pay_superseded, payroll_1c_payout_api_states, payroll_1c_payout_api_batches,
@@ -202,6 +204,9 @@ describe.skipIf(!PG_URL)('payroll-remainder-1c — PostgreSQL', () => {
                  created_at timestamptz NOT NULL DEFAULT now())`);
     await sql(read('413_payroll_1c_deductions.sql'));
     await sql(read('413_payroll_1c_deductions.sql'));
+    // По одному сотруднику (423); повтор — без ошибок.
+    await sql(read('423_payroll_1c_deductions_by_employee.sql'));
+    await sql(read('423_payroll_1c_deductions_by_employee.sql'));
     // Взаиморасчёты (416): регистр пуст — остаток без изменений; ворота этапа 1 — payroll-settlement.pg.test.ts.
     await sql(read('416_payroll_settlements.sql'));
     // «Блокировка премии» (420); повтор — без ошибок.
@@ -958,5 +963,135 @@ ${day('Док_Дата', 30)}${day('ПериодРегистрации', 1)}${in
     await deleteRemainderBlock(last.id, audit);
     expect((await approveRemainders('2026-10', [{ employee_id: 11, remainder: '10000.00' }], USER)).accepted).toHaveLength(1);
     expect(await gated()).toMatchObject({ ready: true, remainder: '10000.00', export_state: 'ready' });
+  });
+
+  it('удержания 1С по одному сотруднику (423): только его строки, версии в обе стороны, опоздавший снимок, ID_FOT ↔ код физлица, нет снимка', async () => {
+    const JAN = '2027-01';
+    const ID_ALL_8 = '8e8e8e8e-8e8e-4e8e-8e8e-8e8e8e8e8e8e';
+    await sql('INSERT INTO employee_hr_profiles (employee_id, passdesk_id_all) VALUES (8, $1) ON CONFLICT (employee_id) DO UPDATE SET passdesk_id_all = $1', [ID_ALL_8]);
+    type Person = { employee_id?: number; id_all?: string; full_name?: string };
+    type Line = { kind: string; source: string; amount: string };
+    const snap = (version: number, list: Array<Line & { employee: Person }>) => {
+      const parsed = parseDeductionSnapshot({ organization_inn: INN_SU10, month: JAN, version, rows: list });
+      expect(parsed.errors).toEqual([]);
+      return applyDeductionsSnapshot({ snapshot: parsed.snapshot!, keyId: null, dryRun: false, bodySha256: null });
+    };
+    const one = (version: number, employee: Person, list: Line[], dryRun = false) => {
+      const parsed = parseDeductionEmployeeMessage({ organization_inn: INN_SU10, month: JAN, version, employee, rows: list });
+      expect(parsed.errors).toEqual([]);
+      return applyDeductionsEmployee({ message: parsed.message!, keyId: null, dryRun, bodySha256: null });
+    };
+    const jan = async (ids: number[], gate = false) => new Map(
+      (await listPayrollRemainder(filters({ month: JAN, employeeIds: ids }), { requireApproval: gate })).rows.map(row => [row.employee_id, row]),
+    );
+    const lineCount = async () => (await sql(`SELECT count(*)::int AS n FROM payroll_1c_deduction_lines l
+      JOIN payroll_1c_deduction_snapshots s ON s.id = l.snapshot_id WHERE s.month = '2027-01-01'`))[0].n as number;
+    const IVANOV: Person = { employee_id: 1, full_name: 'Иванов Иван Иванович' };
+    const KUZ: Person = { employee_id: 8, full_name: 'Кузнецов Кузьма' };
+    const LOAN = (amount: string): Line => ({ kind: 'loan_repayment', source: 'salary', amount });
+    const WRIT = (amount: string): Line => ({ kind: 'writ_deduction', source: 'bonus', amount });
+    const THIRD = (amount: string): Line => ({ kind: 'third_party', source: 'salary', amount });
+
+    // Снимка января нет — сообщение по сотруднику не принимается (1С держит в очереди) и месяц не подключает.
+    await expect(one(1, IVANOV, [LOAN('30000.00')])).rejects.toMatchObject({ status: 409, code: 'snapshot_required', retryable: true });
+    expect(await sql(`SELECT count(*)::int AS n FROM payroll_1c_deduction_snapshots WHERE month = '2027-01-01'`)).toEqual([{ n: 0 }]);
+
+    // Снимок v10: у Иванова займ 30 000 и исп. лист 5 000 из «Премии», у Кузнецова третье лицо 2 000.
+    expect(await snap(10, [{ employee: IVANOV, ...LOAN('30000.00') }, { employee: IVANOV, ...WRIT('5000.00') }, { employee: KUZ, ...THIRD('2000.00') }]))
+      .toMatchObject({ action: 'new', counted_total: '37000.00', kept_newer: [] });
+    const before = await jan([1, 8]);
+    expect(before.get(1)).toMatchObject({ ready: true, remainder: '85000.00' });
+    expect(before.get(8)).toMatchObject({ ready: true, remainder: '98000.00' });
+    // «К выплате» Иванову на 85 000, 1С взяла.
+    await approveRemainders(JAN, [{ employee_id: 1, remainder: '85000.00' }], USER);
+    const sent = (await jan([1], true)).get(1)!;
+    expect(sent).toMatchObject({ ready: true, remainder: '85000.00', export_state: 'ready' });
+    const G_JAN = 'b0b0b0b0-0000-4000-8000-000000000101';
+    expect((await ackRemainders({
+      month: JAN, docGuid: G_JAN, documentRef: 'ПР-01', rows: [{ employee_id: 1, remainder: '85000.00', content_hash: sent.content_hash }], keyId: null,
+    })).accepted).toHaveLength(1);
+
+    // dry_run по Иванову (займ исправлен на 25 000): ответ как у приёма, в БД ничего.
+    const fix = [LOAN('25000.00'), WRIT('5000.00')];
+    expect(await one(11, IVANOV, fix, true)).toMatchObject({
+      action: 'replaced', employee_id: 1, match_reason: 'id_fot', rows: 2, total: '30000.00', counted_total: '30000.00', unmatched: [],
+      lines: [{ index: 0, employee_id: 1, counted: true, skip_reason: null }, { index: 1, employee_id: 1, counted: true, skip_reason: null }],
+    });
+    expect(await lineCount()).toBe(3);
+    expect((await jan([1])).get(1)!.remainder).toBe('85000.00');
+
+    // Сообщение v11: у Иванова 30 000 вместо 35 000 — остаток 90 000; отметка «К выплате» не действует, 1С видит changed.
+    // Кузнецов не затронут: тот же остаток и хеш строки.
+    expect(await one(11, IVANOV, fix)).toMatchObject({ action: 'replaced', stored_version: 11, counted_total: '30000.00' });
+    const after = await jan([1, 8]);
+    expect(after.get(1)).toMatchObject({ ready: true, remainder: '90000.00' });
+    expect(after.get(1)!.counted_deductions.map(line => [line.source, line.amount])).toEqual([['salary', '25000.00'], ['bonus', '5000.00']]);
+    expect(after.get(8)).toMatchObject({ remainder: '98000.00', content_hash: before.get(8)!.content_hash });
+    expect((await jan([1], true)).get(1)).toMatchObject({ ready: false, reasons: ['not_approved'], remainder: null, export_state: 'changed' });
+    // Экран и журнал: число строк и сумма снимка — по строкам пары; в журнале — только строки Иванова «до».
+    expect(await sql(`SELECT version::int AS v, rows_count, total::text AS total FROM payroll_1c_deduction_snapshots WHERE month = '2027-01-01'`))
+      .toEqual([{ v: 10, rows_count: 3, total: '32000.00' }]);
+    const [journal] = await sql(`SELECT action, version_before::int AS b, version_after::int AS a, employee_id, id_fot_1c, previous_lines
+                                   FROM payroll_1c_deduction_journal WHERE month = '2027-01-01' ORDER BY id DESC LIMIT 1`);
+    expect(journal).toMatchObject({ action: 'employee', b: 10, a: 11, employee_id: 1, id_fot_1c: 1 });
+    expect((journal.previous_lines as Array<{ amount: number }>).map(line => Number(line.amount))).toEqual([30000, 5000]);
+
+    // Повтор — unchanged; тот же номер с другим составом — 409; номер снимка без своего сообщения — 409; старше — stale.
+    expect((await one(11, IVANOV, [...fix].reverse())).action).toBe('unchanged');
+    await expect(one(11, IVANOV, [LOAN('25000.01')])).rejects.toMatchObject({ status: 409, code: 'revision_conflict' });
+    await expect(one(10, KUZ, [THIRD('1.00')])).rejects.toMatchObject({ status: 409, code: 'revision_conflict' });
+    expect(await one(10, IVANOV, [LOAN('1.00')])).toMatchObject({ action: 'stale', stored_version: 11 });
+    expect((await jan([1])).get(1)!.remainder).toBe('90000.00');
+
+    // Иванов v13 (займ 20 000), затем опоздавший снимок v12 (сформирован раньше: Иванов по-старому, Кузнецов 3 000):
+    // Кузнецов обновлён, строки Иванова — новее снимка, остались.
+    await one(13, IVANOV, [LOAN('20000.00')]);
+    const late = await snap(12, [{ employee: IVANOV, ...LOAN('25000.00') }, { employee: IVANOV, ...WRIT('5000.00') }, { employee: KUZ, ...THIRD('3000.00') }]);
+    expect(late).toMatchObject({
+      action: 'replaced', counted_total: '3000.00', kept_newer: [{ employee_id: 1, id_all: null, version: 13 }],
+      lines: [
+        { index: 0, employee_id: 1, counted: false, skip_reason: 'superseded' },
+        { index: 1, employee_id: 1, counted: false, skip_reason: 'superseded' },
+        { index: 2, employee_id: 8, counted: true, skip_reason: null },
+      ],
+    });
+    expect(late.warnings.map(warning => warning.code)).toContain('superseded_rows');
+    const merged = await jan([1, 8]);
+    expect(merged.get(1)!.remainder).toBe('100000.00');
+    expect(merged.get(8)!.remainder).toBe('97000.00');
+    // Свежий снимок v14 — снова всё по снимку; версии сотрудников ≤ 14 удалены; опоздавший повтор Иванова v13 — stale.
+    expect(await snap(14, [{ employee: IVANOV, ...LOAN('20000.00') }, { employee: KUZ, ...THIRD('3000.00') }]))
+      .toMatchObject({ action: 'replaced', kept_newer: [], counted_total: '23000.00' });
+    expect(await sql('SELECT count(*)::int AS n FROM payroll_1c_deduction_person_versions')).toEqual([{ n: 0 }]);
+    expect(await one(13, IVANOV, [LOAN('20000.00')])).toMatchObject({ action: 'stale', stored_version: 14 });
+
+    // rows: [] — удержаний у Иванова больше нет; Кузнецов не затронут.
+    expect(await one(15, IVANOV, [])).toMatchObject({ action: 'replaced', rows: 0, total: '0.00', lines: [] });
+    expect((await jan([1])).get(1)!.remainder).toBe('120000.00');
+    expect(await lineCount()).toBe(1);
+
+    // Кузнецов по коду физлица (раньше по ID_FOT) — его строка заменена, не удвоена.
+    expect(await one(16, { id_all: ID_ALL_8, full_name: 'Кузнецов Кузьма' }, [THIRD('1000.00')]))
+      .toMatchObject({ action: 'replaced', employee_id: 8, match_reason: 'id_all', counted_total: '1000.00' });
+    expect(await lineCount()).toBe(1);
+    expect((await jan([8])).get(8)!.remainder).toBe('99000.00');
+
+    // Не найден, по ФИО похож на Иванова — строка хранится, остаток Иванова не отдаётся; пустым сообщением снята.
+    const STRANGER: Person = { id_all: 'dead0000-0000-4000-8000-000000000101', full_name: 'Иванов Иван' };
+    expect(await one(17, STRANGER, [LOAN('500.00')])).toMatchObject({
+      action: 'replaced', employee_id: null, match_reason: 'not_found', counted_total: '0.00',
+      unmatched: [expect.objectContaining({ index: 0, reason: 'not_found' })],
+    });
+    expect((await jan([1])).get(1)).toMatchObject({ ready: false, remainder: null });
+    expect((await jan([1])).get(1)!.reasons).toContain('unmatched_deduction');
+    expect(await one(18, STRANGER, [])).toMatchObject({ action: 'replaced', unmatched: [] });
+    expect((await jan([1])).get(1)).toMatchObject({ ready: true, remainder: '120000.00' });
+
+    // Снимок месяца по-прежнему заменяет всех: снимок с одним Ивановым снимает строку Кузнецова — предупреждение.
+    const only = await snap(19, [{ employee: IVANOV, ...LOAN('1000.00') }]);
+    expect(only.warnings.map(warning => warning.code)).toContain('employees_dropped');
+    expect((await jan([8])).get(8)!.remainder).toBe('100000.00');
+    expect(await sql(`SELECT rows_count, total::text AS total FROM payroll_1c_deduction_snapshots WHERE month = '2027-01-01'`))
+      .toEqual([{ rows_count: 1, total: '1000.00' }]);
   });
 });

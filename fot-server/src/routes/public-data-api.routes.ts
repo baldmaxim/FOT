@@ -79,6 +79,8 @@ router.use('/payroll/fss', fssBodyErrorHandler);
 // Удержания из 1С — займ, исп. документ, третье лицо, банк. издержки: снимок организация × месяц, вычет из «Остатка»
 // с ноября 2026 (право allow_payroll_deductions_import; миграция 413).
 router.post('/payroll/deductions', publicDeductions1cController.post);
+// Все строки одного сотрудника за организацию × месяц — заменяют только его строки (миграция 423).
+router.post('/payroll/deductions/employee', publicDeductions1cController.postEmployee);
 // «Остаток к выплате» для 1С: премия к выплате по сотруднику месяца (право allow_payroll_remainder_read).
 router.get('/payroll/remainder', publicPayrollRemainderController.list);
 // 1С записала ведомость «Премии» и подтверждает взятые остатки (то же право; миграция 394).

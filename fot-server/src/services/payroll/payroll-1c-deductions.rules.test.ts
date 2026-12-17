@@ -4,9 +4,12 @@ import {
   centsOfMoney,
   centsToMoney,
   decideDeductionSnapshot,
+  decideEmployeeMessage,
   deductionSnapshotHash,
   evaluateDeductionMonth,
+  parseDeductionEmployeeMessage,
   parseDeductionSnapshot,
+  sameDeductionPerson,
   type IDeductionLineFacts,
   type IDeductionMonthContext,
 } from './payroll-1c-deductions.rules.js';
@@ -106,6 +109,79 @@ describe('хеш снимка и версии', () => {
     expect(decideDeductionSnapshot({ version: 5, contentHash: 'other' }, incoming)).toBe('revision_conflict');
     expect(decideDeductionSnapshot({ version: 4, contentHash: 'h4' }, incoming)).toBe('replaced');
     expect(decideDeductionSnapshot({ version: 6, contentHash: 'h6' }, incoming)).toBe('stale');
+  });
+});
+
+describe('по одному сотруднику (423)', () => {
+  const person = { employee_id: 1544, id_all: ID_ALL.toUpperCase(), full_name: 'Иванов Иван Иванович' };
+  const line = (over: Record<string, unknown> = {}) => ({ kind: 'loan_repayment', source: 'salary', amount: '25000.00', ...over });
+  const message = (over: Record<string, unknown> = {}) => ({
+    organization_inn: SU10, month: '2026-11', version: 12, employee: person, rows: [line(), line({ kind: 'writ_deduction', source: 'bonus', amount: '5000.00' })],
+    ...over,
+  });
+
+  it('годное сообщение: сотрудник в каждой строке, код физлица в нижнем регистре, нулевые отброшены', () => {
+    const { message: parsed, errors } = parseDeductionEmployeeMessage(message({ rows: [line(), line({ amount: '0.00' })] }));
+    expect(errors).toEqual([]);
+    expect(parsed).toMatchObject({
+      organizationInn: SU10, month: '2026-11', version: 12, zeroRows: 1,
+      employee: { employeeId: 1544, idAll: ID_ALL, fullName: 'Иванов Иван Иванович' },
+    });
+    expect(parsed?.rows).toEqual([{ index: 0, employeeId: 1544, idAll: ID_ALL, fullName: 'Иванов Иван Иванович', kind: 'loan_repayment', source: 'salary', cents: 2_500_000 }]);
+  });
+
+  it('rows: [] — удержаний у сотрудника нет, не ошибка', () => {
+    const { message: parsed, errors } = parseDeductionEmployeeMessage(message({ rows: [] }));
+    expect(errors).toEqual([]);
+    expect(parsed?.rows).toEqual([]);
+  });
+
+  it('нет сотрудника, сотрудник в строке, неверные поля — все ошибки сразу', () => {
+    const { message: parsed, errors } = parseDeductionEmployeeMessage({
+      organization_inn: SU10, month: '2026-11', version: 1, employee: { employee_id: null, id_all: null },
+      rows: [{ ...line(), employee: person }, line({ amount: '1.5' })],
+    });
+    expect(parsed).toBeNull();
+    expect(errors.map(error => error.path)).toEqual(['employee', 'rows[0].employee', 'rows[1].amount']);
+    expect(parseDeductionEmployeeMessage(message({ employee: undefined })).errors.map(error => error.path)).toEqual(['employee']);
+    expect(parseDeductionEmployeeMessage(message({ rows: undefined })).errors.map(error => error.path)).toEqual(['rows']);
+  });
+
+  it('сумма сотрудника за месяц — до 10 000 000,00 по модулю', () => {
+    const { errors } = parseDeductionEmployeeMessage(message({ rows: [line({ amount: '6000000.00' }), line({ amount: '6000000.00', kind: 'bank_fees' })] }));
+    expect(errors.map(error => error.path)).toEqual(['rows']);
+  });
+
+  it('хеш: перестановка строк и версия — тот же; другая сумма, сотрудник, месяц — другой', () => {
+    const hash = (over: Record<string, unknown> = {}) => parseDeductionEmployeeMessage(message(over)).message!.contentHash;
+    const base = hash();
+    expect(hash({ rows: [line({ kind: 'writ_deduction', source: 'bonus', amount: '5000.00' }), line()] })).toBe(base);
+    expect(hash({ version: 13 })).toBe(base);
+    expect(hash({ rows: [line({ amount: '25000.01' })] })).not.toBe(base);
+    expect(hash({ employee: { ...person, employee_id: 1545 } })).not.toBe(base);
+    expect(hash({ month: '2026-12' })).not.toBe(base);
+  });
+
+  it('решение: нет снимка / stale / unchanged / конфликт / replaced', () => {
+    const incoming = { version: 12, contentHash: 'h12' };
+    expect(decideEmployeeMessage(null, incoming)).toBe('snapshot_required');
+    expect(decideEmployeeMessage({ snapshotVersion: 10, employee: null }, incoming)).toBe('replaced');
+    expect(decideEmployeeMessage({ snapshotVersion: 13, employee: null }, incoming)).toBe('stale');
+    expect(decideEmployeeMessage({ snapshotVersion: 10, employee: { version: 14, contentHash: 'h14' } }, incoming)).toBe('stale');
+    expect(decideEmployeeMessage({ snapshotVersion: 10, employee: { version: 12, contentHash: 'h12' } }, incoming)).toBe('unchanged');
+    expect(decideEmployeeMessage({ snapshotVersion: 10, employee: { version: 12, contentHash: 'x' } }, incoming)).toBe('revision_conflict');
+    // Номер занят снимком месяца.
+    expect(decideEmployeeMessage({ snapshotVersion: 12, employee: null }, incoming)).toBe('revision_conflict');
+    expect(decideEmployeeMessage({ snapshotVersion: 10, employee: { version: 11, contentHash: 'h11' } }, incoming)).toBe('replaced');
+  });
+
+  it('тот же сотрудник — по любому признаку', () => {
+    const a = { employeeId: 1544, idFot: 1544, idAll: null };
+    expect(sameDeductionPerson(a, { employeeId: 1544, idFot: null, idAll: ID_ALL })).toBe(true);
+    expect(sameDeductionPerson({ employeeId: null, idFot: null, idAll: ID_ALL }, { employeeId: null, idFot: 9, idAll: ID_ALL.toUpperCase() })).toBe(true);
+    expect(sameDeductionPerson({ employeeId: null, idFot: 77, idAll: null }, { employeeId: null, idFot: 77, idAll: null })).toBe(true);
+    expect(sameDeductionPerson(a, { employeeId: 1600, idFot: 1600, idAll: null })).toBe(false);
+    expect(sameDeductionPerson({ employeeId: null, idFot: null, idAll: null }, { employeeId: null, idFot: null, idAll: null })).toBe(false);
   });
 });
 
