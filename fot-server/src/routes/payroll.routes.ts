@@ -78,6 +78,8 @@ router.get('/terms/month-objects', termsView, serverTiming('payroll_month_object
 router.get('/terms/employee/:empId', termsView, payrollTermsController.getByEmployee);
 // История условий для карточки сотрудника: оклад / ставка и плановая доплата одним журналом.
 router.get('/terms/employee/:empId/changes', termsView, payrollTermsController.getChanges);
+// Изменения сотрудника, видные только в аудите (17.12.2026): разовые доплаты, удержания, периоды, проживание, КТУ.
+router.get('/terms/employee/:empId/audit-changes', termsView, payrollTermsController.getAuditChanges);
 // Действующие плановые доплаты сотрудника (миграция 369 — их может быть несколько): список в окне и в «Подробно».
 router.get('/terms/employee/:empId/planned-supplements', termsView, payrollTermsController.getPlannedSupplements);
 // Только оклад / ставка — для закэшированных клиентов до /changes.

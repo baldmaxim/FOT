@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   employee: vi.fn(),
   update: vi.fn(),
   start: vi.fn(),
+  history: vi.fn(),
 }));
 
 vi.mock('../services/timesheet-office.service.js', async importOriginal => ({
@@ -16,6 +17,7 @@ vi.mock('../services/timesheet-office.service.js', async importOriginal => ({
   updateTimesheetOffice: h.update,
 }));
 vi.mock('../services/timesheet-office-start.service.js', () => ({ updateTimesheetOfficeStart: h.start }));
+vi.mock('../services/timesheet-office-history.service.js', () => ({ getTimesheetOfficeHistory: h.history }));
 vi.mock('../services/timesheet-office-read.service.js', () => ({
   getTimesheetOfficeState: h.getState,
   searchTimesheetOfficeEmployees: h.search,
@@ -202,5 +204,30 @@ describe('timesheetOfficeController.getEmployee', () => {
     await timesheetOfficeController.getEmployee({ params: { id: '60' } } as never, res as never);
     expect(h.employee).toHaveBeenCalledWith(expect.anything(), 60);
     expect(res.body).toEqual({ success: true, data: { id: 60 } });
+  });
+});
+
+describe('timesheetOfficeController.getHistory', () => {
+  it('фильтр из query уходит в сервис: число, «только ручные», курсор', async () => {
+    h.history.mockResolvedValue({ entries: [], total: 0, next_cursor: null });
+    const res = mockRes();
+    const cursor = '2026-12-17 10:26:59.035896+03|288625|0';
+    await timesheetOfficeController.getHistory(
+      { query: { employee_id: '1492', only_manual: 'true', cursor } } as never,
+      res as never,
+    );
+    expect(h.history).toHaveBeenCalledWith(expect.anything(), {
+      employeeId: 1492, departmentId: undefined, search: undefined, onlyManual: true, cursor,
+    });
+    expect(res.body).toEqual({ success: true, data: { entries: [], total: 0, next_cursor: null } });
+  });
+
+  it('кривой отдел или курсор — 400, сервис не зовётся', async () => {
+    for (const query of [{ department_id: 'not-uuid' }, { cursor: 'abc' }, { employee_id: '-1' }]) {
+      const res = mockRes();
+      await timesheetOfficeController.getHistory({ query } as never, res as never);
+      expect(res.statusCode).toBe(400);
+    }
+    expect(h.history).not.toHaveBeenCalled();
   });
 });

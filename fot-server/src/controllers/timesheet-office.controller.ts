@@ -19,6 +19,7 @@ import {
   searchTimesheetOfficeEmployees,
 } from '../services/timesheet-office-read.service.js';
 import { updateTimesheetOfficeStart } from '../services/timesheet-office-start.service.js';
+import { getTimesheetOfficeHistory } from '../services/timesheet-office-history.service.js';
 
 const idList = <T extends z.ZodTypeAny>(item: T) => z.array(item).max(TIMESHEET_OFFICE_BATCH_LIMIT).default([]);
 const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Месяц — YYYY-MM');
@@ -61,6 +62,15 @@ const searchSchema = z.object({
   search: z.string().trim().max(64).default(''),
 });
 
+// Журнал (17.12.2026): сотрудник, отдел или поиск по ФИО; only_manual — только изменения людей.
+const historySchema = z.object({
+  employee_id: z.coerce.number().int().positive().optional(),
+  department_id: z.string().uuid().optional(),
+  search: z.string().trim().max(64).optional(),
+  only_manual: z.enum(['true', 'false']).optional(),
+  cursor: z.string().max(80).regex(/^[^|]+\|\d+\|\d+$/, 'Некорректный курсор').optional(),
+});
+
 const departmentParamsSchema = z.object({
   id: z.string().uuid(),
 });
@@ -99,6 +109,30 @@ export const timesheetOfficeController = {
       res.json({ success: true, data: await searchTimesheetOfficeEmployees(req, parsed.data.search) });
     } catch (err) {
       handleError(res, err, 'searchEmployees');
+    }
+  },
+
+  /** GET /api/admin/timesheet-office/history?employee_id|department_id|search&only_manual&cursor */
+  async getHistory(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const parsed = historySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ success: false, error: 'Некорректный фильтр журнала', details: parsed.error.issues });
+      return;
+    }
+    const { employee_id, department_id, search, only_manual, cursor } = parsed.data;
+    try {
+      res.json({
+        success: true,
+        data: await getTimesheetOfficeHistory(req, {
+          employeeId: employee_id,
+          departmentId: department_id,
+          search,
+          onlyManual: only_manual === 'true',
+          cursor,
+        }),
+      });
+    } catch (err) {
+      handleError(res, err, 'getHistory');
     }
   },
 

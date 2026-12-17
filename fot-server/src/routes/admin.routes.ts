@@ -202,6 +202,8 @@ router.put('/employees/:id/presence-view-access', requirePageAccess('/admin/user
 // выбора объекта (миграция 291). Отдельное право — только администратор и кадровый админ.
 router.get('/timesheet-office', requirePageAccess('/staff-control/timesheet-office', 'view'), noStore, timesheetOfficeController.getState);
 router.get('/timesheet-office/employees', requirePageAccess('/staff-control/timesheet-office', 'view'), noStore, timesheetOfficeController.searchEmployees);
+// Журнал изменений объекта табелирования: кто, когда, было → стало (ручные и автоматические).
+router.get('/timesheet-office/history', requirePageAccess('/staff-control/timesheet-office', 'view'), noStore, timesheetOfficeController.getHistory);
 router.get('/timesheet-office/employees/:id', requirePageAccess('/staff-control/timesheet-office', 'edit'), noStore, timesheetOfficeController.getEmployee);
 router.get('/timesheet-office/departments/:id/employees', requirePageAccess('/staff-control/timesheet-office', 'edit'), noStore, timesheetOfficeController.getDepartmentMembers);
 router.put('/timesheet-office', requirePageAccess('/staff-control/timesheet-office', 'edit'), timesheetOfficeController.update);

@@ -46,7 +46,7 @@ import {
 } from '../services/payroll/payroll-department-groups.js';
 import { monthPairsSelectSql, parseDepartmentGroupQuery, parseMonthFilterQuery } from './payroll-terms-month-filter.js';
 import {
-  assignTerms,
+  assignTermsReplacing,
   CONTRACT_TYPES,
   getSalaryChanges,
   getTermsChanges,
@@ -93,6 +93,7 @@ import {
   type IEmployeeDeductions1c,
 } from '../services/payroll/payroll-1c-deductions.service.js';
 import { recordTermsRecalc } from '../services/payroll/payroll-terms-recalc.service.js';
+import { getEmployeePayrollAuditChanges } from '../services/payroll/payroll-employee-history.service.js';
 import { getSettlementColumns } from '../services/payroll/payroll-settlement.read.js';
 import {
   payrollCalcStaffWhereSql,
@@ -268,6 +269,21 @@ const getChanges = async (req: AuthenticatedRequest, res: Response): Promise<voi
   } catch (err) {
     console.error('payrollTerms.getChanges error:', err);
     res.status(500).json({ success: false, error: 'Ошибка получения истории условий оплаты' });
+  }
+};
+
+/** GET /api/payroll/terms/employee/:empId/audit-changes — изменения сотрудника, видные только в аудите. */
+const getAuditChanges = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  try {
+    const employeeId = Number(req.params.empId);
+    if (!Number.isInteger(employeeId) || !(await canReadPayrollEmployee(req, employeeId))) {
+      res.status(403).json({ success: false, error: 'Нет доступа к сотруднику' });
+      return;
+    }
+    res.json({ success: true, data: await getEmployeePayrollAuditChanges(employeeId) });
+  } catch (err) {
+    console.error('payrollTerms.getAuditChanges error:', err);
+    res.status(500).json({ success: false, error: 'Ошибка получения истории изменений' });
   }
 };
 
@@ -1122,7 +1138,7 @@ const assign = async (req: AuthenticatedRequest, res: Response): Promise<void> =
 
     // Условия и доплата — одной транзакцией под блокировкой сотрудника: параллельное
     // сохранение не прочтёт ту же прежнюю версию доплаты.
-    const { termsId, previous, supplementChanged, staffCategory } = await withTransaction(async client => {
+    const { termsId, previous, supplementChanged, staffCategory, replaced } = await withTransaction(async client => {
       await lockPayrollEmployee(client, employeeId);
       // Категория — снимок на дату сохранения: по табелю на сейчас; категорию и «Проезд» он не решает.
       const category = (await resolveCurrentStaffCategories([employeeId], client)).get(employeeId) ?? 'office';
@@ -1140,7 +1156,8 @@ const assign = async (req: AuthenticatedRequest, res: Response): Promise<void> =
         },
         createdBy: req.user.id,
       });
-      const id = await assignTerms({
+      // Строки с этой даты и позже назначение удаляет — их значения идут в аудит: «было» в истории карточки.
+      const { id, replaced: replacedTerms } = await assignTermsReplacing({
         employeeId,
         staffCategory: category,
         calcType: body.calc_type,
@@ -1182,7 +1199,9 @@ const assign = async (req: AuthenticatedRequest, res: Response): Promise<void> =
       // Прежний клиент правит последнюю доплату значением другой действующей — откат вместе с условиями (409).
       if (written?.status === 'exists') throw new PlannedSupplementExistsError();
       const changed = written?.status === 'saved';
-      return { termsId: id, previous: previousTerms, supplementChanged: changed, staffCategory: category };
+      return {
+        termsId: id, previous: previousTerms, supplementChanged: changed, staffCategory: category, replaced: replacedTerms,
+      };
     });
 
     await auditService.logFromRequest(req, req.user.id, 'PAYROLL_TERMS_ASSIGNED', {
@@ -1208,6 +1227,8 @@ const assign = async (req: AuthenticatedRequest, res: Response): Promise<void> =
         planned_supplement_changed: supplementChanged,
         previous_terms_id: previous?.id ?? null,
         previous_calc_type: previous?.calc_type ?? null,
+        // Удалённые назначением строки (та же дата и позже): «было» у исправления в истории карточки.
+        replaced_terms: replaced,
       },
     });
 
@@ -1362,6 +1383,6 @@ const payouts = async (req: AuthenticatedRequest, res: Response): Promise<void> 
 };
 
 export const payrollTermsController = {
-  list, columnValues, monthObjects, getByEmployee, getChanges, getPlannedSupplements, getSalaryHistory, assign,
+  list, columnValues, monthObjects, getByEmployee, getChanges, getAuditChanges, getPlannedSupplements, getSalaryHistory, assign,
   calcColumns, payouts,
 };

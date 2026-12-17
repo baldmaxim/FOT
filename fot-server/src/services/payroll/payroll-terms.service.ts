@@ -140,6 +140,11 @@ export interface ISalaryChange {
   prev_amount: string | null;
   prev_bonus: string | null;
   prev_total: string | null;
+  /** Проживание и проезд ₽/мес (17.12.2026); null — не заданы (0 тоже null). prev_* — у прежнего периода. */
+  housing: string | null;
+  travel: string | null;
+  prev_housing: string | null;
+  prev_travel: string | null;
   /**
    * Разница и процент — только при том же виде оплаты: оклад со ставкой не сравнить.
    * У оклада — по итогу (оклад + премия): перенос суммы из оклада в премию даёт 0; у ставки — по ставке.
@@ -154,7 +159,8 @@ export interface ISalaryChange {
  * История оклада / ставки, новые сверху.
  *
  * Новая строка условий появляется и при смене одной компенсации, поэтому подряд идущие строки
- * с тем же видом оплаты, суммой, премией и договором склеиваются в одно изменение (острова по флагу смены).
+ * с тем же видом оплаты, суммой, премией, договором, проживанием и проездом склеиваются в одно изменение
+ * (острова по флагу смены). Проживание и проезд (17.12.2026) — поля формы условий: их смена тоже видна в истории.
  * Смена одного договора (Трудовой ↔ ГПХ) — отдельная запись: иначе в истории её не видно.
  * Деньги считаются в SQL: NUMERIC приходит строкой, арифметика в JS запрещена.
  */
@@ -164,12 +170,16 @@ export const getSalaryChanges = async (employeeId: number): Promise<ISalaryChang
        SELECT t.id, t.effective_from, t.effective_to, t.calc_type, t.contract_type, t.created_by, t.created_at,
               COALESCE(t.monthly_salary, t.hourly_rate) AS amount,
               NULLIF(t.bonus_amount, 0) AS bonus,
+              NULLIF(t.housing_compensation, 0) AS housing,
+              NULLIF(t.travel_compensation, 0) AS travel,
               CASE
                 WHEN LAG(t.calc_type) OVER w = t.calc_type
                  AND LAG(COALESCE(t.monthly_salary, t.hourly_rate)) OVER w
                      = COALESCE(t.monthly_salary, t.hourly_rate)
                  AND LAG(NULLIF(t.bonus_amount, 0)) OVER w IS NOT DISTINCT FROM NULLIF(t.bonus_amount, 0)
                  AND LAG(t.contract_type) OVER w = t.contract_type
+                 AND LAG(NULLIF(t.housing_compensation, 0)) OVER w IS NOT DISTINCT FROM NULLIF(t.housing_compensation, 0)
+                 AND LAG(NULLIF(t.travel_compensation, 0)) OVER w IS NOT DISTINCT FROM NULLIF(t.travel_compensation, 0)
                 THEN 0 ELSE 1
               END AS is_change
          FROM payroll_compensation_terms t
@@ -185,6 +195,8 @@ export const getSalaryChanges = async (employeeId: number): Promise<ISalaryChang
               (array_agg(contract_type ORDER BY effective_from, id))[1] AS contract_type,
               (array_agg(amount ORDER BY effective_from, id))[1] AS amount,
               (array_agg(bonus ORDER BY effective_from, id))[1] AS bonus,
+              (array_agg(housing ORDER BY effective_from, id))[1] AS housing,
+              (array_agg(travel ORDER BY effective_from, id))[1] AS travel,
               (array_agg(created_by ORDER BY effective_from, id))[1] AS created_by,
               (array_agg(created_at ORDER BY effective_from, id))[1] AS created_at
          FROM grouped
@@ -202,6 +214,8 @@ export const getSalaryChanges = async (employeeId: number): Promise<ISalaryChang
               LAG(amount) OVER o AS prev_amount,
               LAG(bonus) OVER o AS prev_bonus,
               LAG(total) OVER o AS prev_total,
+              LAG(housing) OVER o AS prev_housing,
+              LAG(travel) OVER o AS prev_travel,
               LAG(pay) OVER o AS prev_pay
          FROM paid
        WINDOW o AS (ORDER BY effective_from)
@@ -216,6 +230,10 @@ export const getSalaryChanges = async (employeeId: number): Promise<ISalaryChang
             c.prev_amount::text AS prev_amount,
             c.prev_bonus::text AS prev_bonus,
             c.prev_total::text AS prev_total,
+            c.housing::text AS housing,
+            c.travel::text AS travel,
+            c.prev_housing::text AS prev_housing,
+            c.prev_travel::text AS prev_travel,
             CASE WHEN c.prev_calc_type = c.calc_type
                  THEN (c.pay - c.prev_pay)::text END AS diff,
             CASE WHEN c.prev_calc_type = c.calc_type AND c.prev_pay > 0
@@ -462,11 +480,26 @@ export const findEmployeesWithoutTerms = async (
  * Обе операции в одной транзакции — иначе при сбое между ними сотрудник остался бы
  * либо без условий, либо с двумя открытыми строками.
  */
-export const assignTerms = async (
+/** Условия, удалённые назначением с этой даты (assignTerms) — в аудит: «было» у исправления (17.12.2026). */
+export interface IReplacedTerms {
+  effective_from: string;
+  calc_type: PayrollCalcType;
+  monthly_salary: string | null;
+  hourly_rate: string | null;
+  bonus_amount: string | null;
+  travel_compensation: string | null;
+  contract_type: ContractType;
+}
+
+export const assignTerms = async (input: IAssignTermsInput, exec?: DbExecutor): Promise<number> =>
+  (await assignTermsReplacing(input, exec)).id;
+
+/** То же, что assignTerms, и удалённые строки (та же дата и позже) — для аудита исправления. */
+export const assignTermsReplacing = async (
   input: IAssignTermsInput,
   exec?: DbExecutor,
-): Promise<number> => {
-  const run = async (client: DbExecutor): Promise<number> => {
+): Promise<{ id: number; replaced: IReplacedTerms[] }> => {
+  const run = async (client: DbExecutor): Promise<{ id: number; replaced: IReplacedTerms[] }> => {
     // Закрываем действующие на дату условия.
     await client.query(
       `UPDATE payroll_compensation_terms
@@ -479,11 +512,16 @@ export const assignTerms = async (
     );
     // Условия, начинающиеся в эту дату или позже, заменяются: назначение задним
     // числом не должно оставлять «хвост» из более поздних строк.
-    await client.query(
+    const deleted = await client.query<IReplacedTerms>(
       `DELETE FROM payroll_compensation_terms
-        WHERE employee_id = $1 AND effective_from >= $2::date`,
+        WHERE employee_id = $1 AND effective_from >= $2::date
+       RETURNING effective_from::text AS effective_from, calc_type,
+                 monthly_salary::text AS monthly_salary, hourly_rate::text AS hourly_rate,
+                 bonus_amount::text AS bonus_amount, travel_compensation::text AS travel_compensation, contract_type`,
       [input.employeeId, input.effectiveFrom],
     );
+    const replaced = [...(deleted?.rows ?? [])]
+      .sort((a, b) => String(a.effective_from).localeCompare(String(b.effective_from)));
 
     const inserted = await client.query<{ id: number }>(
       `INSERT INTO payroll_compensation_terms
@@ -518,7 +556,7 @@ export const assignTerms = async (
         input.contractType ?? 'labor',
       ],
     );
-    return inserted.rows[0].id;
+    return { id: inserted.rows[0].id, replaced };
   };
 
   return exec ? run(exec) : withTransaction(run);
