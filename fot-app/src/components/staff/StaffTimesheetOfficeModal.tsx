@@ -35,6 +35,8 @@ import { DepartmentTreeSelect } from './DepartmentTreeSelect';
 import { TimesheetOfficeAssignedList } from './TimesheetOfficeAssignedList';
 import { TimesheetOfficeAssignTable, type ITimesheetOfficeTableRow } from './TimesheetOfficeAssignTable';
 import { TimesheetOfficeEmployeeSearch } from './TimesheetOfficeEmployeeSearch';
+import { TimesheetOfficeHistoryBlock } from './TimesheetOfficeHistoryBlock';
+import { TimesheetOfficeJournal } from './TimesheetOfficeJournal';
 import { TimesheetOfficePeriodFields } from './TimesheetOfficePeriodFields';
 import styles from './StaffTimesheetOfficeModal.module.css';
 
@@ -52,7 +54,9 @@ const TIMESHEET_OBJECT_QUERY_KEYS = [
 /** Строка таблицы: у вкладки «Сотрудник» есть ещё «По графику». */
 type TimesheetOfficeSubjectRow = ITimesheetOfficeMember & { schedule_based?: boolean };
 
-type Target = 'department' | 'employee';
+type Target = 'department' | 'employee' | 'journal';
+
+const TARGET_LABELS: Record<Target, string> = { department: 'Отдел', employee: 'Сотрудник', journal: 'Журнал' };
 
 /** Поля «с/по» не трогали. */
 const UNTOUCHED_PERIOD: ITimesheetOfficePeriodChoice = { from: null };
@@ -80,6 +84,8 @@ interface IStaffTimesheetOfficeModalProps {
  * начало «с …» и день «По графику» (PUT /start).
  * Период «с … по …» (миграция 392) — месяцами: «с прошлого месяца» переписывает его фиксацию.
  * У открытого назначения начало вверху не меняется — только в «Назначено» (там же и «позже»).
+ * «Журнал» (17.12.2026) — все изменения объекта табелирования: кто, когда, было → стало; у выбранного
+ * отдела или сотрудника — свёрнутый блок «История изменений» под таблицей.
  */
 export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({ deptTree, onClose }) => {
   const toast = useToast();
@@ -144,7 +150,7 @@ export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({
     staleTime: 0,
   });
   const rowsQuery = target === 'department' ? membersQuery : employeeQuery;
-  const hasSubject = target === 'department' ? departmentId !== '' : employee !== null;
+  const hasSubject = target === 'department' ? departmentId !== '' : target === 'employee' && employee !== null;
 
   // Вкладка «Сотрудник» не блокируется и в отделе с «Офисом»: личное назначение главнее отдела.
   const subjectRows = useMemo<TimesheetOfficeSubjectRow[] | undefined>(() => {
@@ -301,7 +307,7 @@ export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({
         <div className={styles.body}>
           <section className={styles.form}>
             <div className={`sc-segmented ${styles.segmented}`} role="tablist" aria-label="Кому назначить">
-              {(['department', 'employee'] as const).map(value => (
+              {(['department', 'employee', 'journal'] as const).map(value => (
                 <button
                   key={value}
                   type="button"
@@ -311,12 +317,12 @@ export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({
                   onClick={() => setTarget(value)}
                   disabled={busy}
                 >
-                  {value === 'department' ? 'Отдел' : 'Сотрудник'}
+                  {TARGET_LABELS[value]}
                 </button>
               ))}
             </div>
 
-            {target === 'department' ? (
+            {target === 'department' && (
               <div className="sc-field">
                 <label>Отдел</label>
                 <DepartmentTreeSelect
@@ -334,7 +340,8 @@ export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({
                   clearable
                 />
               </div>
-            ) : (
+            )}
+            {target === 'employee' && (
               <div className="sc-field">
                 <label>Сотрудник</label>
                 <TimesheetOfficeEmployeeSearch value={employee} onChange={setEmployee} disabled={busy} />
@@ -354,6 +361,8 @@ export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({
             )}
           </section>
 
+          {target === 'journal' && <TimesheetOfficeJournal />}
+
           {hasSubject && (
             <TimesheetOfficeAssignTable
               rows={tableRows}
@@ -370,30 +379,42 @@ export const StaffTimesheetOfficeModal: FC<IStaffTimesheetOfficeModalProps> = ({
             />
           )}
 
-          <TimesheetOfficeAssignedList
-            state={state}
-            isLoading={stateQuery.isLoading}
-            isError={stateQuery.isError}
-            busy={busy}
-            currentMonth={currentMonth}
-            onRemoveDepartment={removeDepartment}
-            onRemoveEmployee={removeEmployee}
-            onToggleSchedule={toggleListedSchedule}
-            onRemoveSchedule={removeSchedule}
-            onChangeStart={changeStart}
-          />
+          {hasSubject && (
+            <TimesheetOfficeHistoryBlock
+              key={draftKey}
+              employeeId={target === 'employee' ? employee?.id : undefined}
+              departmentId={target === 'department' ? departmentId : undefined}
+            />
+          )}
+
+          {target !== 'journal' && (
+            <TimesheetOfficeAssignedList
+              state={state}
+              isLoading={stateQuery.isLoading}
+              isError={stateQuery.isError}
+              busy={busy}
+              currentMonth={currentMonth}
+              onRemoveDepartment={removeDepartment}
+              onRemoveEmployee={removeEmployee}
+              onToggleSchedule={toggleListedSchedule}
+              onRemoveSchedule={removeSchedule}
+              onChangeStart={changeStart}
+            />
+          )}
         </div>
 
-        <div className={`sc-modal-footer ${styles.footer}`}>
-          <button
-            type="button"
-            className={`sc-btn apply ${styles.saveButton}`}
-            onClick={() => void handleSave()}
-            disabled={busy || !payload}
-          >
-            {busy ? 'Сохранение…' : 'Сохранить'}
-          </button>
-        </div>
+        {target !== 'journal' && (
+          <div className={`sc-modal-footer ${styles.footer}`}>
+            <button
+              type="button"
+              className={`sc-btn apply ${styles.saveButton}`}
+              onClick={() => void handleSave()}
+              disabled={busy || !payload}
+            >
+              {busy ? 'Сохранение…' : 'Сохранить'}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

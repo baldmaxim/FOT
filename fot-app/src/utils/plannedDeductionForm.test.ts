@@ -105,8 +105,8 @@ describe('история карточки и сброс кэша', () => {
       { id: 7, action: 'assigned', changed_at: '2026-11-05T10:00:00.000001Z' },
       { id: 6, action: 'assigned', changed_at: '2026-10-01T10:00:00Z' },
     ] as unknown as IPlannedDeductionChange[];
-    expect(mergeHistory(terms, undefined)).toBeUndefined();
-    expect(mergeHistory(terms, deductions)!.map(entry => entry.key)).toEqual(['deduction-7', 'terms-supplement-0', 'deduction-6']);
+    expect(mergeHistory(terms, undefined, [])).toBeUndefined();
+    expect(mergeHistory(terms, deductions, [])!.map(entry => entry.key)).toEqual(['deduction-7', 'terms-supplement-0', 'deduction-6']);
   });
 
   it('правка удержаний сбрасывает «Свод», «Табель → Зарплата», «Расчёты» и обе вкладки', async () => {

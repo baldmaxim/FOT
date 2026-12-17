@@ -46,6 +46,22 @@
   cursor: pointer;
 }
 .retryButton:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* «Показать ещё» в «Истории изменений»: тап-цель 44 px. */
+.moreButton {
+  min-height: 44px;
+  margin-top: 8px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.moreButton:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .list { list-style: none; margin: 0; padding: 0; }
 .item { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-top: 1px solid var(--border-subtle); }

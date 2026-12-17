@@ -221,6 +221,55 @@ export interface ITimesheetOfficeResult {
   previous_month_skipped: Array<{ id: number; full_name: string | null }>;
 }
 
+/** Журнал объекта табелирования (17.12.2026): что произошло — тексты в utils/timesheetOfficeHistory.ts. */
+export type TimesheetOfficeHistoryKind =
+  | 'pin_set' | 'pin_removed' | 'pin_expired' | 'pin_period' | 'department_rule' | 'start_moved' | 'frozen_month'
+  | 'schedule_add' | 'schedule_remove' | 'schedule_date'
+  | 'office_on' | 'office_off' | 'office_period' | 'office_expired'
+  | 'auto' | 'legacy_self' | 'legacy_manager';
+
+export interface ITimesheetOfficeHistoryPeriod {
+  from: string | null;
+  to: string | null;
+}
+
+export interface ITimesheetOfficeHistoryEntry {
+  key: string;
+  /** Время изменения, ISO. */
+  at: string;
+  /** Кто изменил; null — автоматически. */
+  author: string | null;
+  kind: TimesheetOfficeHistoryKind;
+  reason: string | null;
+  employee: { id: number; full_name: string; department: string | null } | null;
+  department: { id: string; name: string | null } | null;
+  /** Месяц изменения задним числом / фиксации (YYYY-MM). */
+  month: string | null;
+  before: string | null;
+  after: string | null;
+  hours: number | null;
+  hours_period: { start: string; end: string } | null;
+  valid_before: ITimesheetOfficeHistoryPeriod | null;
+  valid: ITimesheetOfficeHistoryPeriod | null;
+  date_from: string | null;
+  date_to: string | null;
+  date_from_before: string | null;
+}
+
+export interface ITimesheetOfficeHistoryPage {
+  entries: ITimesheetOfficeHistoryEntry[];
+  total: number;
+  next_cursor: string | null;
+}
+
+export interface ITimesheetOfficeHistoryFilter {
+  employeeId?: number;
+  departmentId?: string;
+  search?: string;
+  onlyManual?: boolean;
+  cursor?: string | null;
+}
+
 /** Правка начала в строке «Назначено»: желаемое начало (месяц YYYY-MM или день YYYY-MM-DD «По графику»). */
 export type TimesheetOfficeStartUpdate =
   | { kind: 'employee'; id: number; from: string }
@@ -649,6 +698,21 @@ export const adminService = {
       { signal },
     );
     return response.data || [];
+  },
+
+  /** Журнал: кто, когда, было → стало; новые сверху, по 50. */
+  async getTimesheetOfficeHistory(filter: ITimesheetOfficeHistoryFilter, signal?: AbortSignal): Promise<ITimesheetOfficeHistoryPage> {
+    const params = new URLSearchParams();
+    if (filter.employeeId) params.set('employee_id', String(filter.employeeId));
+    if (filter.departmentId) params.set('department_id', filter.departmentId);
+    if (filter.search) params.set('search', filter.search);
+    if (filter.onlyManual) params.set('only_manual', 'true');
+    if (filter.cursor) params.set('cursor', filter.cursor);
+    const response = await apiClient.get<ApiResponse<ITimesheetOfficeHistoryPage>>(
+      `/admin/timesheet-office/history?${params}`,
+      { signal },
+    );
+    return response.data || { entries: [], total: 0, next_cursor: null };
   },
 
   async getTimesheetOfficeDepartmentMembers(departmentId: string): Promise<ITimesheetOfficeDepartmentMembers> {

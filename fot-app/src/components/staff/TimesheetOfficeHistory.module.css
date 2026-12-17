@@ -1,0 +1,104 @@
+/* Журнал и «История» окна «Режим табелирования». Mobile-first: база — 360 px; как блок истории
+   в карточке «Зарплаты» (PayrollDisclosure.module.css): тонкие разделители, «было» приглушённо. */
+
+.disclosure {
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  min-height: 44px;
+  padding: 8px 0;
+  list-style: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.summary::-webkit-details-marker { display: none; }
+.summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+
+.summaryHead { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.chevron { flex-shrink: 0; color: var(--text-tertiary); transition: transform 200ms ease-out; }
+.disclosure[open] .chevron { transform: rotate(90deg); }
+.summaryTitle { font-size: 14px; font-weight: 600; color: var(--text-primary); }
+.summaryMeta { font-size: 13px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.summaryMetaError { color: var(--error); }
+
+.content { padding: 0 0 12px 22px; }
+
+.journal { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+
+.filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.searchField { flex: 1 1 220px; min-width: 0; }
+
+.select {
+  flex: 0 0 auto;
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-primary);
+  /* 16 px — иначе iOS и Android-Chrome зумят при фокусе. */
+  font-size: 16px;
+  font-family: inherit;
+  touch-action: manipulation;
+}
+.select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Десктоп — в рост поля поиска (ClearableInput: 36 px, 13 px). */
+@media (min-width: 769px) {
+  .select { height: 36px; padding: 0 10px; font-size: 13px; }
+}
+
+.state { margin: 0; font-size: 13px; color: var(--text-secondary); }
+.stateError { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--error); }
+
+.retryButton,
+.moreButton {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color 150ms ease-out;
+}
+.retryButton:hover,
+.moreButton:hover:not(:disabled) { border-color: var(--text-muted); }
+.retryButton:focus-visible,
+.moreButton:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.moreButton { align-self: flex-start; margin-top: 8px; }
+.moreButton:disabled { opacity: 0.6; cursor: default; }
+
+.list { list-style: none; margin: 0; padding: 0; }
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+.item:first-child { border-top: none; padding-top: 0; }
+
+.subject { font-size: 13px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.title { font-size: 14px; font-weight: 600; color: var(--text-primary); overflow-wrap: anywhere; }
+.change { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 14px; }
+.before { color: var(--text-secondary); overflow-wrap: anywhere; }
+.after { color: var(--text-primary); font-weight: 600; overflow-wrap: anywhere; }
+.note { font-size: 13px; color: var(--text-secondary); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.meta { font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.metaAuto { font-style: italic; }
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron { transition: none; }
+}

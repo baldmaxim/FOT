@@ -47,11 +47,16 @@
 }
 
 .segmented :global(.sc-seg-btn) {
-  min-width: 112px;
+  /* Три вкладки (с «Журналом») на 360 px: 3 × 96 + отступы помещаются; шире — как прежде. */
+  min-width: 96px;
   justify-content: center;
   font-size: 14px;
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
+}
+
+@media (min-width: 400px) {
+  .segmented :global(.sc-seg-btn) { min-width: 112px; }
 }
 
 .input {

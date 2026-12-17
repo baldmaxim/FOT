@@ -1,4 +1,4 @@
-import { useMemo, type FC } from 'react';
+import { Fragment, useMemo, useState, type FC } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronRight } from 'lucide-react';
 
@@ -15,6 +15,7 @@ import { formatDate } from '../../utils/formatMoney';
 import { toMoscowDateIso } from '../../utils/moscowDate';
 import { formatPayrollMoney } from '../../utils/payrollFormat';
 import { mergeHistory } from '../../utils/payrollHistory';
+import { PayrollAuditChangeItem } from './PayrollAuditChangeItem';
 import { PlannedDeductionChangeItem } from './PlannedDeductionChangeItem';
 import styles from './PayrollDisclosure.module.css';
 
@@ -128,6 +129,27 @@ const renderSupplementChange = (change: IPlannedSupplementChange & { kind: 'supp
 
 const AMOUNT_LABEL: Record<PayrollCalcType, string> = { salary: 'оклад', hourly: 'ставка' };
 
+/** Сколько записей журнала видно сразу; дальше — «Показать ещё». */
+const HISTORY_PAGE = 20;
+
+/**
+ * Проживание и проезд периода (17.12.2026): строка — только если сумма сменилась (у первой записи — если задана).
+ * undefined — старый бэкенд без полей: строк нет.
+ */
+const renderCompensations = (change: ISalaryChange, isFirst: boolean) => (
+  [['проживание', change.housing, change.prev_housing], ['проезд', change.travel, change.prev_travel]] as const
+).map(([label, value, prev]) => {
+  if (value === undefined) return null;
+  if (isFirst) return value === null ? null : <Fragment key={label}>{renderPart(label, value, undefined, '₽/мес')}</Fragment>;
+  return (prev ?? null) === value ? null : <Fragment key={label}>{renderPart(label, value, prev ?? null, '₽/мес')}</Fragment>;
+});
+
+/** Сменились только проживание или проезд — оклад, премия, вид оплаты и договор те же. */
+const isCompensationOnly = (change: ISalaryChange): boolean => change.prev_calc_type === change.calc_type
+  && change.prev_amount === change.amount && change.prev_bonus === change.bonus
+  && (change.prev_contract_type ?? null) === (change.contract_type ?? null)
+  && ((change.prev_housing ?? null) !== (change.housing ?? null) || (change.prev_travel ?? null) !== (change.travel ?? null));
+
 /**
  * Строка составляющей: «премия — → 61 900,00 ₽/мес». Без изменения — одно значение приглушённо;
  * prev === undefined — сравнивать не с чем (первое назначение), значение выделено.
@@ -161,6 +183,18 @@ const renderSalaryChange = (change: ISalaryChange & { kind: 'salary' }) => {
   const contract = change.contract_type ?? 'labor';
   const prevContract = change.prev_contract_type ?? null;
   const contractChanged = prevContract !== null && prevContract !== contract;
+  // Сменились только проживание или проезд: без «было → стало» оклада и «итого без изменений».
+  if (!isFirst && isCompensationOnly(change)) {
+    return (
+      <li key={`salary-${change.effective_from}`} className={styles.item}>
+        <div className={styles.itemHead}>
+          <span className={styles.itemSecondary}>{formatPeriod(change)}</span>
+        </div>
+        {renderCompensations(change, false)}
+        <div className={styles.itemMeta}>{formatAuthor(change)}</div>
+      </li>
+    );
+  }
   const contractNote = contractChanged
     ? `Смена договора: ${CONTRACT_TYPE_LABELS[prevContract]} → ${CONTRACT_TYPE_LABELS[contract]}`
     : isFirst && contract === 'gph' ? `Договор: ${CONTRACT_TYPE_LABELS.gph}` : null;
@@ -172,6 +206,7 @@ const renderSalaryChange = (change: ISalaryChange & { kind: 'salary' }) => {
         <div className={styles.itemHead}>
           <span className={styles.itemSecondary}>{formatPeriod(change)}</span>
         </div>
+        {renderCompensations(change, false)}
         <div className={styles.itemMeta}>{contractNote}</div>
         <div className={styles.itemMeta}>{formatAuthor(change)}</div>
       </li>
@@ -212,6 +247,7 @@ const renderSalaryChange = (change: ISalaryChange & { kind: 'salary' }) => {
           {change.total !== null && renderPart('итого', change.total, change.prev_total ?? undefined, '₽/мес')}
         </>
       ) : amountChange}
+      {renderCompensations(change, isFirst)}
       {calcChanged && change.prev_calc_type !== null && (
         <div className={styles.itemMeta}>
           Смена вида оплаты: {CALC_TYPE_LABELS[change.prev_calc_type]} → {CALC_TYPE_LABELS[change.calc_type]}
@@ -224,8 +260,10 @@ const renderSalaryChange = (change: ISalaryChange & { kind: 'salary' }) => {
 };
 
 /**
- * «История изменений условий оплаты» — раскрываемый блок, свёрнут по умолчанию.
- * Оклад / ставка, плановая доплата и плановые удержания одним журналом, по времени изменения (новые сверху).
+ * «История изменений» — раскрываемый блок, свёрнут по умолчанию. Оклад / ставка (с проживанием и проездом),
+ * плановая доплата, плановые удержания и записи аудита (разовые доплаты, удержания, «Без проезда», «Без переработки»,
+ * «Расчёты по дням», блокировка премии, проживание, КТУ, исправленные условия) одним журналом, по времени изменения
+ * (новые сверху), по 20 записей.
  * Было → стало; разница — только при том же виде оплаты (оклад со ставкой не сравнить).
  * Пустая история — не то же самое, что отсутствие условий: пишем нейтрально.
  */
@@ -242,8 +280,18 @@ export const SalaryHistorySection: FC<ISalaryHistorySectionProps> = ({ employeeI
     queryFn: ({ signal }) => payrollService.getEmployeePlannedDeductionChanges(employeeId, signal),
     staleTime: 30_000,
   });
-  const data = useMemo(() => mergeHistory(historyQuery.data, deductionQuery.data), [historyQuery.data, deductionQuery.data]);
-  const isPending = historyQuery.isPending || deductionQuery.isPending;
+  // Тоже под 'payroll-terms': сохранение условий пишет исправление в аудит. Ошибка аудита журнал не роняет.
+  const auditQuery = useQuery({
+    queryKey: ['payroll-terms', 'audit-changes', employeeId],
+    queryFn: ({ signal }) => payrollService.getEmployeeAuditChanges(employeeId, signal),
+    staleTime: 30_000,
+  });
+  const data = useMemo(
+    () => mergeHistory(historyQuery.data, deductionQuery.data, auditQuery.isError ? [] : auditQuery.data),
+    [historyQuery.data, deductionQuery.data, auditQuery.data, auditQuery.isError],
+  );
+  const [visible, setVisible] = useState(HISTORY_PAGE);
+  const isPending = historyQuery.isPending || deductionQuery.isPending || (auditQuery.isPending && !auditQuery.isError);
   const isError = historyQuery.isError || deductionQuery.isError;
   const refetch = () => {
     if (historyQuery.isError) void historyQuery.refetch();
@@ -260,7 +308,7 @@ export const SalaryHistorySection: FC<ISalaryHistorySectionProps> = ({ employeeI
       <summary className={styles.summary}>
         <span className={styles.summaryHead}>
           <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
-          <span className={styles.summaryTitle}>История изменений условий оплаты</span>
+          <span className={styles.summaryTitle}>История изменений</span>
         </span>
         <span className={isError ? `${styles.summaryMeta} ${styles.summaryMetaError}` : styles.summaryMeta}>
           {meta}
@@ -278,16 +326,22 @@ export const SalaryHistorySection: FC<ISalaryHistorySectionProps> = ({ employeeI
           </div>
         )}
 
-        {data && data.length === 0 && <p className={styles.state}>Изменений условий оплаты пока нет.</p>}
+        {data && data.length === 0 && <p className={styles.state}>Изменений пока нет.</p>}
 
         {data && data.length > 0 && (
           <ul className={styles.list}>
-            {data.map(entry => {
+            {data.slice(0, visible).map(entry => {
               if (entry.source === 'deduction') return <PlannedDeductionChangeItem key={entry.key} change={entry.change} />;
+              if (entry.source === 'audit') return <PayrollAuditChangeItem key={entry.key} change={entry.change} />;
               const { change } = entry;
               return change.kind === 'supplement' ? renderSupplementChange(change) : renderSalaryChange(change);
             })}
           </ul>
+        )}
+        {data && data.length > visible && (
+          <button type="button" className={styles.moreButton} onClick={() => setVisible(count => count + HISTORY_PAGE)}>
+            Показать ещё ({data.length - visible})
+          </button>
         )}
       </div>
     </details>

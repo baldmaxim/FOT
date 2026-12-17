@@ -323,6 +323,11 @@ export interface ISalaryChange {
   prev_amount: string | null;
   prev_bonus: string | null;
   prev_total: string | null;
+  /** Проживание и проезд ₽/мес и прежние (17.12.2026); null — не заданы. Нет у старого бэкенда. */
+  housing?: string | null;
+  travel?: string | null;
+  prev_housing?: string | null;
+  prev_travel?: string | null;
   /** У оклада — разница итога (оклад + премия), у ставки — ставки. */
   diff: string | null;
   diff_percent: string | null;
@@ -347,6 +352,42 @@ export interface IPlannedSupplementChange {
   prev_comment?: string | null;
   changed_by_name: string | null;
   changed_at: string;
+}
+
+/** Журнал карточки из аудита (17.12.2026): раздел, действие, поля «было → стало». Тексты — utils/payrollAuditHistory.ts. */
+export type PayrollAuditSection =
+  | 'one_time' | 'deduction' | 'compensation_stop' | 'overtime_stop' | 'salary_by_days' | 'remainder_block'
+  | 'housing' | 'ktu' | 'brigade_share' | 'recalc' | 'brigade_transfer' | 'terms';
+
+export type PayrollAuditOp = 'added' | 'updated' | 'deleted' | 'restored' | 'settled' | 'closed' | 'corrected';
+
+export type PayrollAuditFieldType = 'money' | 'date' | 'month' | 'text' | 'number' | 'bool' | 'calc_type' | 'housing_kind';
+
+export interface IPayrollAuditField {
+  key: string;
+  label: string;
+  type: PayrollAuditFieldType;
+  before: string | null;
+  after: string | null;
+}
+
+export interface IPayrollAuditChange {
+  id: string;
+  at: string;
+  /** null — автоматически (импорт, ночная задача). */
+  author: string | null;
+  section: PayrollAuditSection;
+  op: PayrollAuditOp;
+  /** Вид удержания, адрес проживания, бригада. */
+  context: string | null;
+  month: string | null;
+  date: string | null;
+  fields: IPayrollAuditField[];
+  previous_from: string | null;
+  later_dates: string[];
+  months: string[];
+  files_added: number;
+  files_removed: number;
 }
 
 /** Запись истории условий: изменение оклада / ставки или плановой доплаты, новые сверху. */
@@ -1064,6 +1105,15 @@ export const payrollService = {
   getTermsChanges: async (employeeId: number, signal?: AbortSignal): Promise<IPayrollTermsChange[]> => {
     const res = await apiClient.get<IApiResponse<IPayrollTermsChange[]>>(
       `/payroll/terms/employee/${employeeId}/changes`,
+      { signal },
+    );
+    return res.data;
+  },
+
+  /** Изменения сотрудника, видные только в аудите: разовые доплаты, удержания, периоды, проживание, КТУ, исправления условий. */
+  getEmployeeAuditChanges: async (employeeId: number, signal?: AbortSignal): Promise<IPayrollAuditChange[]> => {
+    const res = await apiClient.get<IApiResponse<IPayrollAuditChange[]>>(
+      `/payroll/terms/employee/${employeeId}/audit-changes`,
       { signal },
     );
     return res.data;
