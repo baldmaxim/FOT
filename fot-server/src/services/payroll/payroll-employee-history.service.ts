@@ -31,18 +31,27 @@ const HISTORY_SQL = `
             ORDER BY r.created_at DESC
             LIMIT 1
          ) END AS recalc_previous,
+         -- Удалённые этим назначением строки по прежним записям аудита (до replaced_terms, 17.12.2026):
+         -- той же даты и позже, строки уже нет, и между ними не было назначения, удалившего её раньше.
+         -- Условия удаляет только назначение (assignTermsReplacing).
          CASE WHEN a.action = 'PAYROLL_TERMS_ASSIGNED' AND NOT (a.details ? 'replaced_terms') THEN (
-           SELECT b.details
+           SELECT json_agg(b.details ORDER BY (b.details->>'effective_from'), b.id)
              FROM audit_logs b
             WHERE b.action = 'PAYROLL_TERMS_ASSIGNED'
-              AND b.entity_id = a.details->>'previous_terms_id'
+              AND (b.details->>'employee_id') = (a.details->>'employee_id')
               AND b.id < a.id
-            ORDER BY b.id DESC
-            LIMIT 1
-         ) END AS previous_audit,
-         CASE WHEN a.action = 'PAYROLL_TERMS_ASSIGNED' AND a.details->>'previous_terms_id' ~ '^[0-9]+$' THEN EXISTS (
-           SELECT 1 FROM payroll_compensation_terms t WHERE t.id = (a.details->>'previous_terms_id')::int
-         ) END AS previous_alive
+              AND (b.details->>'effective_from') >= (a.details->>'effective_from')
+              AND b.entity_id ~ '^[0-9]+$'
+              AND NOT EXISTS (SELECT 1 FROM payroll_compensation_terms t WHERE t.id = b.entity_id::int)
+              AND NOT EXISTS (
+                SELECT 1
+                  FROM audit_logs c
+                 WHERE c.action = 'PAYROLL_TERMS_ASSIGNED'
+                   AND (c.details->>'employee_id') = (b.details->>'employee_id')
+                   AND c.id > b.id AND c.id < a.id
+                   AND (c.details->>'effective_from') <= (b.details->>'effective_from')
+              )
+         ) END AS replaced_by_audit
     FROM audit_logs a
     LEFT JOIN user_profiles up ON up.id = a.user_id
    WHERE a.action = ANY($1::text[])

@@ -57,10 +57,9 @@ export interface IPayrollAuditRow {
   action: string;
   details: Record<string, unknown> | null;
   author: string | null;
-  /** Только у PAYROLL_TERMS_ASSIGNED: прежние условия из пересчёта (348) и прежняя запись аудита. */
+  /** Только у PAYROLL_TERMS_ASSIGNED: прежние условия из пересчёта (348) и удалённые строки по прежним записям аудита. */
   recalc_previous?: unknown;
-  previous_audit?: Record<string, unknown> | null;
-  previous_alive?: boolean | null;
+  replaced_by_audit?: unknown;
 }
 
 /** Действия, которые попадают в журнал карточки, и их раздел. */
@@ -200,7 +199,7 @@ function replacedTerms(row: IPayrollAuditRow, effectiveFrom: string): ITermsSnap
       .filter(terms => terms.effective_from !== null && terms.effective_from >= effectiveFrom);
     if (removed.length > 0) return removed;
   }
-  if (row.previous_alive === false && isRecord(row.previous_audit)) return [termsSnapshot(row.previous_audit)];
+  if (Array.isArray(row.replaced_by_audit)) return row.replaced_by_audit.filter(isRecord).map(termsSnapshot);
   return [];
 }
 

@@ -116,7 +116,7 @@ describe('normalizePayrollAuditRow', () => {
 
     it('новые условия без удалённых строк — не исправление', () => {
       expect(normalizePayrollAuditRow(row('PAYROLL_TERMS_ASSIGNED', { ...assigned, replaced_terms: [] }))).toBeNull();
-      expect(normalizePayrollAuditRow(row('PAYROLL_TERMS_ASSIGNED', assigned, { previous_alive: true }))).toBeNull();
+      expect(normalizePayrollAuditRow(row('PAYROLL_TERMS_ASSIGNED', assigned, { replaced_by_audit: null }))).toBeNull();
     });
 
     it('прошлое — из пересчёта (348): удалённые строки с даты правки', () => {
@@ -125,7 +125,6 @@ describe('normalizePayrollAuditRow', () => {
           { effective_from: '2026-07-01', calc_type: 'salary', monthly_salary: '95000.00', bonus_amount: null },
           { effective_from: '2026-08-01', calc_type: 'salary', monthly_salary: '150000.00', bonus_amount: null },
         ],
-        previous_alive: false,
       }));
       expect(fields(change)).toEqual([['Оклад / ставка', '150000.00', '160000']]);
       expect(change?.later_dates).toEqual([]);
@@ -134,10 +133,27 @@ describe('normalizePayrollAuditRow', () => {
     it('прошлое без пересчёта — прежняя запись аудита удалённой строки', () => {
       const change = normalizePayrollAuditRow(row('PAYROLL_TERMS_ASSIGNED', assigned, {
         recalc_previous: null,
-        previous_alive: false,
-        previous_audit: { effective_from: '2026-10-20', calc_type: 'salary', monthly_salary: 113100, bonus_amount: null },
+        replaced_by_audit: [{ effective_from: '2026-10-20', calc_type: 'salary', monthly_salary: 113100, bonus_amount: null }],
       }));
       expect(fields(change)).toEqual([['Премия', null, '56900']]);
+    });
+
+    it('перенос даты без смены суммы — исправление с прежней датой', () => {
+      const moved = { ...assigned, effective_from: '2026-09-01', monthly_salary: 350000, bonus_amount: null };
+      const change = normalizePayrollAuditRow(row('PAYROLL_TERMS_ASSIGNED', moved, {
+        recalc_previous: null,
+        replaced_by_audit: [{ effective_from: '2026-10-01', calc_type: 'salary', monthly_salary: 350000, bonus_amount: null }],
+      }));
+      expect(change).toMatchObject({ section: 'terms', date: '2026-09-01', previous_from: '2026-10-01', later_dates: [] });
+      expect(fields(change)).toEqual([]);
+    });
+
+    it('пересохранение тех же условий на ту же дату — не исправление', () => {
+      const same = { ...assigned, effective_from: '2026-12-01', monthly_salary: 225000, bonus_amount: null };
+      expect(normalizePayrollAuditRow(row('PAYROLL_TERMS_ASSIGNED', same, {
+        recalc_previous: null,
+        replaced_by_audit: [{ effective_from: '2026-12-01', calc_type: 'salary', monthly_salary: 225000, bonus_amount: null }],
+      }))).toBeNull();
     });
   });
 
