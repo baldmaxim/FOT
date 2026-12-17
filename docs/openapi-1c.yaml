@@ -2386,12 +2386,6 @@ components:
           description: |
             Только для отображения. Полные однофамильцы существуют —
             сопоставление по ФИО приведёт к ошибке.
-        inn:
-          type: [string, 'null']
-          pattern: '^\d{12}$'
-          description: |
-            ИНН сотрудника из карточки ФОТ, **не ключ**. `null` — не заполнен или не проходит
-            проверку контрольных разрядов. Берётся на момент запроса, в `content_hash` не входит.
 
     DayValue:
       type: object
@@ -2689,9 +2683,27 @@ components:
             without_manager:
               type: integer
 
+    TimesheetOrganization:
+      type: [object, 'null']
+      description: |
+        Организация, в которую грузится табель: по отделу подачи, у личной подачи — по отделам её сотрудников.
+        `null` — организацию не определить (отдел вне СУ-10 и Службы механизации или сотрудники личной подачи
+        из разных). Берётся на момент запроса, в `content_hash` не входит.
+      required: [code, inn, name]
+      properties:
+        code:
+          type: string
+          enum: [su10, sm]
+        inn:
+          type: string
+          pattern: '^\d{10}$'
+          description: ИНН организации — СУ-10 `7736255508`, Служба механизации `7705794997`.
+        name:
+          type: string
+
     TimesheetVersionPayload:
       type: object
-      required: [approval, revision, content_hash, employees_count, total_hours, employees, state]
+      required: [approval, organization, revision, content_hash, employees_count, total_hours, employees, state]
       properties:
         approval:
           type: object
@@ -2708,6 +2720,8 @@ components:
               format: date
             status:
               type: string
+        organization:
+          $ref: '#/components/schemas/TimesheetOrganization'
         revision:
           type: integer
         content_hash:

@@ -7,8 +7,9 @@ import type { Request, Response } from 'express';
  * отдаётся целиком, без скрытой фильтрации состава.
  */
 
-const { pgQuery, pgQueryOne, getKeyTables, txClient, txCalls } = vi.hoisted(() => ({
+const { pgQuery, pgQueryOne, getKeyTables, txClient, txCalls, resolveOrganization } = vi.hoisted(() => ({
   pgQuery: vi.fn(),
+  resolveOrganization: vi.fn(),
   pgQueryOne: vi.fn(),
   getKeyTables: vi.fn(),
   txClient: { handler: null as null | ((sql: string, params: unknown[]) => unknown) },
@@ -33,9 +34,7 @@ vi.mock('../services/data-api-key.service.js', () => ({
 }));
 
 vi.mock('../middleware/cacheResponse.js', () => ({ invalidateCaches: vi.fn() }));
-vi.mock('../services/hr-crypto.service.js', () => ({
-  decryptFieldSafe: (enc: string | null) => (enc && enc.startsWith('enc:') ? enc.slice(4) : null),
-}));
+vi.mock('../services/public-timesheet-organization.js', () => ({ resolveTimesheetOrganization: resolveOrganization }));
 
 import { publicTimesheetsController } from './public-timesheets.controller.js';
 
@@ -104,6 +103,7 @@ beforeEach(() => {
   getKeyTables.mockResolvedValue([{ table_name: 'employees', allowed_fields: [] }]);
   pgQuery.mockResolvedValue([]);
   pgQueryOne.mockResolvedValue(null);
+  resolveOrganization.mockResolvedValue(null);
 });
 
 describe('gates', () => {
@@ -321,24 +321,38 @@ describe('detail', () => {
     expect(res.payload.state).toBe('exported');
   });
 
-  it('identity.inn — ИНН из карточки, content_hash версии не меняется', async () => {
+  it('organization — СУ-10 / СМ запрошенной редакции; ИНН сотрудника нет, content_hash версии не меняется', async () => {
+    const version = versionRow({ id: 8000, revision: 1, content_hash: 'hash-v1' });
+    pgQueryOne
+      .mockResolvedValueOnce(approvalRow())
+      .mockResolvedValueOnce(version)
+      .mockResolvedValueOnce({ id: 9001 })
+      .mockResolvedValueOnce({ version_id: 9001 });
+    resolveOrganization.mockResolvedValueOnce({ code: 'sm', inn: '7705794997', name: 'Служба механизации' });
+
+    const res = makeRes();
+    await publicTimesheetsController.detail(makeReq({ query: { revision: '1' } }), res);
+
+    expect(res.statusCode).toBe(200);
+    expect(resolveOrganization).toHaveBeenCalledWith(8000, version.payload);
+    expect(res.payload.organization).toEqual({ code: 'sm', inn: '7705794997', name: 'Служба механизации' });
+    expect(res.payload.employees.map((e: any) => e.identity)).toEqual([{ employee_id: 501 }, { employee_id: 502 }]);
+    expect(res.payload.content_hash).toBe('hash-v1');
+  });
+
+  it('организацию не определить — organization: null, табель отдаётся', async () => {
     pgQueryOne
       .mockResolvedValueOnce(approvalRow())
       .mockResolvedValueOnce(versionRow())
       .mockResolvedValueOnce({ id: 9001 })
       .mockResolvedValueOnce({ version_id: 9001 });
-    pgQuery.mockResolvedValueOnce([{ employee_id: 501, inn_enc: 'enc:500100732259' }]);
 
     const res = makeRes();
     await publicTimesheetsController.detail(makeReq(), res);
 
     expect(res.statusCode).toBe(200);
-    expect(res.payload.employees.map((e: any) => e.identity)).toEqual([
-      { employee_id: 501, inn: '500100732259' },
-      { employee_id: 502, inn: null },
-    ]);
+    expect(res.payload).toHaveProperty('organization', null);
     expect(res.payload.content_hash).toBe('hash-v2');
-    expect(String(pgQuery.mock.calls[0]![0])).toContain('employee_hr_profiles');
   });
 
   it('запрошена старая редакция — state считается по последней', async () => {

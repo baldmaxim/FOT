@@ -13,7 +13,7 @@ import { invalidateCaches } from '../middleware/cacheResponse.js';
 import { resolveState, type TimesheetExportState } from '../services/timesheet-version.service.js';
 import type { IVersionObjectsPayload } from '../services/timesheet-object-breakdown.service.js';
 import { withTimesheetObjects } from '../services/timesheet-version-objects-api.js';
-import { attachEmployeeInn } from '../services/public-timesheet-inn.js';
+import { resolveTimesheetOrganization } from '../services/public-timesheet-organization.js';
 import { ensureEmployeesAccess, fail } from './public-data-api.helpers.js';
 
 const MONTH_RE = /^\d{4}-\d{2}$/;
@@ -398,10 +398,12 @@ export const publicTimesheetsController = {
         [approvalId],
       );
 
-      // identity.inn — из карточки на момент запроса, в content_hash не входит.
-      const payload = await attachEmployeeInn(version.payload as Record<string, unknown>);
+      const payload = version.payload as Record<string, unknown>;
+      // organization — СУ-10 / Служба механизации по структуре на момент запроса, в content_hash не входит.
+      const organization = await resolveTimesheetOrganization(Number(version.id), payload);
       res.json({
         ...payload,
+        organization,
         revision: Number(version.revision),
         content_hash: version.content_hash,
         version_created_at: version.created_at,
