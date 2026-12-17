@@ -201,3 +201,28 @@ describe('shouldBypassHttpCache — файлы дня табеля', () => {
     expect(initOf(0).cache).toBeUndefined();
   });
 });
+
+describe('shouldBypassHttpCache — файлы корректировок', () => {
+  beforeEach(() => {
+    fetchMock.mockClear();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    '/timesheet/corrections/day-attachments?employee_id=142&work_date=2026-12-16',
+    '/timesheet/corrections/2817/attachments',
+    '/timesheet/corrections?department_id=5&year=2026&month=12',
+  ])('%s идёт мимо HTTP-кэша', async (endpoint) => {
+    await apiClient.get(endpoint);
+    expect(initOf(0).cache).toBe('no-store');
+  });
+
+  it('заявление-источник корректировки кэш не обходит', async () => {
+    await apiClient.get('/timesheet/corrections/2817/source-request');
+    expect(initOf(0).cache).toBeUndefined();
+  });
+});

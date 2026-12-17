@@ -1,10 +1,16 @@
-import { type FC, useRef, useState } from 'react';
+import { type FC, type ReactNode, useRef, useState } from 'react';
 import { Paperclip, Trash2, Upload, FileText } from 'lucide-react';
 
 interface IProps {
   /** Выбранные, но ещё не загруженные файлы (корректировка создаётся при «Сохранить»). */
   files: File[];
   onChange: (files: File[]) => void;
+  /** Итог отправки у файла (окно «Приложить файл»: ✓ / ✗). */
+  renderStatus?: (file: File) => ReactNode;
+  /** false — файл не убрать (уже приложен). */
+  canRemove?: (file: File) => boolean;
+  /** Идёт отправка: файлы не добавить и не убрать. */
+  disabled?: boolean;
 }
 
 const MAX_BYTES = 25 * 1024 * 1024;
@@ -20,7 +26,7 @@ const formatSize = (bytes: number): string => {
  * без обращения к API (adjustment_id ещё нет). Загрузка — после создания
  * корректировки в родителе через correctionAttachmentsService.upload.
  */
-export const StagedCorrectionAttachments: FC<IProps> = ({ files, onChange }) => {
+export const StagedCorrectionAttachments: FC<IProps> = ({ files, onChange, renderStatus, canRemove, disabled = false }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -64,15 +70,18 @@ export const StagedCorrectionAttachments: FC<IProps> = ({ files, onChange }) => 
                 {file.name}
               </span>
               <span className="ts-corr-attachments__meta">{formatSize(file.size)}</span>
-              <button
-                type="button"
-                className="ts-corr-attachments__btn ts-corr-attachments__btn--danger"
-                onClick={() => handleRemove(index)}
-                title="Убрать файл"
-                aria-label="Убрать файл"
-              >
-                <Trash2 size={14} />
-              </button>
+              {renderStatus?.(file)}
+              {!disabled && (canRemove?.(file) ?? true) && (
+                <button
+                  type="button"
+                  className="ts-corr-attachments__btn ts-corr-attachments__btn--danger"
+                  onClick={() => handleRemove(index)}
+                  title="Убрать файл"
+                  aria-label="Убрать файл"
+                >
+                  <Trash2 size={14} />
+                </button>
+              )}
             </li>
           ))}
         </ul>
@@ -91,6 +100,7 @@ export const StagedCorrectionAttachments: FC<IProps> = ({ files, onChange }) => 
           type="button"
           className="ts-btn"
           onClick={() => fileInputRef.current?.click()}
+          disabled={disabled}
         >
           <Upload size={14} /> Прикрепить
         </button>

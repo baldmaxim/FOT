@@ -1,0 +1,83 @@
+/*
+ * «Приложить файл» режима корректировок (TimesheetBulkAttachModal) внутри RegistryFormModal wide: слева файлы с ✓/✗,
+ * справа выбранные дни по сотрудникам. Mobile-first; две колонки — с 800px ширины окна (RegistryBatchLayout).
+ */
+.intro {
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.ok,
+.fail {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+}
+.ok { color: var(--success); }
+.fail { color: var(--error); }
+
+.days {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.skippedCount { color: var(--text-muted); font-weight: 400; }
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 50dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.row {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.name {
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.dates {
+  font-size: 13px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.skipped {
+  font-size: 13px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+@container (min-width: 800px) {
+  .list { max-height: none; flex: 1 1 auto; min-height: 0; }
+}

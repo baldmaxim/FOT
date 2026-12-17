@@ -113,6 +113,8 @@ interface ICorrectionModalProps {
   // загрузка после создания). Включает родитель, чей onSave умеет грузить файлы
   // (табель). По умолчанию false — ЛК/массовая корректировка без picker'а.
   allowAttachmentsOnCreate?: boolean;
+  // Окно дня в табеле: 🗑 у файла корректировки, который сервер разрешил убрать (уходит со всех его дней).
+  allowAttachmentDelete?: boolean;
   // Блок «Файлы дня» (кадровый админ): файл к дню без корректировки. Включает родитель
   // по праву canManageAsHrAdmin('/timesheet-hr') — остальным блок не показывается.
   showDayFiles?: boolean;
@@ -1699,6 +1701,7 @@ const ModalContent: FC<Omit<ICorrectionModalProps, 'open'>> = ({
   preselectedObjectKey,
   initialMode,
   allowAttachmentsOnCreate,
+  allowAttachmentDelete = false,
   showDayFiles = false,
   showTravelTab,
   companionWorkRequest,
@@ -1815,14 +1818,26 @@ const ModalContent: FC<Omit<ICorrectionModalProps, 'open'>> = ({
 
   // Блок файлов корректировки. Для day-level формы передаётся слотом в CorrectionTab
   // (рендерится перед футером → «Сохранить» в самом низу, #1). Для objects-блока —
-  // рендерится отдельно после списка.
-  const attachmentsNode = adjustmentId && !viewOnly ? (
-    <CorrectionAttachments
-      adjustmentId={adjustmentId}
-      variant="modal"
-      canEdit={attachmentsCanEdit}
-    />
-  ) : null;
+  // рендерится отдельно после списка. Есть сотрудник и дата — файлы всех корректировок дня
+  // (файл «Приложить файл» лежит на каждой из них; у дня из СКУД с объектной правкой нет id дневной).
+  const dayHasCorrection = Boolean(adjustmentId)
+    || Boolean(timesheetEntry?.is_correction)
+    || Boolean(objectEntries?.some(entry => entry.is_correction && entry.adjustment_id != null));
+  const attachmentsNode = viewOnly ? null
+    : employeeId && workDate ? (dayHasCorrection ? (
+      <CorrectionAttachments
+        day={{ employeeId, workDate }}
+        variant="modal"
+        allowDelete={allowAttachmentDelete && !readOnly}
+      />
+    ) : null)
+    : adjustmentId ? (
+      <CorrectionAttachments
+        adjustmentId={adjustmentId}
+        variant="modal"
+        canEdit={attachmentsCanEdit}
+      />
+    ) : null;
 
   // Плашка согласования времени внизу модалки (#6).
   const approvalStatus = correctionInfo?.approval_status ?? null;

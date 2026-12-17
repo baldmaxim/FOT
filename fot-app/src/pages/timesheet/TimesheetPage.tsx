@@ -1,6 +1,6 @@
 import { type FC, Suspense, lazy, useState, useEffect, useCallback, useMemo, useRef, useDeferredValue } from 'react';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRightLeft, ChevronLeft, ChevronRight, ChevronDown, Download, RefreshCw, UserPlus, Mail, Unlock } from 'lucide-react';
+import { ArrowRightLeft, ChevronLeft, ChevronRight, ChevronDown, Download, Paperclip, RefreshCw, UserPlus, Mail, Unlock } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { TimesheetGrid, type BulkBlockReason } from '../../components/timesheet/TimesheetGrid';
 import { TimesheetSchedulePlan } from '../../components/timesheet/TimesheetSchedulePlan';
@@ -14,7 +14,13 @@ import { TimesheetFiredTab } from '../../components/timesheet/TimesheetFiredTab'
 import { usePayrollTimesheetBack } from '../../hooks/usePayrollTimesheetBack';
 import { buildEmployeeModeGridData } from './timesheetEmployeeMode.helpers';
 import { timesheetService } from '../../services/timesheetService';
-import { correctionAttachmentsService, uploadSharedCorrectionFiles } from '../../services/correctionAttachmentsService';
+import {
+  correctionAttachmentsService,
+  invalidateCorrectionFileQueries,
+  type CorrectionFileTarget,
+} from '../../services/correctionAttachmentsService';
+import { collectBulkAttachDays, formatDaysCount, type IBulkAttachDay } from '../../utils/bulkAttachDays';
+import type { IBulkAttachSummary } from '../../components/timesheet/TimesheetBulkAttachModal';
 import { ApiError } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
 import { useCanViewSkudDirectory } from '../../hooks/useCanViewSkudDirectory';
@@ -105,6 +111,9 @@ const TimesheetSidePanel = lazy(() => import('../../components/timesheet/Timeshe
 })));
 const TimesheetCorrectionModal = lazy(() => import('../../components/timesheet/TimesheetCorrectionModal').then(module => ({
   default: module.TimesheetCorrectionModal,
+})));
+const TimesheetBulkAttachModal = lazy(() => import('../../components/timesheet/TimesheetBulkAttachModal').then(module => ({
+  default: module.TimesheetBulkAttachModal,
 })));
 
 const DEFAULT_STATS: ITimesheetStats = {
@@ -353,6 +362,14 @@ export const TimesheetPage: FC = () => {
   const [bulkMode, setBulkMode] = useState(false);
   const [bulkModalOpen, setBulkModalOpen] = useState(false);
   const [bulkSelectedCellKeys, setBulkSelectedCellKeys] = useState<Set<string>>(new Set());
+  // «Приложить файл»: выделенные дни режима или досылка файлов, не приложившихся при «Внести корректировку».
+  const [bulkAttach, setBulkAttach] = useState<{
+    target: CorrectionFileTarget;
+    days: IBulkAttachDay[];
+    files?: File[];
+    intro?: string;
+    fromSelection: boolean;
+  } | null>(null);
   // Блокировка кнопки «Экспорт» на время запроса: XLSX тяжёлый, двойной клик
   // запустил бы две параллельные выгрузки.
   const [isExporting, setIsExporting] = useState(false);
@@ -990,6 +1007,8 @@ export const TimesheetPage: FC = () => {
     if (!bulkModeEnabled) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      // Окно «Приложить файл» закрывает Esc само — режим не выходит.
+      if (bulkAttach) return;
       if (bulkModalOpen) {
         setBulkModalOpen(false);
         return;
@@ -998,7 +1017,7 @@ export const TimesheetPage: FC = () => {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [bulkModeEnabled, bulkModalOpen, clearBulkState]);
+  }, [bulkModeEnabled, bulkModalOpen, bulkAttach, clearBulkState]);
 
   useEffect(() => {
     if (!isRestrictedManagerView) return;
@@ -1878,20 +1897,98 @@ export const TimesheetPage: FC = () => {
     setBulkModalOpen(true);
   }, [viewMode, isObjectBulkOperation, bulkObjectTargets.length, bulkTargets.length, toast]);
 
+  // «Приложить файл»: выделенные дни (ячейки объектов того же дня — один день). Корректировка есть —
+  // дневная или по объекту; без неё день пропускается.
+  const bulkAttachDays = useMemo<IBulkAttachDay[]>(() => {
+    if (!bulkModeEnabled || bulkSelectedCellKeys.size === 0) return [];
+    const cells = [...bulkSelectedCellKeys]
+      .map(parseBulkCellKey)
+      .filter((item): item is NonNullable<ReturnType<typeof parseBulkCellKey>> => Boolean(item))
+      .map(item => ({ employeeId: item.employeeId, day: item.day }));
+    return collectBulkAttachDays(cells, {
+      year,
+      month,
+      employeeName: id => {
+        const employee = employeeMap.get(id);
+        return employee ? formatTimesheetEmployeeName(employee.full_name) : null;
+      },
+      employeeOrder: id => employeeOrder.get(id) ?? Number.MAX_SAFE_INTEGER,
+      dayHasCorrection: (id, workDate) => Boolean(entryMap.get(`${id}_${workDate}`)?.is_correction)
+        || Boolean(objectEntriesByEmployeeDate.get(id)?.get(workDate)?.some(entry => entry.is_correction)),
+    });
+  }, [bulkModeEnabled, bulkSelectedCellKeys, year, month, employeeMap, employeeOrder, entryMap, objectEntriesByEmployeeDate]);
+  const bulkAttachableDaysCount = useMemo(
+    () => bulkAttachDays.filter(day => day.hasCorrection).length,
+    [bulkAttachDays],
+  );
+
+  const handleOpenBulkAttach = useCallback(() => {
+    if (bulkAttachableDaysCount === 0) {
+      toast.info('В выделении нет дней с корректировкой — файл прикладывается к корректировке.');
+      return;
+    }
+    setBulkAttach({
+      target: {
+        kind: 'days',
+        days: bulkAttachDays.map(day => ({ employee_id: day.employeeId, work_date: day.workDate })),
+      },
+      days: bulkAttachDays,
+      fromSelection: true,
+    });
+  }, [bulkAttachDays, bulkAttachableDaysCount, toast]);
+
+  const handleBulkAttached = useCallback((summary: IBulkAttachSummary) => {
+    const fromSelection = bulkAttach?.fromSelection ?? false;
+    setBulkAttach(null);
+    const filesLabel = summary.files > 1 ? `Файлы (${summary.files}) приложены` : 'Файл приложен';
+    toast.success(`${filesLabel}: ${formatDaysCount(summary.attachedDays)}`
+      + (summary.skippedDays > 0 ? `, пропуск — ${formatDaysCount(summary.skippedDays)} без корректировки` : ''));
+    // Режим остаётся: можно выделить следующие дни.
+    if (fromSelection) setBulkSelectedCellKeys(new Set());
+  }, [bulkAttach, toast]);
+
   const handleSaveBulkCorrection = useCallback(async (status: TimesheetStatus, hours: number | null, notes: string, files?: File[]) => {
-    // Прикрепляем общие файлы: один документ на сотрудника на файл (а не копия на каждый
-    // день). Bulk-выделение грида может охватывать несколько сотрудников.
-    const uploadFilesTo = async (items: Array<{ adjustment_id: number | null; employee_id: number }>) => {
+    // Файлы — один документ на файл для всех сохранённых корректировок (всех сотрудников), ровно на
+    // их id: соседняя корректировка того же дня файл не получает. Не приложились — окно «Приложить
+    // файл» с этими файлами, корректировку вносить заново не нужно.
+    const uploadFilesTo = async (items: Array<{ adjustment_id: number | null; employee_id: number; work_date: string }>) => {
       if (!files?.length) return;
-      if (items.every(item => item.adjustment_id == null)) {
+      const saved = items.filter((item): item is typeof item & { adjustment_id: number } => item.adjustment_id != null);
+      if (saved.length === 0) {
         toast.error('Файлы не прикреплены: сервер не вернул ID корректировок');
         return;
       }
-      const { failed } = await uploadSharedCorrectionFiles(items, files);
-      if (failed > 0) {
-        console.error('Bulk attachments upload error: failed uploads =', failed);
-        toast.error(`Корректировка применена, но ${failed} файл(ов) не загрузилось`);
-      }
+      const target: CorrectionFileTarget = {
+        kind: 'adjustments',
+        adjustmentIds: [...new Set(saved.map(item => item.adjustment_id))],
+      };
+      const results = await Promise.allSettled(
+        files.map(file => correctionAttachmentsService.uploadForTarget(target, file)),
+      );
+      if (results.some(result => result.status === 'fulfilled')) void invalidateCorrectionFileQueries(queryClient);
+      const failedFiles = files.filter((_, index) => results[index].status === 'rejected');
+      if (failedFiles.length === 0) return;
+      console.error('Bulk attachments upload error: failed files =', failedFiles.length);
+      const days = collectBulkAttachDays(
+        saved.map(item => ({ employeeId: item.employee_id, day: Number(item.work_date.slice(8, 10)) })),
+        {
+          year,
+          month,
+          employeeName: id => {
+            const employee = employeeMap.get(id);
+            return employee ? formatTimesheetEmployeeName(employee.full_name) : `#${id}`;
+          },
+          employeeOrder: id => employeeOrder.get(id) ?? Number.MAX_SAFE_INTEGER,
+          dayHasCorrection: () => true,
+        },
+      );
+      setBulkAttach({
+        target,
+        days,
+        files: failedFiles,
+        intro: 'Корректировка сохранена, но эти файлы не приложились. Нажмите «Повторить».',
+        fromSelection: false,
+      });
     };
     const invalidate = () => invalidateTimesheetCaches();
 
@@ -1948,6 +2045,7 @@ export const TimesheetPage: FC = () => {
           await uploadFilesTo(savedTargets.map(target => ({
             adjustment_id: adjustmentIdByCell.get(target.cellKey) ?? null,
             employee_id: target.employee.id,
+            work_date: target.workDate,
           })));
 
           if (failedCellKeys.length > 0) {
@@ -1969,7 +2067,7 @@ export const TimesheetPage: FC = () => {
             bulkObjectTargets.map(t => [`${t.employee.id}_${t.workDate}`, { employee_id: t.employee.id, work_date: t.workDate }]),
           ).values()];
           const result = await timesheetService.bulkCorrect({ items: dayItems, status, hours_worked: hours, notes });
-          await uploadFilesTo((result.items ?? []).map(i => ({ adjustment_id: i.adjustment_id, employee_id: i.employee_id })));
+          await uploadFilesTo((result.items ?? []).map(i => ({ adjustment_id: i.adjustment_id, employee_id: i.employee_id, work_date: i.work_date })));
       const skipped = result.skipped ?? [];
       if (skipped.length > 0) {
         // Эти ячейки НЕ записаны: день распределён по нескольким объектам, и общая
@@ -2002,7 +2100,7 @@ export const TimesheetPage: FC = () => {
         notes,
       });
 
-      await uploadFilesTo((result.items ?? []).map(i => ({ adjustment_id: i.adjustment_id, employee_id: i.employee_id })));
+      await uploadFilesTo((result.items ?? []).map(i => ({ adjustment_id: i.adjustment_id, employee_id: i.employee_id, work_date: i.work_date })));
       const skipped = result.skipped ?? [];
       if (skipped.length > 0) {
         // Эти ячейки НЕ записаны: день распределён по нескольким объектам, и общая
@@ -2027,6 +2125,11 @@ export const TimesheetPage: FC = () => {
     invalidateTimesheetCaches,
     objectEntriesDisabled,
     toast,
+    queryClient,
+    year,
+    month,
+    employeeMap,
+    employeeOrder,
   ]);
 
   const bulkSelectedEmployeesCount = useMemo(() => (
@@ -3028,6 +3131,15 @@ export const TimesheetPage: FC = () => {
                 <button
                   type="button"
                   className="ts-btn"
+                  onClick={handleOpenBulkAttach}
+                  disabled={bulkAttachableDaysCount === 0}
+                  title="Один файл ко всем выделенным дням с корректировкой"
+                >
+                  <Paperclip size={14} aria-hidden="true" /> Приложить файл
+                </button>
+                <button
+                  type="button"
+                  className="ts-btn"
                   onClick={clearBulkState}
                 >
                   Выйти из режима
@@ -3065,6 +3177,15 @@ export const TimesheetPage: FC = () => {
                   disabled={bulkTargets.length === 0 && bulkObjectTargets.length === 0}
                 >
                   Внести корректировку
+                </button>
+                <button
+                  type="button"
+                  className="ts-btn"
+                  onClick={handleOpenBulkAttach}
+                  disabled={bulkAttachableDaysCount === 0}
+                  title="Один файл ко всем выделенным дням с корректировкой"
+                >
+                  <Paperclip size={14} aria-hidden="true" /> Приложить файл
                 </button>
               </div>
             </>
@@ -3328,6 +3449,8 @@ export const TimesheetPage: FC = () => {
             // «Просмотр табеля»: корректировки видны и такой роли — только на чтение.
             hideCorrectionTab={!canEditTimesheet && !modalViewOnly}
             allowAttachmentsOnCreate
+            // 🗑 у файла корректировки — убрать со всех его дней; можно ли, решает сервер (can_delete).
+            allowAttachmentDelete={canEditTimesheet && !modalViewOnly}
             // «Файлы дня»: файл/фото к дню без корректировки — кадровый админ, админ и табельщица
             // с правкой табеля (у сотрудника «только просмотр» — нет). Сервер гардит так же.
             showDayFiles={canManageAsHrAdmin('/timesheet-hr')
@@ -3481,6 +3604,19 @@ export const TimesheetPage: FC = () => {
             maxHours={bulkMaxHours}
             remoteAutoHours="per-day"
             allowAttachmentsOnCreate
+          />
+        </Suspense>
+      )}
+
+      {bulkAttach && (
+        <Suspense fallback={null}>
+          <TimesheetBulkAttachModal
+            target={bulkAttach.target}
+            days={bulkAttach.days}
+            initialFiles={bulkAttach.files}
+            intro={bulkAttach.intro}
+            onClose={() => setBulkAttach(null)}
+            onAttached={handleBulkAttached}
           />
         </Suspense>
       )}

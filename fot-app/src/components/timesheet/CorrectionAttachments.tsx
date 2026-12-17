@@ -1,12 +1,15 @@
 import { type FC, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Paperclip, Trash2, Upload, Eye, FileText } from 'lucide-react';
-import { correctionAttachmentsService, type ICorrectionAttachment } from '../../services/correctionAttachmentsService';
+import { Paperclip, Trash2, Upload, Eye, Download, FileText } from 'lucide-react';
+import {
+  correctionAttachmentsService,
+  invalidateCorrectionFileQueries,
+  type ICorrectionAttachment,
+} from '../../services/correctionAttachmentsService';
 import { FilePreviewModal } from '../documents/FilePreviewModal';
 import { displayFileName } from '../../utils/fileNameDisplay';
 
-interface IProps {
-  adjustmentId: number;
+interface IBaseProps {
   /**
    * modal — drop-zone + список (внутри основной модалки корректировки);
    * popover — компактный список без drop-zone (для всплывающей подсказки в списке).
@@ -16,6 +19,23 @@ interface IProps {
   canEdit?: boolean;
 }
 
+interface IAdjustmentProps extends IBaseProps {
+  /** Файлы одной корректировки. */
+  adjustmentId: number;
+  day?: undefined;
+  allowDelete?: undefined;
+}
+
+interface IDayProps extends IBaseProps {
+  adjustmentId?: undefined;
+  /** Окно дня: файлы всех корректировок дня сотрудника. */
+  day: { employeeId: number; workDate: string };
+  /** 🗑 у файла, который сервер разрешил убрать, — файл уходит со всех своих дней. */
+  allowDelete?: boolean;
+}
+
+type IProps = IAdjustmentProps | IDayProps;
+
 const MAX_BYTES = 25 * 1024 * 1024;
 
 const formatSize = (bytes: number): string => {
@@ -24,35 +44,53 @@ const formatSize = (bytes: number): string => {
   return `${(bytes / 1024 / 1024).toFixed(1)} МБ`;
 };
 
-export const CorrectionAttachments: FC<IProps> = ({ adjustmentId, variant, canEdit = true }) => {
+/** «к 1 дню», «к 21 дню», «к 11 дням», «к 32 дням». */
+const toDaysDative = (count: number): string => (
+  count % 10 === 1 && count % 100 !== 11 ? `${count} дню` : `${count} дням`
+);
+
+export const CorrectionAttachments: FC<IProps> = ({ adjustmentId, day, variant, canEdit = true, allowDelete = false }) => {
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<ICorrectionAttachment | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  const queryKey = ['correction-attachments', adjustmentId];
+  const queryKey = day
+    ? ['correction-day-attachments', day.employeeId, day.workDate]
+    : ['correction-attachments', adjustmentId];
+  // В окне дня загрузки нет: файл к нескольким дням — «Приложить файл» режима корректировок.
+  const canUpload = canEdit && adjustmentId != null;
 
   const { data: items = [], isLoading, error: loadError } = useQuery({
     queryKey,
-    queryFn: () => correctionAttachmentsService.list(adjustmentId),
+    queryFn: () => (day
+      ? correctionAttachmentsService.listForDay(day.employeeId, day.workDate)
+      : correctionAttachmentsService.list(adjustmentId!)),
     staleTime: 30_000,
   });
 
   const uploadMutation = useMutation({
-    mutationFn: (file: File) => correctionAttachmentsService.upload(adjustmentId, file),
+    mutationFn: (file: File) => correctionAttachmentsService.upload(adjustmentId!, file),
     onSuccess: () => {
       setUploadError(null);
-      queryClient.invalidateQueries({ queryKey });
-      queryClient.invalidateQueries({ queryKey: ['timesheet-corrections'] });
+      void invalidateCorrectionFileQueries(queryClient);
     },
     onError: (err: unknown) => setUploadError(err instanceof Error ? err.message : 'Ошибка загрузки'),
   });
 
   const deleteMutation = useMutation({
-    mutationFn: (attachmentId: number) => correctionAttachmentsService.remove(adjustmentId, attachmentId),
+    mutationFn: (item: ICorrectionAttachment) => (day
+      ? correctionAttachmentsService.removeFromAllDays(item.id, item.linked_days ?? 0)
+      : correctionAttachmentsService.remove(adjustmentId!, item.id)),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey });
-      queryClient.invalidateQueries({ queryKey: ['timesheet-corrections'] });
+      setActionError(null);
+      void invalidateCorrectionFileQueries(queryClient);
+    },
+    onError: (err: unknown) => {
+      setActionError(err instanceof Error ? err.message : 'Не удалось убрать файл');
+      // Файл мог измениться (приложили к другим дням, подали период) — показать, как сейчас.
+      void queryClient.invalidateQueries({ queryKey });
     },
   });
 
@@ -68,15 +106,26 @@ export const CorrectionAttachments: FC<IProps> = ({ adjustmentId, variant, canEd
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
+  const canDeleteItem = (item: ICorrectionAttachment): boolean => {
+    if (item.source !== 'adjustment') return false;
+    if (day) return allowDelete && item.can_delete === true && (item.linked_days ?? 0) > 0;
+    return canEdit;
+  };
+
   const handleDelete = (item: ICorrectionAttachment) => {
-    if (item.source !== 'adjustment') return;
-    if (!window.confirm(`Удалить файл «${item.original_name}»?`)) return;
-    deleteMutation.mutate(item.id);
+    if (!canDeleteItem(item)) return;
+    const linkedDays = item.linked_days ?? 0;
+    const question = day && linkedDays > 1
+      ? `Файл «${item.original_name}» приложен к ${toDaysDative(linkedDays)}`
+        + `${(item.linked_employees ?? 1) > 1 ? ` (${item.linked_employees} сотр.)` : ''} — убрать со всех?`
+      : `Удалить файл «${item.original_name}»?`;
+    if (!window.confirm(question)) return;
+    deleteMutation.mutate(item);
   };
 
   // Пустую панель не показываем тем, кто не может прикреплять (просмотрщик без файлов) —
   // иначе висел бесполезный заголовок «Файлы корректировки» без содержимого.
-  if (!isLoading && items.length === 0 && !canEdit) {
+  if (!isLoading && items.length === 0 && !canUpload) {
     return null;
   }
 
@@ -123,12 +172,22 @@ export const CorrectionAttachments: FC<IProps> = ({ adjustmentId, variant, canEd
                 >
                   <Eye size={14} />
                 </button>
-                {canEdit && !isLeaveRequest && (
+                <a
+                  className="ts-corr-attachments__btn"
+                  href={item.download_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Скачать файл"
+                  aria-label="Скачать файл"
+                >
+                  <Download size={14} />
+                </a>
+                {canDeleteItem(item) && (
                   <button
                     type="button"
                     className="ts-corr-attachments__btn ts-corr-attachments__btn--danger"
                     onClick={() => handleDelete(item)}
-                    title="Удалить файл"
+                    title={day && (item.linked_days ?? 0) > 1 ? 'Убрать файл со всех дней' : 'Удалить файл'}
                     aria-label="Удалить файл"
                     disabled={deleteMutation.isPending}
                   >
@@ -140,8 +199,9 @@ export const CorrectionAttachments: FC<IProps> = ({ adjustmentId, variant, canEd
           })}
         </ul>
       )}
+      {actionError && <div className="ts-corr-attachments__error">{actionError}</div>}
 
-      {canEdit && variant !== 'popover' && (
+      {canUpload && variant !== 'popover' && (
         <div className="ts-corr-attachments__upload">
           <input
             ref={fileInputRef}

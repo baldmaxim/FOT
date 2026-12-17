@@ -1,3 +1,4 @@
+import type { QueryClient } from '@tanstack/react-query';
 import { apiClient } from '../api/client';
 
 export interface ICorrectionAttachment {
@@ -10,7 +11,25 @@ export interface ICorrectionAttachment {
   uploader_name: string | null;
   download_url: string;
   preview_url: string;
+  /** Окно дня: можно ли убрать файл (все его дни можно править и ни один не подан). */
+  can_delete?: boolean;
+  /** Окно дня, только при can_delete: к скольким дням и сотрудникам приложен файл. */
+  linked_days?: number | null;
+  linked_employees?: number | null;
 }
+
+/** Один файл, приложенный к дням: сколько дней получили ссылку и сколько пропущено (нет корректировки). */
+export interface ICorrectionFileAttachResult {
+  attachment: ICorrectionAttachment;
+  reused: boolean;
+  attached_days: number;
+  skipped_days: number;
+}
+
+/** Куда прикладывается файл: выделенные дни (все корректировки дня) или точные корректировки. */
+export type CorrectionFileTarget =
+  | { kind: 'days'; days: Array<{ employee_id: number; work_date: string }> }
+  | { kind: 'adjustments'; adjustmentIds: number[] };
 
 /** Согласованное заявление, из которого получена корректировка. */
 export interface ICorrectionSourceRequest {
@@ -67,6 +86,39 @@ export const correctionAttachmentsService = {
     return res.data;
   },
 
+  /** Один файл → один документ → ссылки на корректировки выделенных дней (любых сотрудников). */
+  async uploadForTarget(target: CorrectionFileTarget, file: File): Promise<ICorrectionFileAttachResult> {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (target.kind === 'days') formData.append('days', JSON.stringify(target.days));
+    else formData.append('adjustment_ids', JSON.stringify(target.adjustmentIds));
+    const res = await apiClient.request<IApiResponse<ICorrectionFileAttachResult>>(
+      '/timesheet/corrections/attachments/days',
+      { method: 'POST', body: formData },
+    );
+    if (!res.data) throw new Error(res.error || 'Ошибка загрузки файла');
+    return res.data;
+  },
+
+  /** Файлы всех корректировок дня сотрудника. */
+  async listForDay(employeeId: number, workDate: string): Promise<ICorrectionAttachment[]> {
+    const params = new URLSearchParams({ employee_id: String(employeeId), work_date: workDate });
+    const res = await apiClient.get<IApiResponse<ICorrectionAttachment[]>>(
+      `/timesheet/corrections/day-attachments?${params.toString()}`,
+    );
+    if (!res.data) throw new Error(res.error || 'Ошибка получения файлов');
+    return res.data;
+  },
+
+  /** Убрать файл со всех дней; expectedDays — число дней из подтверждения (изменилось — 409). */
+  async removeFromAllDays(documentId: number, expectedDays: number): Promise<void> {
+    const res = await apiClient.request<IApiResponse<null>>(
+      `/timesheet/corrections/attachments/${documentId}?expected_days=${expectedDays}`,
+      { method: 'DELETE' },
+    );
+    if (res.error) throw new Error(res.error);
+  },
+
   async remove(adjustmentId: number, attachmentId: number): Promise<void> {
     const res = await apiClient.request<IApiResponse<null>>(
       `/timesheet/corrections/${adjustmentId}/attachments/${attachmentId}`,
@@ -103,3 +155,12 @@ export const uploadSharedCorrectionFiles = async (
   const results = await Promise.allSettled(tasks);
   return { failed: results.filter(r => r.status === 'rejected').length };
 };
+
+/** Файл корректировки изменился — его видят окно дня, журнал «Корректировки» и вложения подачи. */
+export const invalidateCorrectionFileQueries = (queryClient: QueryClient): Promise<unknown> => Promise.all([
+  queryClient.invalidateQueries({ queryKey: ['correction-attachments'] }),
+  queryClient.invalidateQueries({ queryKey: ['correction-day-attachments'] }),
+  queryClient.invalidateQueries({ queryKey: ['timesheet-corrections'] }),
+  queryClient.invalidateQueries({ queryKey: ['timesheet-approval-attachments'] }),
+  queryClient.invalidateQueries({ queryKey: ['timesheet-approval-attachments-count'] }),
+]);
